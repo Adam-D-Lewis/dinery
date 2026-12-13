@@ -24,8 +24,18 @@ use std::time::Duration;
 /// GitHub's API.
 pub const API: &str = "https://api.github.com";
 /// Below this many calls left in the hour, dine makes none until the reset,
-/// leaving the rest to the person's agents and tools.
+/// leaving the rest to the person's agents and tools. A smaller hourly
+/// limit (60 without a token) is held at the same share of it (`low`).
 pub const LOW_REMAINING: u64 = 250;
+/// The 5,000 calls a token gets in an hour, of which `LOW_REMAINING` is kept.
+const TOKEN_LIMIT: u64 = 5000;
+
+/// Calls left below which dine holds its own, for an hourly `limit`.
+fn low(limit: Option<u64>) -> u64 {
+    limit.map_or(LOW_REMAINING, |l| {
+        LOW_REMAINING.min(l * LOW_REMAINING / TOKEN_LIMIT)
+    })
+}
 /// The largest answer read.
 const MAX_BODY: usize = 16 << 20;
 /// Answers kept by [`Client::get_cached`].
@@ -459,7 +469,7 @@ impl Client {
         let until = match (status, rate.retry_after, rate.remaining) {
             (403 | 429, Some(s), _) => Some(now_s + s),
             (403 | 429, None, Some(0)) => Some(rate.reset.unwrap_or(now_s + 60)),
-            (_, _, Some(n)) if n < LOW_REMAINING => rate.reset,
+            (_, _, Some(n)) if n < low(rate.limit) => rate.reset,
             _ => None,
         };
         let mut s = self.state.lock().unwrap();

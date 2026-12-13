@@ -218,6 +218,56 @@ async fn a_nearly_used_up_limit_leaves_the_rest_to_the_persons_own_tools() {
     assert_eq!(gh.rate("github").and_then(|r| r.remaining), Some(40));
 }
 
+/// Without a token GitHub allows 60 calls an hour: one call leaving 59 is
+/// far from used up, and must not hold the next for the rest of the hour.
+#[tokio::test]
+async fn a_small_limit_is_nearly_used_up_only_near_its_end() {
+    let reset = (now_s() + 3600).to_string();
+    let left = Arc::new(Mutex::new(60u64));
+    let l = left.clone();
+    let (base, seen) = fake(move |_, _| {
+        let mut n = l.lock().unwrap();
+        *n -= 1;
+        (
+            200,
+            h(&[
+                ("x-ratelimit-limit", "60"),
+                ("x-ratelimit-remaining", &n.to_string()),
+                ("x-ratelimit-reset", &reset),
+            ]),
+            "{}".into(),
+        )
+    })
+    .await;
+    let gh = client(&base);
+    for _ in 0..58 {
+        let r = gh
+            .get(
+                Source::Identity,
+                "anonymous",
+                None,
+                "/repos/o/r/releases",
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status, 200);
+    }
+    // 2 of 60 left: the rest is held for the reset.
+    let r = gh
+        .get(
+            Source::Identity,
+            "anonymous",
+            None,
+            "/repos/o/r/releases",
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status, 429);
+    assert_eq!(seen.lock().unwrap().len(), 58);
+}
+
 #[tokio::test]
 async fn graphql_has_a_limit_of_its_own() {
     let reset = (now_s() + 600).to_string();
