@@ -340,6 +340,24 @@ async fn the_cli_acts_on_another_machine_as_its_own_device() {
     let o = run_on(&f, &f.cp.d, &["ls", "--json"]);
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v["workspaces"].as_array().map(Vec::len), Some(0), "{v}");
+    // How often the worker updates itself is set from here; the token and
+    // where builds come from only at the worker itself.
+    let o = run_on(&f, &f.cp.d, &["--on", "worker", "update", "--every", "10m"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let o = run_on(
+        &f,
+        &f.cp.d,
+        &["--on", "worker", "api", r#"{"op":"update_status"}"#],
+    );
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["status"]["settings"]["interval_secs"], 600, "{v}");
+    let o = run_on(
+        &f,
+        &f.cp.d,
+        &["--on", "worker", "update", "--cred", "anthropic"],
+    );
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("at the machine"), "{}", stderr(&o));
     // Setting up or checking a host is never aimed at another machine.
     for args in [
         &["--on", "worker", "machine", "set", "--control-plane"][..],

@@ -99,7 +99,7 @@ A new build's sandbox base image, when its recipe changed, is built in the backg
 | `dine update` or `dine update --status` | What the machine runs, the last check and what it found, what it is waiting for, its update history, and the other machines. |
 | `dine update --now` | Checks now and, if a newer build is available and no other machine is updating, starts installing it, even when paused. |
 | `dine update --pause` / `--resume` | Keeps checking but installs nothing, or starts installing again. |
-| `dine update --enable` / `--disable` | Turns self-update on or off. Off by default. |
+| `dine update --enable` / `--disable` | Turns self-update on or off. Off by default. From another computer: `dine update --enable --on <machine>`; `--cred` and `--repo` only at the machine. |
 | `dine update --channel edge\|stable` | Every passing commit on `main`, or tagged releases only. Switching from edge to stable installs nothing until a stable build is newer than the running one. |
 | `dine update --every 2m` | How often to check (default 2 min, at least once a minute). |
 | `dine update --gap 2m` | The least time between two updates of this machine (default 2 min, 1 min to 1 h). |

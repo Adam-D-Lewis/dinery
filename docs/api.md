@@ -425,7 +425,7 @@ Agents publish artifacts and ask for calls from inside their sandbox (`dine arti
 | op | fields | response | who | CLI |
 |---|---|---|---|---|
 | `update_status` | none | `update {status}` | all | `dine update` |
-| `update_set` | `settings: UpdateSettings` | `update` | local | `dine update --enable/--disable/--channel/--every/...` |
+| `update_set` | `settings: UpdateSettings` | `update` | shared; `cred`, `repo` and `api`: local | `dine update --enable/--disable/--channel/--every/...` |
 | `update_pause` | `paused: bool` | `update` | shared | `dine update --pause/--resume` |
 | `update_now` | none | `update` (after the check) | shared | `dine update --now` |
 

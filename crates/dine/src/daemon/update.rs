@@ -3,6 +3,7 @@
 //! verified, unpacked build to `dine update-apply`.
 
 use super::{Daemon, now};
+use crate::authz::Principal;
 use crate::update::{self, Layout, State, coord, pace};
 use dine_proto::Response;
 use dine_proto::update::{Claim, UpdateRecord, UpdateSettings, UpdateStatus};
@@ -117,7 +118,14 @@ impl Daemon {
         }
     }
 
-    pub(super) fn set_update_settings(&self, s: UpdateSettings) -> anyhow::Result<Response> {
+    pub(super) fn set_update_settings(
+        &self,
+        s: UpdateSettings,
+        p: &Principal,
+    ) -> anyhow::Result<Response> {
+        if *p != Principal::Owner {
+            update::device_may_set(&self.update_settings(), &s).map_err(anyhow::Error::msg)?;
+        }
         let s = update::check_settings(s).map_err(anyhow::Error::msg)?;
         update::save_settings(&self.data_dir, &s)?;
         self.update_wake.notify_one();

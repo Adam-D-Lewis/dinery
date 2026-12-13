@@ -850,6 +850,7 @@ fn reaches_another_machine(cmd: &Cmd) -> bool {
         | Cmd::Agents { .. }
         | Cmd::Schedule { .. }
         | Cmd::Set { .. }
+        | Cmd::Update(_)
         | Cmd::Cred { .. } => true,
         // Pinning without keys scans the host from this machine's network.
         Cmd::SshKey { cmd } => !matches!(

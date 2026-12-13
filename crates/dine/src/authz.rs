@@ -392,10 +392,10 @@ pub fn authorize(p: &Principal, r: &Request, now: u64) -> bool {
             Join { .. } | CreateInvite | AddClient { .. },
         ) => false,
         // Update settings name the credential that reads the builds and
-        // where it is sent: the local owner only. Pausing, resuming and
-        // checking now install nothing unsigned: every device may.
-        (Principal::Owner, UpdateSet { .. }) => true,
-        (Principal::Client(_) | Principal::LanOpen, UpdateSet { .. }) => false,
+        // where it is sent. A device may change the rest (on, off, how
+        // often), not those (`update::device_may_set`). Pausing, resuming
+        // and checking now install nothing unsigned: every device may.
+        (Principal::Owner | Principal::Client(_) | Principal::LanOpen, UpdateSet { .. }) => true,
         // Where every machine and device of the fleet connects: a stolen
         // phone must not move the fleet onto a relay of its choosing.
         (Principal::Owner, SetRelay { .. } | RelayReach { .. }) => true,

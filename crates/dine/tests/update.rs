@@ -852,6 +852,50 @@ fn an_install_gap_or_typing_wait_under_a_minute_is_refused() {
     assert!(e.contains("at least a minute"), "{e}");
 }
 
+/// A device (`dine update --enable --on <machine>`) turns self-update on or
+/// off and sets how often it runs, but the token, repository and API that
+/// builds are read with stay the owner's at the machine: a stolen phone must
+/// not send the token elsewhere.
+#[test]
+fn a_device_may_turn_updates_on_but_not_change_where_builds_come_from() {
+    use dine_proto::update::{Channel, UpdateSettings};
+    let now = UpdateSettings {
+        cred: Some("dine-releases".into()),
+        ..UpdateSettings::default()
+    };
+    let on = UpdateSettings {
+        enabled: true,
+        channel: Channel::Stable,
+        interval_secs: 600,
+        min_gap_secs: 600,
+        max_wait_secs: 600,
+        paused: true,
+        ..now.clone()
+    };
+    assert_eq!(dine::update::device_may_set(&now, &on), Ok(()));
+    for other in [
+        UpdateSettings {
+            cred: Some("github".into()),
+            ..on.clone()
+        },
+        UpdateSettings {
+            cred: None,
+            ..on.clone()
+        },
+        UpdateSettings {
+            repo: "mallory/dinery".into(),
+            ..on.clone()
+        },
+        UpdateSettings {
+            api: "https://api.example.com".into(),
+            ..on.clone()
+        },
+    ] {
+        let e = dine::update::device_may_set(&now, &other).unwrap_err();
+        assert!(e.contains("at the machine"), "{e}");
+    }
+}
+
 /// Updates batch for minutes, never hours.
 #[test]
 fn an_install_gap_or_typing_wait_over_an_hour_is_refused() {

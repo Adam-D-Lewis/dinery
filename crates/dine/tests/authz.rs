@@ -433,8 +433,6 @@ fn owners_and_clients_control_agents_but_never_send_sign_in_or_fleet_requests() 
                 Request::Join { .. }
                     | Request::CreateInvite
                     | Request::AddClient { .. }
-                    // Names the credential that reads builds, and where it goes.
-                    | Request::UpdateSet { .. }
                     // Where every machine and device of the fleet connects.
                     | Request::SetRelay { .. }
                     // Has dined make an HTTPS request to a host of the caller's choice.
@@ -605,7 +603,6 @@ fn lan_open_has_a_devices_rights_and_no_owner_only_action() {
             Request::Join { .. }
                 | Request::CreateInvite
                 | Request::AddClient { .. }
-                | Request::UpdateSet { .. }
                 | Request::SetRelay { .. }
                 | Request::RelayReach { .. }
                 | Request::JoinFleet { .. }

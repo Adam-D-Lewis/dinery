@@ -51,6 +51,17 @@ pub fn save_settings(data: &Path, s: &UpdateSettings) -> std::io::Result<()> {
     crate::fsutil::write_private(&data.join(SETTINGS_FILE), &serde_json::to_vec_pretty(s)?)
 }
 
+/// Whether a device may change `now` into `new`: everything but the
+/// credential that reads the builds, the repository and the API it is sent
+/// to, which stay the owner's at the machine.
+pub fn device_may_set(now: &UpdateSettings, new: &UpdateSettings) -> Result<(), String> {
+    if (&now.cred, &now.repo, &now.api) == (&new.cred, &new.repo, &new.api) {
+        Ok(())
+    } else {
+        Err("the update credential, repository and API are set only at the machine".into())
+    }
+}
+
 /// Settings as kept, or why they cannot work.
 pub fn check_settings(s: UpdateSettings) -> Result<UpdateSettings, String> {
     if s.interval_secs < 60 {
