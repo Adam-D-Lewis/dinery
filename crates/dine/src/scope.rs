@@ -2,10 +2,12 @@
 //! sees their own, which the vault keeps under a private prefix made from
 //! their email; a person with the owner role also sees the machine's
 //! unprefixed ones. The owner at the machine and the fleet's devices are
-//! the fleet owner: they see the unprefixed ones, and, when exactly one
-//! person has the owner role, that person's own too (their CLI and devices
-//! act for them). Nobody ever sees, grants, checks or changes a credential
-//! under another person's prefix.
+//! the fleet owner: they see the unprefixed ones. A device also sees, when
+//! exactly one person has the owner role, that person's own (their devices
+//! act for them); the machine itself never does, since schedules and
+//! delegated agents, which others can save or start, run as it. Nobody
+//! ever sees, grants, checks or changes a credential under another
+//! person's prefix.
 
 use crate::authz::Principal;
 use dine_proto::profile::Role;
@@ -60,21 +62,26 @@ impl Scope {
     }
 
     /// `p`'s scope on a machine whose people with the owner role are
-    /// `owners`. The local owner and the fleet's devices act for that person
-    /// when there is exactly one; never the unauthenticated LAN-open port.
+    /// `owners`.
     pub fn of_in(p: &Principal, owners: &[String]) -> Scope {
         match p {
             Principal::User { email, role } => Scope::Person {
                 email: email.clone(),
                 owner: *role == Role::Owner,
             },
-            Principal::Owner | Principal::Client(_) => Scope::All {
-                owner: match owners {
-                    [one] => Some(tag(one)),
-                    _ => None,
-                },
-            },
+            Principal::Client(_) => Scope::device(owners),
             _ => Scope::All { owner: None },
+        }
+    }
+
+    /// What the fleet's devices see: they act for the one person with the
+    /// owner role, when there is exactly one.
+    pub fn device(owners: &[String]) -> Scope {
+        Scope::All {
+            owner: match owners {
+                [one] => Some(tag(one)),
+                _ => None,
+            },
         }
     }
 

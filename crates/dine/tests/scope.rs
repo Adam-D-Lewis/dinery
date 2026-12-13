@@ -67,8 +67,11 @@ fn a_persons_credential_names_fit_the_vault() {
     );
 }
 
+/// The owner's devices act for the fleet's one owner person. The machine
+/// itself (its local socket, and schedules and delegated agents, which run
+/// as it) never does: others can save or start those.
 #[test]
-fn the_cli_and_devices_act_for_the_one_owner_person_only() {
+fn devices_act_for_the_one_owner_person_and_the_machine_never_does() {
     let alices = person("alice@example.com", Role::Owner)
         .stored_name("google")
         .unwrap();
@@ -76,20 +79,23 @@ fn the_cli_and_devices_act_for_the_one_owner_person_only() {
         .stored_name("google")
         .unwrap();
     let one = ["alice@example.com".to_string()];
-    let key = iroh::SecretKey::generate().public();
-    for p in [Principal::Owner, Principal::Client(key)] {
+    let device = Principal::Client(iroh::SecretKey::generate().public());
+    let s = Scope::of_in(&device, &one);
+    assert!(s.sees(&alices) && s.sees("github"));
+    assert!(!s.sees(&bobs), "a device sees a member's");
+    assert_eq!(s.shown(&alices), "google");
+    assert!(
+        s.stored_name(&alices).is_err(),
+        "a device may store as alice"
+    );
+    for p in [Principal::Owner, Principal::LanOpen] {
         let s = Scope::of_in(&p, &one);
-        assert!(s.sees(&alices) && s.sees("github"), "{p:?}");
-        assert!(!s.sees(&bobs), "{p:?} sees a member's");
-        assert_eq!(s.shown(&alices), "google");
-        assert!(s.stored_name(&alices).is_err(), "{p:?} may store as alice");
+        assert!(!s.sees(&alices) && s.sees("github"), "{p:?}");
     }
-    // The unauthenticated LAN-open port never does.
-    assert!(!Scope::of_in(&Principal::LanOpen, &one).sees(&alices));
     // With two owner persons, devices act for neither.
     let two = [
         "alice@example.com".to_string(),
         "bob@example.com".to_string(),
     ];
-    assert!(!Scope::of_in(&Principal::Owner, &two).sees(&alices));
+    assert!(!Scope::of_in(&device, &two).sees(&alices));
 }

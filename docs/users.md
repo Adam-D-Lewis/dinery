@@ -85,7 +85,7 @@ Two people with the owner role are still two people: each sees only their own ag
 
 ## What each person keeps to themselves
 
-- **Credentials.** Each person stores their own in **Settings**, **Credentials**; two people can both have a `github`. An agent gets only the credentials of the person who started it. The CLI and the fleet's devices act for the owner when exactly one person has the owner role: `dine new --cred <id>` can give an agent the owner's own sign-ins (`dine cred ls` shows their ids), never a member's.
+- **Credentials.** Each person stores their own in **Settings**, **Credentials**; two people can both have a `github`. An agent gets only the credentials of the person who started it. The fleet's devices, including the CLI on another computer (`dine ... --on <machine>`), act for the owner when exactly one person has the owner role: `dine new --cred <id> --on <machine>` can give an agent the owner's own sign-ins (`dine cred ls --on <machine>` shows their ids), never a member's. The machine itself, and the schedules and agents started by agents that run as it, use only the machine's own credentials.
 - **Git identity.** **Settings**, **Agent defaults**, **Git identity**: their commits carry their own name and email.
 - **Agent profile.** Instructions, skills, agents, commands and memory. A member's starts empty.
 - **Workflows and schedules.** Only their owner sees and runs them, until shared.

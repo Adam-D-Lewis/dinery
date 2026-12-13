@@ -218,9 +218,9 @@ impl Daemon {
     /// only the machine's (unprefixed) ones, never a person's.
     pub(super) fn lendable(&self, owner: Option<&str>, name: &str) -> bool {
         match dine_proto::profile::owner_key(owner) {
-            // Saved with no person: only the machine's own. The CLI and
-            // devices act for the one owner person when they start a
-            // sandbox themselves, never through something others can run.
+            // Saved with no person: only the machine's own. Devices act for
+            // the one owner person when they start or grant to a sandbox
+            // themselves, never through something others can run.
             k if k == dine_proto::notify::OWNER => !crate::scope::is_tagged(name),
             email => self
                 .scope_of(&self.owner_principal(Some(&email)))
@@ -257,10 +257,14 @@ impl Daemon {
 
     /// Whether the credential stored as `name` is a person's that a
     /// sandbox of `owner` (`Workspace::owner`; `None`: no one person's,
-    /// such as one a device or the CLI started, which acts for the fleet's
-    /// one owner person) may not hold.
+    /// such as one a device started, which may hold what the fleet's
+    /// devices see) may not hold.
     fn foreign(&self, owner: Option<&str>, name: &str) -> bool {
-        crate::scope::is_tagged(name) && !self.scope_of(&self.owner_principal(owner)).sees(name)
+        let scope = match owner {
+            None => self.device_scope(),
+            Some(_) => self.scope_of(&self.owner_principal(owner)),
+        };
+        crate::scope::is_tagged(name) && !scope.sees(name)
     }
 
     /// Refuses lending credential `name` (`shown` as its person knows it)

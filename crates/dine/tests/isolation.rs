@@ -958,11 +958,14 @@ async fn a_removed_members_credentials_can_be_deleted_by_the_owner() {
     assert_eq!(listed(w.d.request(Request::CredList).await), ["claude"]);
 }
 
-/// The owner's own CLI and devices act for the fleet's one owner person:
-/// they see and start sandboxes with that person's own connections (a
-/// Google sign-in made in the app), but never a member's.
+/// The machine itself never acts for the fleet's one owner person: its
+/// own CLI, and the schedules and delegated agents that run as it (which
+/// others can save or start), see only the machine's credentials. alice,
+/// the owner, may give her own to a sandbox no one person owns, as her
+/// devices may (tests/control_plane.rs), and it is taken back when a
+/// second owner means nobody's devices act for her.
 #[tokio::test]
-async fn the_cli_starts_sandboxes_with_the_sole_owners_own_credentials() {
+async fn the_machine_never_uses_the_owners_own_credentials_but_she_may_lend_them() {
     let w = common::fake::World::start_activated_with(vec![(
         "DINE_SANDBOX_MEMORY".into(),
         "256M".into(),
@@ -1001,18 +1004,14 @@ async fn the_cli_starts_sandboxes_with_the_sole_owners_own_credentials() {
     let alices = format!("{}google", dine::scope::tag(ALICE));
     let bobs = format!("{}google", dine::scope::tag(BOB));
 
-    // The CLI lists alice's, as she knows it, and never bob's.
+    // The machine's CLI lists neither, and starts with neither.
     let ids = match w.d.request(Request::CredList).await {
-        Response::Credentials { credentials } => credentials
-            .into_iter()
-            .map(|c| (c.id, c.name))
-            .collect::<Vec<_>>(),
+        Response::Credentials { credentials } => {
+            credentials.into_iter().map(|c| c.id).collect::<Vec<_>>()
+        }
         r => panic!("{r:?}"),
     };
-    assert!(ids.contains(&(alices.clone(), "google".into())), "{ids:?}");
-    assert!(!ids.iter().any(|(id, _)| id == &bobs), "{ids:?}");
-
-    // A sandbox the CLI starts holds alice's; asking for bob's is refused.
+    assert!(!ids.contains(&alices) && !ids.contains(&bobs), "{ids:?}");
     let with = |c: &str| {
         let mut req = new_sandbox();
         if let Request::New { credentials, .. } = &mut req {
@@ -1020,67 +1019,42 @@ async fn the_cli_starts_sandboxes_with_the_sole_owners_own_credentials() {
         }
         req
     };
-    let r = w.d.request(with(&bobs)).await;
-    assert!(
-        matches!(&r, Response::Error { message } if message.contains("no credential named")),
-        "{r:?}"
-    );
-    let agent = match w.d.request(with(&alices)).await {
+    for c in [&alices, &bobs] {
+        let r = w.d.request(with(c)).await;
+        assert!(
+            matches!(&r, Response::Error { message } if message.contains("no credential named")),
+            "{r:?}"
+        );
+    }
+
+    // alice lends her own to a sandbox the CLI started.
+    let agent = match w.d.request(new_sandbox()).await {
         Response::Created { agent, .. } => agent,
         r => panic!("{r:?}"),
     };
-    let (ws, _) = w.d.agent(&agent).await;
-    assert!(
-        ws.policy.credentials.contains(&alices),
-        "{:?}",
-        ws.policy.credentials
-    );
-    assert!(
-        !ws.policy.credentials.contains(&bobs),
-        "{:?}",
-        ws.policy.credentials
-    );
-
-    // Something saved with no person, shared with bob to edit and run,
-    // never lends alice's: only sandboxes the CLI starts itself get it.
-    let def = dine_proto::agents::AgentDef {
-        id: "digest".into(),
-        name: "Digest".into(),
-        credentials: vec![alices.clone()],
-        setup: None,
-        builtin: false,
-        lend_credentials: true,
-        shared: vec![dine_proto::share::With {
-            who: BOB.into(),
-            edit: true,
-        }],
-        ..dine_proto::agents::inbox_triage()
-    };
-    let r =
-        w.d.request(Request::AgentDefSave { def: Box::new(def) })
-            .await;
-    if !matches!(r, Response::Error { .. }) {
-        let r = as_lan(
-            &w,
-            BOB,
-            Request::AgentDefStart {
-                id: "digest".into(),
-                prompt: None,
-                files: vec![],
+    let r = as_lan(
+        &w,
+        ALICE,
+        Request::UpdatePolicy {
+            workspace: agent.workspace.clone(),
+            change: dine_proto::PolicyChange::Grant {
+                credential: alices.clone(),
             },
-        )
-        .await;
-        if let Response::Created { agent, .. } = &r {
-            let (ws, _) = w.d.agent(agent).await;
-            assert!(
-                !ws.policy.credentials.contains(&alices),
-                "bob's run holds alice's: {:?}",
-                ws.policy.credentials
-            );
+        },
+    )
+    .await;
+    assert!(!matches!(r, Response::Error { .. }), "{r:?}");
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        let (ws, _) = w.d.agent(&agent).await;
+        if ws.policy.credentials.contains(&alices) {
+            break;
         }
+        assert!(Instant::now() < until, "{:?}", ws.policy.credentials);
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
 
-    // With a second owner the CLI acts for neither: the sandbox gives
+    // With a second owner devices act for neither: the sandbox gives
     // alice's back at once, not at the next start.
     let r = as_lan(
         &w,

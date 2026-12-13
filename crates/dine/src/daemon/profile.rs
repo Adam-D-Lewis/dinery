@@ -170,16 +170,23 @@ impl Daemon {
     /// Whose stored credentials `p` may see and use here: the fleet's
     /// devices and the local owner also see the one owner person's own.
     pub(super) fn scope_of(&self, p: &crate::authz::Principal) -> crate::scope::Scope {
-        let owners: Vec<String> = self
-            .profile
+        crate::scope::Scope::of_in(p, &self.owner_people())
+    }
+
+    /// What the fleet's devices see (`Scope::device`).
+    pub(super) fn device_scope(&self) -> crate::scope::Scope {
+        crate::scope::Scope::device(&self.owner_people())
+    }
+
+    fn owner_people(&self) -> Vec<String> {
+        self.profile
             .lock()
             .unwrap()
             .users
             .iter()
             .filter(|(_, r)| **r == dine_proto::profile::Role::Owner)
             .map(|(e, _)| e.clone())
-            .collect();
-        crate::scope::Scope::of_in(p, &owners)
+            .collect()
     }
 
     /// Whether the control plane's saved profile could not be read.
