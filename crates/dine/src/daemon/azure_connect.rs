@@ -398,7 +398,7 @@ impl Daemon {
     }
 
     pub(super) fn azure_apps_reply(&self, p: &Principal) -> anyhow::Result<Response> {
-        let scope = crate::scope::Scope::of(p);
+        let scope = self.scope_of(p);
         let accounts: Vec<Credential> = self
             .vault
             .list()?
@@ -546,7 +546,7 @@ impl Daemon {
         let removing = match remove {
             None => None,
             Some(name) => {
-                if !crate::scope::Scope::of(p).sees(name) {
+                if !self.scope_of(p).sees(name) {
                     anyhow::bail!("no credential named {name}");
                 }
                 let c = self
@@ -613,7 +613,8 @@ impl Daemon {
             crate::azure::authority().trim_end_matches('/'),
             q.finish()
         );
-        let prefix = crate::scope::Scope::of(p)
+        let prefix = self
+            .scope_of(p)
             .stored_name("")
             .map_err(anyhow::Error::msg)?;
         let mut flows = flows();
@@ -749,7 +750,7 @@ impl Daemon {
         else {
             return r;
         };
-        let scope = crate::scope::Scope::of(p);
+        let scope = self.scope_of(p);
         let credential = name.and_then(|n| {
             self.vault
                 .list()

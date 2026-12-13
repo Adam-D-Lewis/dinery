@@ -91,7 +91,7 @@ impl Daemon {
             .iter()
             .find(|c| c.name == "github")
             .expect("the github preset");
-        let scope = crate::scope::Scope::of(p);
+        let scope = self.scope_of(p);
         let prefix = scope.stored_name("").map_err(anyhow::Error::msg)?;
         let c = Credential {
             name: crate::connect::vault_name("github", &at.account, "app", &prefix),

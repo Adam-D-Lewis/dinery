@@ -33,7 +33,7 @@ impl Cache {
 impl Daemon {
     /// The asker's own avatar, and the GitHub account a GitHub one is from.
     pub(super) async fn avatar(&self, p: &Principal) -> anyhow::Result<Response> {
-        self.avatar_of(p.email().as_deref(), &Scope::of(p), true)
+        self.avatar_of(p.email().as_deref(), &self.scope_of(p), true)
             .await
     }
 
@@ -50,7 +50,7 @@ impl Daemon {
                 source: None,
             });
         };
-        let scope = Scope::of(&Principal::User {
+        let scope = self.scope_of(&Principal::User {
             email: email.clone(),
             role,
         });

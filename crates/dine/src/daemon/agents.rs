@@ -38,8 +38,8 @@ impl Daemon {
         p: &Principal,
         known: &[crate::vault::Credential],
     ) -> anyhow::Result<Vec<String>> {
-        let theirs = crate::scope::Scope::of(&self.owner_principal(owner));
-        let mine = crate::scope::Scope::of(p);
+        let theirs = self.scope_of(&self.owner_principal(owner));
+        let mine = self.scope_of(p);
         let mut out = Vec::new();
         for id in ids {
             let shown = theirs.shown(id);
@@ -71,7 +71,7 @@ impl Daemon {
 
     /// What the least-privilege rules need about the credentials `p` sees here.
     fn cred_facts(&self, p: &Principal) -> Vec<CredFacts> {
-        let scope = crate::scope::Scope::of(p);
+        let scope = self.scope_of(p);
         self.vault
             .list()
             .unwrap_or_default()

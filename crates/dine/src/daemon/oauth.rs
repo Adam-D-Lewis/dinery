@@ -35,7 +35,7 @@ impl Daemon {
         a: OauthAdd,
         p: &Principal,
     ) -> anyhow::Result<Response> {
-        let scope = crate::scope::Scope::of(p);
+        let scope = self.scope_of(p);
         let name = scope.stored_name(&a.name).map_err(|e| anyhow::anyhow!(e))?;
         let mut r = Refresh {
             token_url: a.token_url,

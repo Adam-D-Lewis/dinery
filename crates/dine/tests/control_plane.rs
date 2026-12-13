@@ -2052,7 +2052,7 @@ async fn restart(f: &Fleet, agent: &dine_proto::AgentId) {
 /// refused at once, and nothing of it is kept. The sandbox restarts with
 /// what it holds, and a later grant by the device works.
 #[tokio::test]
-async fn a_persons_own_credential_is_refused_for_a_device_started_sandbox_which_keeps_starting() {
+async fn the_sole_owners_own_credential_reaches_a_device_started_sandbox_which_keeps_starting() {
     const WORK: &str = "alices-own-claude-value-3b7e";
     const EXTRA: &str = "extra-token-value-9d41";
     let f = fleet_with(|_| {}, |_| {});
@@ -2122,17 +2122,9 @@ async fn a_persons_own_credential_is_refused_for_a_device_started_sandbox_which_
         },
     };
 
-    // alice lends it her own: refused at once, saying why.
+    // alice is the fleet's one owner, and her device acts for her: she
+    // lends it her own, and it reaches the sandbox, across a restart.
     let r = as_person(&device, &f.worker.d, f.keys[1], ALICE, &grant(&own)).await;
-    let Response::Error { message } = r else {
-        panic!("her own credential was lent: {r:?}")
-    };
-    assert!(
-        message.contains("claude-work") && message.contains("you start"),
-        "{message}"
-    );
-    // She switches back to the fleet's, which it holds already.
-    let r = as_person(&device, &f.worker.d, f.keys[1], ALICE, &grant("claude")).await;
     assert!(
         !matches!(r, Response::Error { .. }),
         "{r:?}\n{}\n{}",
@@ -2141,8 +2133,33 @@ async fn a_persons_own_credential_is_refused_for_a_device_started_sandbox_which_
     );
     restart(&f, &agent).await;
     let (info, _) = f.worker.d.agent(&agent).await;
+    assert!(
+        info.policy.credentials.contains(&own),
+        "{:?}",
+        info.policy.credentials
+    );
+    assert!(
+        handed(&f, WORK) > 0,
+        "alice's own credential never reached it"
+    );
+    // She takes it back again.
+    let r = as_person(
+        &device,
+        &f.worker.d,
+        f.keys[1],
+        ALICE,
+        &Request::UpdatePolicy {
+            workspace: w.clone(),
+            change: dine_proto::PolicyChange::Revoke {
+                credential: own.clone(),
+            },
+        },
+    )
+    .await;
+    assert!(!matches!(r, Response::Error { .. }), "{r:?}");
+    restart(&f, &agent).await;
+    let (info, _) = f.worker.d.agent(&agent).await;
     assert_eq!(info.policy.credentials, ["claude", "github"]);
-    assert_eq!(handed(&f, WORK), 0, "alice's own credential reached it");
 
     // The device grants it another, as `dine cred grant` does.
     let signed = common::device::signed(&device, f.keys[1], &grant("extra"));

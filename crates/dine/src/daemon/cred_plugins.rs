@@ -161,7 +161,7 @@ impl Daemon {
             unreachable!("only CredPluginAdd comes here")
         };
         let tags = dine_proto::cred_tags(&tags).map_err(anyhow::Error::msg)?;
-        let scope = crate::scope::Scope::of(p);
+        let scope = self.scope_of(p);
         let stored = scope.stored_name(&name).map_err(|e| anyhow::anyhow!(e))?;
         if self.vault.list()?.iter().any(|c| c.name == stored) {
             anyhow::bail!(

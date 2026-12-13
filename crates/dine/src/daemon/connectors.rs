@@ -24,7 +24,7 @@ impl Daemon {
     /// accounts connected through it that `p` may see.
     pub(super) fn connector_list(&self, p: &Principal) -> anyhow::Result<Response> {
         let clients = self.connector_clients.all();
-        let scope = crate::scope::Scope::of(p);
+        let scope = self.scope_of(p);
         let vault: Vec<Credential> = self
             .vault
             .list()?
@@ -112,7 +112,7 @@ impl Daemon {
                 missing.join(", ")
             );
         }
-        let scope_of = crate::scope::Scope::of(p);
+        let scope_of = self.scope_of(p);
         let prefix = scope_of.stored_name("").map_err(anyhow::Error::msg)?;
         let c = crate::connect::token_connection(
             &self.oauth_http,
@@ -411,7 +411,7 @@ impl Daemon {
             return self.github_app_made(&code).await;
         }
         let done = self.connector.finish(state, &code, p, now()).await?;
-        let scope = crate::scope::Scope::of(p);
+        let scope = self.scope_of(p);
         let name = {
             // One at a time, so two connections never take the same free name.
             let _turn = self.connecting.lock().unwrap();
@@ -485,7 +485,7 @@ impl Daemon {
 
     fn visible_connection(&self, name: &str, p: &Principal) -> anyhow::Result<Credential> {
         let missing = || anyhow::anyhow!("no connection named {name}");
-        if !crate::scope::Scope::of(p).sees(name) {
+        if !self.scope_of(p).sees(name) {
             return Err(missing());
         }
         self.vault

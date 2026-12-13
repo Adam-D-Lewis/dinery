@@ -218,8 +218,13 @@ impl Daemon {
     /// only the machine's (unprefixed) ones, never a person's.
     pub(super) fn lendable(&self, owner: Option<&str>, name: &str) -> bool {
         match dine_proto::profile::owner_key(owner) {
+            // Saved with no person: only the machine's own. The CLI and
+            // devices act for the one owner person when they start a
+            // sandbox themselves, never through something others can run.
             k if k == dine_proto::notify::OWNER => !crate::scope::is_tagged(name),
-            email => crate::scope::Scope::of(&self.owner_principal(Some(&email))).sees(name),
+            email => self
+                .scope_of(&self.owner_principal(Some(&email)))
+                .sees(name),
         }
     }
 
@@ -241,27 +246,32 @@ impl Daemon {
     /// not its owner's own: given before credentials were scoped to their
     /// person, or by an older dined. Unprefixed ones stay: their owner may
     /// lend them.
-    pub(super) fn foreign_grants(w: &crate::model::Workspace) -> Vec<String> {
+    pub(super) fn foreign_grants(&self, w: &crate::model::Workspace) -> Vec<String> {
         w.policy
             .credentials
             .iter()
-            .filter(|c| Self::foreign(w.owner(), c))
+            .filter(|c| self.foreign(w.owner(), c))
             .cloned()
             .collect()
     }
 
     /// Whether the credential stored as `name` is a person's that a
     /// sandbox of `owner` (`Workspace::owner`; `None`: no one person's,
-    /// such as one a device or the CLI started) may not hold.
-    fn foreign(owner: Option<&str>, name: &str) -> bool {
-        crate::scope::is_tagged(name)
-            && owner.is_none_or(|o| !name.starts_with(&crate::scope::tag(o)))
+    /// such as one a device or the CLI started, which acts for the fleet's
+    /// one owner person) may not hold.
+    fn foreign(&self, owner: Option<&str>, name: &str) -> bool {
+        crate::scope::is_tagged(name) && !self.scope_of(&self.owner_principal(owner)).sees(name)
     }
 
     /// Refuses lending credential `name` (`shown` as its person knows it)
     /// to a sandbox of `owner` when it is another person's own (`foreign`).
-    pub(super) fn may_lend(owner: Option<&str>, name: &str, shown: &str) -> Result<(), String> {
-        match Self::foreign(owner, name) {
+    pub(super) fn may_lend(
+        &self,
+        owner: Option<&str>,
+        name: &str,
+        shown: &str,
+    ) -> Result<(), String> {
+        match self.foreign(owner, name) {
             false => Ok(()),
             true => Err(format!(
                 "{shown} is your own credential, and only sandboxes you start get your own credentials. This sandbox was started by a device, the CLI or someone else, not by you signed in: give it one of the fleet's credentials, or start a sandbox of your own with {shown}"

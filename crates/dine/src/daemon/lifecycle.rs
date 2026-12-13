@@ -160,7 +160,7 @@ impl Daemon {
         crate::delegate::check_level(parent.as_ref().map_or(0, |p| p.depth), delegate)
             .map_err(anyhow::Error::msg)?;
         let started_by = who.email();
-        let scope = crate::scope::Scope::of(who);
+        let scope = self.scope_of(who);
         if let Some(r) = &resume {
             anyhow::ensure!(
                 matches!(sources.as_slice(), [ProjectSource::Empty { .. }]),
@@ -817,9 +817,9 @@ impl Daemon {
 
     /// Takes back from sandbox `id` every credential of another person
     /// it holds (`foreign_grants`), as a revoke by its owner would.
-    async fn revoke_foreign(self: &Arc<Self>, id: &WorkspaceId) {
+    pub(super) async fn revoke_foreign(self: &Arc<Self>, id: &WorkspaceId) {
         let Some(w) = self.get(id) else { return };
-        for credential in Self::foreign_grants(&w) {
+        for credential in self.foreign_grants(&w) {
             tracing::warn!("{id}: holds {credential}, another person's credential; taking it back");
             let change = PolicyChange::Revoke { credential };
             if let Err(e) = self.update_policy(id, &change).await {

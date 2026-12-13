@@ -181,7 +181,8 @@ impl Daemon {
             },
             now(),
         )?;
-        let prefix = crate::scope::Scope::of(p)
+        let prefix = self
+            .scope_of(p)
             .stored_name("")
             .map_err(anyhow::Error::msg)?;
         let _turn = self.connecting.lock().unwrap();
@@ -224,7 +225,7 @@ impl Daemon {
             .into_iter()
             .find(|x| x.id == id && x.by == whose(p))
             .ok_or_else(|| anyhow::anyhow!("no Connect Google Cloud {id}: start again"))?;
-        let scope = crate::scope::Scope::of(p);
+        let scope = self.scope_of(p);
         let credential = match &x.credential {
             Some(name) => self
                 .vault

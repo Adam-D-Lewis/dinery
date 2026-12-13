@@ -1190,13 +1190,13 @@ impl Daemon {
             Request::RemoveAgent { agent } => self.remove_agent(&agent).await?,
             Request::UpdatePolicy { workspace, change } => {
                 if let dine_proto::PolicyChange::Grant { credential } = &change {
-                    let scope = crate::scope::Scope::of(p);
+                    let scope = self.scope_of(p);
                     if !scope.sees(credential) {
                         anyhow::bail!("no credential named {credential}");
                     }
                     // Refused here, before its proof is kept or the sandbox restarts.
                     let w = self.require(&workspace)?;
-                    Self::may_lend(w.owner(), credential, &scope.shown(credential))
+                    self.may_lend(w.owner(), credential, &scope.shown(credential))
                         .map_err(anyhow::Error::msg)?;
                 }
                 // On a worker, a new grant comes with its asker's proof.

@@ -341,7 +341,7 @@ impl Daemon {
             .db
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("only the control plane keeps SSH signatures"))?;
-        let scope = crate::scope::Scope::of(p);
+        let scope = self.scope_of(p);
         let all: Vec<SshUse> = db.doc_get(USES_DOC)?.unwrap_or_default();
         let uses = all
             .into_iter()

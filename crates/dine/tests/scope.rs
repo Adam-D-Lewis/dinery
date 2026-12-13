@@ -66,3 +66,30 @@ fn a_persons_credential_names_fit_the_vault() {
             .is_err()
     );
 }
+
+#[test]
+fn the_cli_and_devices_act_for_the_one_owner_person_only() {
+    let alices = person("alice@example.com", Role::Owner)
+        .stored_name("google")
+        .unwrap();
+    let bobs = person("bob@example.com", Role::Member)
+        .stored_name("google")
+        .unwrap();
+    let one = ["alice@example.com".to_string()];
+    let key = iroh::SecretKey::generate().public();
+    for p in [Principal::Owner, Principal::Client(key)] {
+        let s = Scope::of_in(&p, &one);
+        assert!(s.sees(&alices) && s.sees("github"), "{p:?}");
+        assert!(!s.sees(&bobs), "{p:?} sees a member's");
+        assert_eq!(s.shown(&alices), "google");
+        assert!(s.stored_name(&alices).is_err(), "{p:?} may store as alice");
+    }
+    // The unauthenticated LAN-open port never does.
+    assert!(!Scope::of_in(&Principal::LanOpen, &one).sees(&alices));
+    // With two owner persons, devices act for neither.
+    let two = [
+        "alice@example.com".to_string(),
+        "bob@example.com".to_string(),
+    ];
+    assert!(!Scope::of_in(&Principal::Owner, &two).sees(&alices));
+}

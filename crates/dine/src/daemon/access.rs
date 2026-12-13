@@ -696,7 +696,7 @@ impl Daemon {
         keep_value: bool,
         p: &Principal,
     ) -> anyhow::Result<Response> {
-        let scope = crate::scope::Scope::of(p);
+        let scope = self.scope_of(p);
         let shown = c.name.clone();
         c.name = scope.stored_name(&c.name).map_err(|e| anyhow::anyhow!(e))?;
         if keep_value {
@@ -722,7 +722,7 @@ impl Daemon {
 
     /// Asks the service again whose credential `name` is: only one `p` may see.
     pub(super) async fn cred_check(&self, name: &str, p: &Principal) -> anyhow::Result<Response> {
-        if !crate::scope::Scope::of(p).sees(name) {
+        if !self.scope_of(p).sees(name) {
             anyhow::bail!("no credential named {name}");
         }
         if !self.vault.list()?.iter().any(|c| c.name == name) {
@@ -787,7 +787,7 @@ impl Daemon {
 
     /// The credentials `p` may see: never the values, and only its own.
     pub(super) fn cred_list(&self, p: &Principal) -> anyhow::Result<Response> {
-        let scope = crate::scope::Scope::of(p);
+        let scope = self.scope_of(p);
         let credentials = self
             .vault
             .list()?
@@ -891,7 +891,7 @@ impl Daemon {
         name: Option<&str>,
         p: &Principal,
     ) -> anyhow::Result<Response> {
-        let scope = crate::scope::Scope::of(p);
+        let scope = self.scope_of(p);
         let cred = self
             .vault
             .list()?
@@ -931,7 +931,7 @@ impl Daemon {
         p: &Principal,
         mut step: impl FnMut(dine_proto::ProposeStep),
     ) -> anyhow::Result<Response> {
-        let scope = crate::scope::Scope::of(p);
+        let scope = self.scope_of(p);
         let creds: Vec<Credential> = self
             .vault
             .list()?
@@ -1011,7 +1011,7 @@ impl Daemon {
 
     /// The GitHub credentials `p` may see, with the names it knows them by.
     pub(super) fn github_creds(&self, p: &Principal) -> anyhow::Result<Vec<(Credential, String)>> {
-        let scope = crate::scope::Scope::of(p);
+        let scope = self.scope_of(p);
         Ok(self
             .vault
             .list()?
@@ -1122,7 +1122,7 @@ impl Daemon {
     /// log, and each GitHub credential's limits now (free to ask).
     pub(super) async fn github_usage(&self, p: &Principal) -> anyhow::Result<Response> {
         use dine_proto::github_usage::{Bucket, DineCalls, Limit, Usage};
-        let scope = crate::scope::Scope::of(p);
+        let scope = self.scope_of(p);
         let dine = self
             .github
             .usage()
@@ -1199,7 +1199,7 @@ impl Daemon {
     /// Deletes a credential no sandbox holds. A connection's token is
     /// revoked at its provider first, so a deleted one no longer works.
     pub(super) async fn cred_remove(&self, name: &str, p: &Principal) -> anyhow::Result<Response> {
-        if !crate::scope::Scope::of(p).sees(name) && !self.orphaned(p, name) {
+        if !self.scope_of(p).sees(name) && !self.orphaned(p, name) {
             anyhow::bail!("no credential named {name}");
         }
         let users: Vec<String> = self
@@ -1232,7 +1232,7 @@ impl Daemon {
         on: bool,
         p: &Principal,
     ) -> anyhow::Result<Response> {
-        if !crate::scope::Scope::of(p).sees(name) {
+        if !self.scope_of(p).sees(name) {
             anyhow::bail!("no credential named {name}");
         }
         self.vault.set_default(name, on)?;
@@ -1246,7 +1246,7 @@ impl Daemon {
         label: Option<String>,
         p: &Principal,
     ) -> anyhow::Result<Response> {
-        if !crate::scope::Scope::of(p).sees(name) {
+        if !self.scope_of(p).sees(name) {
             anyhow::bail!("no credential named {name}");
         }
         let label = dine_proto::cred_label(label).map_err(anyhow::Error::msg)?;
@@ -1265,7 +1265,7 @@ impl Daemon {
         tags: &[String],
         p: &Principal,
     ) -> anyhow::Result<Response> {
-        if !crate::scope::Scope::of(p).sees(name) {
+        if !self.scope_of(p).sees(name) {
             anyhow::bail!("no credential named {name}");
         }
         let tags = dine_proto::cred_tags(tags).map_err(anyhow::Error::msg)?;
@@ -1285,7 +1285,7 @@ impl Daemon {
         hosts: &[String],
         p: &Principal,
     ) -> anyhow::Result<Response> {
-        let scope = crate::scope::Scope::of(p);
+        let scope = self.scope_of(p);
         let stored = scope.stored_name(name).map_err(|e| anyhow::anyhow!(e))?;
         if self.vault.list()?.iter().any(|c| c.name == stored) {
             anyhow::bail!(
@@ -1346,7 +1346,7 @@ impl Daemon {
             Some(n) => n.to_owned(),
             None => kube_name(&k.name),
         };
-        let scope = crate::scope::Scope::of(p);
+        let scope = self.scope_of(p);
         let stored = scope.stored_name(&name).map_err(|e| anyhow::anyhow!(e))?;
         if self.vault.list()?.iter().any(|c| c.name == stored) {
             anyhow::bail!(
@@ -1452,7 +1452,7 @@ impl Daemon {
             anyhow::bail!("the database password is empty: send it on standard input");
         }
         let tags = dine_proto::cred_tags(&tags).map_err(anyhow::Error::msg)?;
-        let scope = crate::scope::Scope::of(p);
+        let scope = self.scope_of(p);
         let stored = scope.stored_name(&name).map_err(|e| anyhow::anyhow!(e))?;
         if self.vault.list()?.iter().any(|c| c.name == stored) {
             anyhow::bail!(
@@ -1492,7 +1492,7 @@ impl Daemon {
         statement_timeout_ms: Option<u64>,
         p: &Principal,
     ) -> anyhow::Result<Response> {
-        if !crate::scope::Scope::of(p).sees(name) {
+        if !self.scope_of(p).sees(name) {
             anyhow::bail!("no credential named {name}");
         }
         self.vault
@@ -1510,7 +1510,7 @@ impl Daemon {
     /// network: on a worker the password comes from the control plane, for
     /// this login only.
     pub(super) async fn db_test(&self, name: &str, p: &Principal) -> anyhow::Result<Response> {
-        let scope = crate::scope::Scope::of(p);
+        let scope = self.scope_of(p);
         let stored = match scope.sees(name) {
             true => name.to_owned(),
             false => scope.stored_name(name).map_err(|e| anyhow::anyhow!(e))?,
@@ -1590,7 +1590,7 @@ impl Daemon {
             .take(40)
             .collect(),
         };
-        let scope = crate::scope::Scope::of(p);
+        let scope = self.scope_of(p);
         let stored = scope.stored_name(&name).map_err(|e| anyhow::anyhow!(e))?;
         if self.vault.list()?.iter().any(|c| c.name == stored) {
             anyhow::bail!(
@@ -1660,7 +1660,7 @@ impl Daemon {
         read_only: bool,
         p: &Principal,
     ) -> anyhow::Result<Response> {
-        if !crate::scope::Scope::of(p).sees(name) {
+        if !self.scope_of(p).sees(name) {
             anyhow::bail!("no credential named {name}");
         }
         let namespaces = dine_proto::kube::namespaces(namespaces).map_err(anyhow::Error::msg)?;
@@ -1671,7 +1671,7 @@ impl Daemon {
     /// Refuses a key `p` may not see. A machine of the fleet sees every
     /// key, as it is given every credential its sandboxes hold.
     pub(super) fn ssh_key_visible(&self, name: &str, p: &Principal) -> anyhow::Result<()> {
-        if matches!(p, Principal::Machine(_)) || crate::scope::Scope::of(p).sees(name) {
+        if matches!(p, Principal::Machine(_)) || self.scope_of(p).sees(name) {
             return Ok(());
         }
         anyhow::bail!("no credential named {name}")
@@ -1683,7 +1683,7 @@ impl Daemon {
         hosts: &[String],
         p: &Principal,
     ) -> anyhow::Result<Response> {
-        if !crate::scope::Scope::of(p).sees(name) {
+        if !self.scope_of(p).sees(name) {
             anyhow::bail!("no credential named {name}");
         }
         let hosts = dine_proto::ssh::ssh_hosts(hosts).map_err(anyhow::Error::msg)?;

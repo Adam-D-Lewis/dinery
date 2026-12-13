@@ -2,8 +2,10 @@
 //! sees their own, which the vault keeps under a private prefix made from
 //! their email; a person with the owner role also sees the machine's
 //! unprefixed ones. The owner at the machine and the fleet's devices are
-//! the fleet owner: they see the unprefixed ones only. Nobody ever sees,
-//! grants, checks or changes a credential under another person's prefix.
+//! the fleet owner: they see the unprefixed ones, and, when exactly one
+//! person has the owner role, that person's own too (their CLI and devices
+//! act for them). Nobody ever sees, grants, checks or changes a credential
+//! under another person's prefix.
 
 use crate::authz::Principal;
 use dine_proto::profile::Role;
@@ -41,8 +43,11 @@ pub const MAX_OWN_NAME: usize = 29;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Scope {
-    /// The fleet owner at the machine or on a device: the unprefixed ones.
-    All,
+    /// The fleet owner at the machine or on a device: the unprefixed ones,
+    /// and those under `owner`, the prefix of the fleet's one owner person.
+    All {
+        owner: Option<String>,
+    },
     Person {
         email: String,
         owner: bool,
@@ -51,19 +56,34 @@ pub enum Scope {
 
 impl Scope {
     pub fn of(p: &Principal) -> Scope {
+        Scope::of_in(p, &[])
+    }
+
+    /// `p`'s scope on a machine whose people with the owner role are
+    /// `owners`. The local owner and the fleet's devices act for that person
+    /// when there is exactly one; never the unauthenticated LAN-open port.
+    pub fn of_in(p: &Principal, owners: &[String]) -> Scope {
         match p {
             Principal::User { email, role } => Scope::Person {
                 email: email.clone(),
                 owner: *role == Role::Owner,
             },
-            _ => Scope::All,
+            Principal::Owner | Principal::Client(_) => Scope::All {
+                owner: match owners {
+                    [one] => Some(tag(one)),
+                    _ => None,
+                },
+            },
+            _ => Scope::All { owner: None },
         }
     }
 
     /// Whether the credential stored as `vault_name` is this scope's to see and use.
     pub fn sees(&self, vault_name: &str) -> bool {
         match self {
-            Scope::All => !is_tagged(vault_name),
+            Scope::All { owner } => {
+                !is_tagged(vault_name) || owner.as_ref().is_some_and(|t| vault_name.starts_with(t))
+            }
             Scope::Person { email, owner } => {
                 vault_name.starts_with(&tag(email)) || (*owner && !is_tagged(vault_name))
             }
@@ -74,10 +94,10 @@ impl Scope {
     pub fn stored_name(&self, given: &str) -> Result<String, String> {
         match self {
             // A prefixed name is a person's: never made or replaced here.
-            Scope::All if is_tagged(given) => Err(format!(
+            Scope::All { .. } if is_tagged(given) => Err(format!(
                 "{given} is named like a person's credential; choose another name"
             )),
-            Scope::All => Ok(given.to_owned()),
+            Scope::All { .. } => Ok(given.to_owned()),
             Scope::Person { email, .. } => {
                 if given.len() > MAX_OWN_NAME {
                     return Err(format!(
@@ -96,7 +116,11 @@ impl Scope {
                 .strip_prefix(&tag(email))
                 .unwrap_or(vault_name)
                 .to_owned(),
-            Scope::All => vault_name.to_owned(),
+            Scope::All { owner: Some(t) } => vault_name
+                .strip_prefix(t.as_str())
+                .unwrap_or(vault_name)
+                .to_owned(),
+            Scope::All { owner: None } => vault_name.to_owned(),
         }
     }
 }

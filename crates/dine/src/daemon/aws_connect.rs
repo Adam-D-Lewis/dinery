@@ -282,7 +282,8 @@ impl Daemon {
                 console_url: crate::rolesanywhere::create_stack_url(region),
             },
         };
-        let prefix = crate::scope::Scope::of(p)
+        let prefix = self
+            .scope_of(p)
             .stored_name("")
             .map_err(anyhow::Error::msg)?;
         let mut list = self.pending()?;
@@ -315,7 +316,7 @@ impl Daemon {
             .into_iter()
             .find(|x| x.id == id)
             .ok_or_else(|| anyhow::anyhow!("no Connect AWS {id}: start again"))?;
-        let scope = crate::scope::Scope::of(p);
+        let scope = self.scope_of(p);
         let credential = match &x.credential {
             Some(name) => self
                 .vault

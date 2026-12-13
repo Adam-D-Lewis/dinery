@@ -168,7 +168,7 @@ impl Daemon {
 
     /// The stored credentials `who` sees.
     fn vault_of(&self, who: &Principal) -> anyhow::Result<Vec<Credential>> {
-        let scope = crate::scope::Scope::of(who);
+        let scope = self.scope_of(who);
         Ok(self
             .vault
             .list()?
@@ -213,7 +213,7 @@ impl Daemon {
         if !crate::authz::authorize(&p, &v.request, super::now()) {
             return Err("the signer may not ask that".into());
         }
-        let scope = crate::scope::Scope::of(&p);
+        let scope = self.scope_of(&p);
         match &v.request {
             // The sandbox is on `machine`: the control plane has only its
             // ledger row, which says whose it is.
@@ -226,7 +226,7 @@ impl Daemon {
                     return Err("that agent belongs to someone else".into());
                 }
                 if let dine_proto::PolicyChange::Grant { credential } = change {
-                    Self::may_lend(owner.as_deref(), credential, &scope.shown(credential))?;
+                    self.may_lend(owner.as_deref(), credential, &scope.shown(credential))?;
                 }
             }
             r => self.member_scope(&p, r)?,

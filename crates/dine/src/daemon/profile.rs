@@ -167,6 +167,21 @@ impl Daemon {
         self.profile.lock().unwrap().clone()
     }
 
+    /// Whose stored credentials `p` may see and use here: the fleet's
+    /// devices and the local owner also see the one owner person's own.
+    pub(super) fn scope_of(&self, p: &crate::authz::Principal) -> crate::scope::Scope {
+        let owners: Vec<String> = self
+            .profile
+            .lock()
+            .unwrap()
+            .users
+            .iter()
+            .filter(|(_, r)| **r == dine_proto::profile::Role::Owner)
+            .map(|(e, _)| e.clone())
+            .collect();
+        crate::scope::Scope::of_in(p, &owners)
+    }
+
     /// Whether the control plane's saved profile could not be read.
     pub(super) fn profile_unreadable(&self) -> bool {
         self.profile_unreadable
@@ -482,7 +497,10 @@ impl Daemon {
                 every.tick().await;
                 loop {
                     tokio::select! {
-                        () = d.profile_changed.notified() => d.write_into_running(),
+                        () = d.profile_changed.notified() => {
+                            d.write_into_running();
+                            d.take_back_foreign();
+                        }
                         _ = every.tick() => {
                             // Each sandbox's starter decides (`learn_from`).
                             let p = d.profile();
@@ -510,6 +528,24 @@ impl Daemon {
                     tracing::warn!("writing the agent profile into {}: {e:#}", w.id);
                 }
             });
+        }
+    }
+
+    /// After the list of people changes (an owner added, demoted or
+    /// removed), takes back at once what a sandbox may no longer hold,
+    /// instead of at the next start.
+    fn take_back_foreign(self: &Arc<Self>) {
+        let ids: Vec<_> = self
+            .workspaces
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|w| !self.foreign_grants(w).is_empty())
+            .map(|w| w.id.clone())
+            .collect();
+        for id in ids {
+            let d = self.clone();
+            tokio::spawn(async move { d.revoke_foreign(&id).await });
         }
     }
 
