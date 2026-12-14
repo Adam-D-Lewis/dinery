@@ -40,7 +40,7 @@ What counts as a difference:
 - a sandbox or an agent that is gone;
 - a sandbox in another state (one that was creating or restarting and now runs is not a difference);
 - of an agent whose program ran (in a running sandbox, not exited, not stopped):
-  - another pid, or no pid reported where there was one;
+  - another pid, or no pid reported where there was one (an agent dined already could not see before the restart, shown "unknown, checking", has no pid to compare);
   - shown exited;
   - a note it did not have (such as "it kept crashing");
   - shown stalled;

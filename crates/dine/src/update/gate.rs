@@ -76,7 +76,9 @@ impl Snapshot {
                         .map(|a| Agent {
                             id: a.id.to_string(),
                             status: a.status,
-                            pid: a.pid,
+                            // An agent dined cannot see has no program it
+                            // knows of: its pid is the last one it saw.
+                            pid: a.pid.filter(|_| a.unseen_since.is_none()),
                             stopped: a.stopped,
                             note: a.note.clone(),
                             stalled: a.stalled_since.is_some(),
@@ -507,6 +509,29 @@ mod tests {
             differences(&one(vec![unknown]), &before),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn an_agent_dined_could_not_see_before_the_restart_has_no_program_to_lose() {
+        let listed = |pid: Option<u32>, unseen: Option<u64>| {
+            let ws: WorkspaceInfo = serde_json::from_value(serde_json::json!({
+                "id": "abcd1234", "name": "widget", "state": "running",
+                "detail": null, "projects": [],
+                "agents": [{
+                    "id": "abcd1234", "harness": {"kind": "claude"},
+                    "prompt": null, "status": {"state": "working"},
+                    "pid": pid, "unseen_since": unseen,
+                }],
+            }))
+            .unwrap();
+            Snapshot::of(&[ws])
+        };
+        // Its last pid is only what dined saw before it lost sight of it.
+        let before = listed(Some(41), Some(1_000));
+        let after = listed(None, Some(2_000));
+        assert_eq!(differences(&before, &after), Vec::<String>::new());
+        // One it could see still counts.
+        assert_eq!(differences(&listed(Some(41), None), &after).len(), 1);
     }
 
     #[test]
