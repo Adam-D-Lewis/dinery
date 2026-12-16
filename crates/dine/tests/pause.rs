@@ -938,20 +938,7 @@ fn github_helpers(w: &World, id: &AgentId) -> Vec<String> {
 /// grant` (which restarts it), back up with its agent idle.
 async fn granted_github() -> (World, AgentId) {
     let w = world("off");
-    let mut c = std::process::Command::new(common::BIN)
-        .args(["cred", "add", "github", "--preset", "github"])
-        .env("DINE_HOME", &w.d.home)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    use std::io::Write;
-    c.stdin
-        .take()
-        .unwrap()
-        .write_all(b"placeholder-gh\n")
-        .unwrap();
-    assert!(c.wait().unwrap().success());
+    add_github(&w);
     let id = idle_agent(&w).await;
     let launches = w.launches().len();
     let out =
@@ -970,6 +957,34 @@ async fn granted_github() -> (World, AgentId) {
     )
     .await;
     (w, id)
+}
+
+/// Stores the GitHub credential (`--cred github`).
+fn add_github(w: &World) {
+    let mut c = std::process::Command::new(common::BIN)
+        .args(["cred", "add", "github", "--preset", "github"])
+        .env("DINE_HOME", &w.d.home)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    c.stdin
+        .take()
+        .unwrap()
+        .write_all(b"placeholder-gh\n")
+        .unwrap();
+    assert!(c.wait().unwrap().success());
+}
+
+/// What `gh auth setup-git` adds to the agent's git config: an empty
+/// helper for github.com, then gh's own.
+fn gh_setup_git(w: &World, id: &AgentId) {
+    use std::io::Write;
+    let cfg = w.guest(id).join("home/dine/.gitconfig");
+    let mut f = std::fs::OpenOptions::new().append(true).open(&cfg).unwrap();
+    f.write_all(b"[credential \"https://github.com\"]\n\thelper = \n\thelper = !/usr/bin/gh auth git-credential\n")
+        .unwrap();
 }
 
 /// Pauses sandbox `id`, then wakes it with `dine send --now`, which must
@@ -995,14 +1010,9 @@ async fn pause_and_wake_by_send(w: &World, id: &AgentId) {
 /// `dine send --now`: it comes back running, with dine's helper alone.
 #[tokio::test]
 async fn a_sandbox_granted_github_wakes_from_a_pause_with_one_git_helper() {
-    use std::io::Write;
     let (w, id) = granted_github().await;
     assert_eq!(github_helpers(&w, &id).len(), 1, "{}", w.d.log());
-    // What `gh auth setup-git` writes: an empty helper, then gh's own.
-    let cfg = w.guest(&id).join("home/dine/.gitconfig");
-    let mut f = std::fs::OpenOptions::new().append(true).open(&cfg).unwrap();
-    f.write_all(b"[credential \"https://github.com\"]\n\thelper = \n\thelper = !/usr/bin/gh auth git-credential\n")
-        .unwrap();
+    gh_setup_git(&w, &id);
     assert_eq!(github_helpers(&w, &id).len(), 3);
 
     pause_and_wake_by_send(&w, &id).await;
@@ -1024,4 +1034,40 @@ async fn a_git_helper_that_cannot_be_set_does_not_fail_the_wake() {
         "{}",
         w.d.log()
     );
+}
+
+/// A sandbox created with `--cred github`, whose agent then ran `gh auth
+/// setup-git`, has its VM go down with dined (a restart or an update):
+/// the dined that comes back starts it again, running, with one helper.
+#[tokio::test]
+async fn a_sandbox_created_with_github_comes_back_after_dined_restarts_with_its_vm_down() {
+    let mut w = world("off");
+    add_github(&w);
+    let id = w.d.new_agent(&[
+        WIDGET,
+        PROMPT,
+        "--agent",
+        "claude",
+        "--cred",
+        "anthropic",
+        "--cred",
+        "github",
+    ]);
+    w.d.wait_started(&id).await;
+    assert_eq!(github_helpers(&w, &id).len(), 1, "{}", w.d.log());
+    gh_setup_git(&w, &id);
+    let status = w
+        .msb
+        .join("vms")
+        .join(id.workspace.sandbox_name())
+        .join("status");
+    w.d.crash_and_restart_after(|_| std::fs::write(&status, "stopped").unwrap());
+    until(&w, "running again", Duration::from_secs(30), async || {
+        let (ws, _) = w.d.agent(&id).await;
+        assert_ne!(ws.state, SandboxState::Failed, "{ws:?}\n{}", w.d.log());
+        ws.state == SandboxState::Running && vm_status(&w, &id) == "running"
+    })
+    .await;
+    let helpers = github_helpers(&w, &id);
+    assert_eq!(helpers.len(), 1, "{helpers:?}");
 }
