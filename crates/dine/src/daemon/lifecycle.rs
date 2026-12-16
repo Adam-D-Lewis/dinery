@@ -1003,7 +1003,7 @@ impl Daemon {
             self.start_agent(&msb, &w, a, false).await?;
             self.update(id, |w| {
                 if let Some(b) = w.agents.iter_mut().find(|b| b.index == a.index) {
-                    b.launched = true;
+                    b.note_launch(false);
                 }
             });
         }
@@ -1242,9 +1242,7 @@ impl Daemon {
             // even when dined never sees it say starting.
             self.update(id, |w| {
                 if let Some(b) = w.agents.iter_mut().find(|b| b.index == a.index) {
-                    b.status = AgentStatus::Starting;
-                    b.since = Some(started);
-                    b.launched = true;
+                    b.started_again(started);
                 }
             });
         }
@@ -1585,7 +1583,7 @@ impl Daemon {
         }
         self.update(id, |w| {
             if let Some(a) = w.agents.iter_mut().find(|a| a.index == agent.index) {
-                a.launched = true;
+                a.note_launch(false);
             }
         });
         self.start_monitors(id);

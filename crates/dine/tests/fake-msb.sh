@@ -342,6 +342,8 @@ exec)
 		echo "$n" >"$ses/$id.pid"
 		# The build of dine-guest its server runs: the one installed now.
 		installed_build >"$ses/$id.guest"
+		# $fs/launch-status: what each program launched now first says.
+		[ -f "$fs/launch-status" ] && cp "$fs/launch-status" "$ses/$id.status"
 		event "launch $id $(echo "$*" | tr '\n' ' ')"
 		;;
 	# The profile and guides for real when a test gives dine-guest, into

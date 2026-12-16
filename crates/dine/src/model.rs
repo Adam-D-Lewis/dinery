@@ -255,6 +255,12 @@ pub struct Turns {
     /// continue (`AgentInfo::cut_short`). Cleared once it works again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cut_short: Option<dine_proto::CutShort>,
+    /// Its program was last launched with its prompt, so working straight
+    /// after is that prompt's turn. Otherwise (started again on its
+    /// session, or with no prompt) it is the program drawing itself, and
+    /// what is typed then may be lost.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prompted: bool,
 }
 
 impl Turns {
@@ -283,6 +289,21 @@ pub struct Leftover {
 }
 
 impl Agent {
+    /// Its program was just started: on its session (`resume`), or
+    /// launched with its prompt, if it has one.
+    pub fn note_launch(&mut self, resume: bool) {
+        self.turns.prompted = !resume && self.prompt.is_some();
+        self.launched = true;
+    }
+
+    /// Its program was just started again, at `at`: on its session when
+    /// it was launched before. Starting until its program says otherwise.
+    pub fn started_again(&mut self, at: u64) {
+        self.note_launch(self.launched);
+        self.status = AgentStatus::Starting;
+        self.since = Some(at);
+    }
+
     /// The model, instructions and effort it launches and resumes with.
     pub fn tune(&self) -> crate::harness::Tune<'_> {
         crate::harness::Tune {

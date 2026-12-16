@@ -305,9 +305,7 @@ impl Daemon {
         self.start_agent(&msb, &w, &a, a.launched).await?;
         self.update(&agent.workspace, |w| {
             if let Some(a) = w.agents.iter_mut().find(|a| a.index == agent.index) {
-                a.status = AgentStatus::Starting;
-                a.since = Some(started);
-                a.launched = true;
+                a.started_again(started);
                 a.stalled_since = None;
                 a.unseen_since = None;
             }
