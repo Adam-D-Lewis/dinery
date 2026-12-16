@@ -29,6 +29,7 @@ pub const CASES: &[&str] = &[
     "cloudflare",
     "google",
     "antigravity",
+    "chatgpt",
     "cloudflare-oauth",
     "wiki",
     "cloudflare-connection",
@@ -146,6 +147,47 @@ pub fn case(name: &str) -> (Credential, Vec<String>) {
                 ..Default::default()
             };
             (c, vec![access, refresh, secret])
+        }
+        // A ChatGPT (Codex) device-code connection: dined holds the refresh
+        // token and swaps the access token toward chatgpt.com only. The real
+        // id_token and account id go into the sandbox in plain (identity, not
+        // secrets), so only the access and refresh tokens must never leak.
+        "chatgpt" => {
+            let p = dine_proto::connectors::provider("chatgpt").unwrap();
+            let (access, refresh) = (random("sk-chatgpt-access-"), random("rt-"));
+            let b64 = |b: &[u8]| data_encoding::BASE64URL_NOPAD.encode(b);
+            let id_token = format!(
+                "{}.{}.{}",
+                b64(br#"{"alg":"RS256"}"#),
+                b64(br#"{"email":"alice@example.com","https://api.openai.com/auth":{"chatgpt_account_id":"acct-123","chatgpt_plan_type":"pro"}}"#),
+                b64(b"sig")
+            );
+            let scopes: Vec<String> = p.scopes.iter().map(|s| s.scope.clone()).collect();
+            let c = Credential {
+                name: "chatgpt-scan".into(),
+                env: p.env.clone(),
+                hosts: vec!["chatgpt.com".into(), "auth.openai.com".into()],
+                headers: vec![p.header.clone()],
+                value: access.clone(),
+                oauth: Some(dine::oauth::Refresh {
+                    token_url: p.token_url.clone(),
+                    client_id: dine::codex::CLIENT_ID.into(),
+                    client_secret: String::new(),
+                    refresh_token: refresh.clone(),
+                    scopes,
+                    expires: 4_000_000_000,
+                    ..Default::default()
+                }),
+                connection: Some(Connection {
+                    provider: p.id.clone(),
+                    account: "alice@example.com".into(),
+                    id_token: Some(id_token),
+                    account_id: Some("acct-123".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            (c, vec![access, refresh])
         }
         // A Cloudflare account connected through the owner's OAuth client.
         "cloudflare-oauth" => {

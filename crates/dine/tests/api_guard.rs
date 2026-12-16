@@ -27,6 +27,8 @@ async fn upstream() -> (
         "api.cloudflare.com".into(),
         "www.googleapis.com".into(),
         "oauth2.googleapis.com".into(),
+        "chatgpt.com".into(),
+        "auth.openai.com".into(),
     ])
     .unwrap()
     .self_signed(&key)
@@ -1407,4 +1409,75 @@ async fn big_answers_held_at_once_stay_within_a_budget() {
         assert_eq!(status, 200, "{}", &body[..body.len().min(300)]);
         assert_eq!(body.len(), big);
     }
+}
+
+/// Codex refreshes at OpenAI's token endpoint with a JSON body (not a form)
+/// carrying the dummy refresh token dine wrote into `auth.json`: the guard
+/// answers it with the placeholder access token, so Codex carries on with
+/// the token dine holds now, and the dummy never reaches OpenAI. Codex keeps
+/// its real id_token because the answer carries no id_token.
+#[tokio::test]
+async fn codexs_json_refresh_of_dines_dummy_gets_the_placeholder_from_the_guard() {
+    let s = setup().await;
+    let host = "auth.openai.com";
+    s.guard.set(vec![Swap {
+        headers: vec!["Authorization".into()],
+        host: host.into(),
+        placeholder: PLACEHOLDER.into(),
+        real: REAL.into(),
+        credential: "chatgpt".into(),
+        paths: dine::api_guard::only_paths("CODEX_CHATGPT_OAUTH_TOKEN", host),
+    }]);
+    let json = "content-type: application/json\r\n";
+    let (status, body) = call_with(
+        &s,
+        host,
+        "POST",
+        "/oauth/token",
+        json,
+        r#"{"client_id":"app_EMoamEEZ73f0CkXaXp7hrann","grant_type":"refresh_token","refresh_token":"dine-holds-the-refresh-token-abcdef"}"#,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["access_token"], PLACEHOLDER, "{body}");
+    assert!(
+        v.get("id_token").is_none(),
+        "no id_token, so Codex keeps the real one: {body}"
+    );
+    assert!(v.get("refresh_token").is_none(), "{body}");
+    assert!(!body.contains(REAL));
+    assert!(s.seen.lock().unwrap().is_empty(), "it reached OpenAI");
+}
+
+/// Codex's access token is spent only at chatgpt.com: the guard swaps the
+/// placeholder for the real token in Authorization there, and masks it out of
+/// the answer.
+#[tokio::test]
+async fn codexs_access_token_reaches_chatgpt() {
+    let s = setup().await;
+    let host = "chatgpt.com";
+    s.guard.set(vec![Swap {
+        headers: vec!["Authorization".into()],
+        host: host.into(),
+        placeholder: PLACEHOLDER.into(),
+        real: REAL.into(),
+        credential: "chatgpt".into(),
+        // Any backend-api path on chatgpt.com (no path restriction there).
+        paths: dine::api_guard::only_paths("CODEX_CHATGPT_OAUTH_TOKEN", host),
+    }]);
+    let (status, body) =
+        call_with(&s, host, "POST", "/backend-api/codex/responses", "", "{}").await;
+    assert_eq!(status, 200, "{body}");
+    let seen = s.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(
+        seen[0].contains(&format!("Bearer {REAL}")),
+        "the real token reaches chatgpt.com: {seen:?}"
+    );
+    // The answer echoed the real token; the guard masked it out.
+    assert!(
+        !body.contains(REAL),
+        "the real token is masked from the answer: {body}"
+    );
 }

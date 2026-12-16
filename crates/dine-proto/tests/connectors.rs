@@ -140,6 +140,36 @@ fn only_a_model_sign_in_may_have_no_read_only_preset() {
     assert!(p.problems().join(" ").contains("must be read-only"));
 }
 
+/// ChatGPT (Codex) signs in with OpenAI's device-code grant through Codex's
+/// own public client; its access token reaches only chatgpt.com (and OpenAI's
+/// token endpoint, where the guard answers the refresh).
+#[test]
+fn chatgpt_signs_codex_in_with_the_device_code_grant() {
+    let p = provider("chatgpt").expect("chatgpt is built in");
+    assert_eq!(p.problems(), Vec::<String>::new());
+    assert!(p.sign_in, "a model sign-in, not a data connection");
+    assert!(
+        p.device_code,
+        "the device-code grant, not the authorization-code flow"
+    );
+    assert_eq!(
+        p.builtin_client.as_deref(),
+        Some("app_EMoamEEZ73f0CkXaXp7hrann"),
+        "Codex's own public client id"
+    );
+    assert_eq!(
+        (p.env.as_str(), p.header.as_str()),
+        ("CODEX_CHATGPT_OAUTH_TOKEN", "Authorization")
+    );
+    let all: Vec<String> = p.scopes.iter().map(|s| s.scope.clone()).collect();
+    let mut hosts = p.hosts_for(&all);
+    hosts.sort();
+    assert_eq!(
+        hosts,
+        ["auth.openai.com".to_owned(), "chatgpt.com".to_owned()]
+    );
+}
+
 /// Cloudflare through the owner's own OAuth client: every scope's token
 /// reaches only api.cloudflare.com, in Authorization, as wrangler and the
 /// API read `CLOUDFLARE_API_TOKEN`; a refresh token is always asked for.
