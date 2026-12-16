@@ -168,6 +168,22 @@ fn chatgpt_signs_codex_in_with_the_device_code_grant() {
         hosts,
         ["auth.openai.com".to_owned(), "chatgpt.com".to_owned()]
     );
+    // Codex only by default; the ChatGPT apps are a choice of their own.
+    let ids: Vec<&str> = p.scopes.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["codex", "apps"]);
+    let presets: Vec<(&str, Vec<String>)> = p
+        .presets
+        .iter()
+        .map(|x| (x.id.as_str(), x.scopes.clone()))
+        .collect();
+    assert_eq!(
+        presets,
+        [
+            ("codex", vec!["codex".to_owned()]),
+            ("codex-apps", vec!["codex".to_owned(), "apps".to_owned()])
+        ]
+    );
+    assert_eq!(p.default_preset, "codex");
 }
 
 /// Cloudflare through the owner's own OAuth client: every scope's token

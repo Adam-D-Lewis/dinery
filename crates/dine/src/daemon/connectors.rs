@@ -471,8 +471,15 @@ impl Daemon {
     /// grant): asks OpenAI for a user code and replies with the page and code
     /// to show the owner, who approves in any browser. `ChatgptConnectPoll`
     /// then finishes it.
-    pub(super) async fn chatgpt_connect_begin(&self, p: &Principal) -> anyhow::Result<Response> {
-        let s = self.codex.begin(&self.oauth_http, p.clone(), now()).await?;
+    pub(super) async fn chatgpt_connect_begin(
+        &self,
+        p: &Principal,
+        apps: bool,
+    ) -> anyhow::Result<Response> {
+        let s = self
+            .codex
+            .begin(&self.oauth_http, p.clone(), apps, now())
+            .await?;
         Ok(Response::ChatgptDeviceCode {
             state: s.state,
             verification_url: s.verification_url,
@@ -490,9 +497,9 @@ impl Daemon {
         state: &str,
         p: &Principal,
     ) -> anyhow::Result<Response> {
-        let (tokens, id) = match self.codex.poll(&self.oauth_http, state, p, now()).await? {
+        let (tokens, id, apps) = match self.codex.poll(&self.oauth_http, state, p, now()).await? {
             crate::codex::Progress::Pending => return Ok(Response::ChatgptPending),
-            crate::codex::Progress::Done { tokens, id } => (tokens, id),
+            crate::codex::Progress::Done { tokens, id, apps } => (tokens, id, apps),
         };
         if id.account_id.is_none() {
             anyhow::bail!(
@@ -507,8 +514,12 @@ impl Daemon {
             .clone()
             .or_else(|| id.account_id.clone())
             .unwrap_or_else(|| "ChatGPT".into());
-        let base = crate::connect::base_name(provider, &account, &tokens.scopes, &prefix);
-        let cred = crate::codex::credential(base, tokens, id, now());
+        // Named for what it reaches (`chatgpt-<account>-codex[-apps]`), from
+        // the connection's own choice: OpenAI grants every sign-in the same
+        // OAuth scopes.
+        let scopes = crate::codex::catalogue_scopes(apps);
+        let base = crate::connect::base_name(provider, &account, &scopes, &prefix);
+        let cred = crate::codex::credential(base, tokens, id, apps, now());
         let name = {
             // One at a time, so two connections never take the same free name.
             let _turn = self.connecting.lock().unwrap();
@@ -656,11 +667,7 @@ pub(super) fn connection_info(c: &Credential) -> Option<ConnectionInfo> {
             expires: None,
         });
     }
-    let scopes = c
-        .oauth
-        .as_ref()
-        .map(|o| o.scopes.clone())
-        .unwrap_or_default();
+    let scopes = crate::connect::scopes_of(c);
     let p = provider(&conn.provider)?;
     Some(ConnectionInfo {
         provider: p.id.clone(),

@@ -390,6 +390,14 @@ pub struct Connection {
     pub id_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
+    /// For a ChatGPT (Codex) connection: whether it also reaches the apps
+    /// and plugins connected to the ChatGPT account (`dine connect chatgpt
+    /// --apps`). Without it the guard puts the access token only on Codex's
+    /// own paths (`api_guard::credential_paths`). OpenAI grants every sign-in
+    /// the same OAuth scopes, so this, not the scopes, says which it is
+    /// (`crate::codex::catalogue_scopes`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub apps: bool,
     /// The accounts and zones the token reached when it was connected
     /// (Cloudflare), and when it expires, in Unix seconds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -683,9 +683,8 @@ pub fn guard_swaps(
         let Some((_, real)) = env.iter().find(|(n, _)| *n == s.name) else {
             continue;
         };
-        let credential = owner_of(p, vault, real)
-            .map(|c| plain_name(&c.name))
-            .unwrap_or_default();
+        let owner = owner_of(p, vault, real);
+        let credential = owner.map(|c| plain_name(&c.name)).unwrap_or_default();
         // The credential's own kind of variable, from the secret's own
         // variable (never a lookup by value), for where it may go.
         let kind = env
@@ -720,7 +719,7 @@ pub fn guard_swaps(
                     true => vec!["Authorization".into()],
                     false => s.headers.clone(),
                 },
-                paths: crate::api_guard::only_paths(&kind, h),
+                paths: crate::api_guard::credential_paths(&kind, h, owner),
             });
         }
     }

@@ -246,10 +246,31 @@ pub struct Swap {
     pub headers: Vec<String>,
     /// The credential's name, for the network audit log.
     pub credential: String,
-    /// The only calls on `host` it goes with, as "METHOD /path"
-    /// (`only_paths`; HEAD counts as GET); any call when empty.
+    /// The only calls on `host` it goes with, as "METHOD /path", or
+    /// "* /prefix/" for any call under a path ending in `/` (`only_paths`,
+    /// `on_paths`; HEAD counts as GET); any call when empty.
     pub paths: Vec<String>,
 }
+
+/// Whether `call` ("METHOD /path", the path made plain by `plain_path`, so
+/// no `..`, `.` or encoded `/` steps out of a prefix) is one of `paths`:
+/// an exact "METHOD /path", or under a "* /prefix/" (any method).
+fn on_paths(paths: &[String], call: &str) -> bool {
+    paths.iter().any(|p| match p.strip_prefix("* ") {
+        Some(prefix) if prefix.ends_with('/') => call
+            .split_once(' ')
+            .is_some_and(|(_, path)| path.starts_with(prefix)),
+        _ => p == call,
+    })
+}
+
+/// Where a ChatGPT connection's access token goes on `chatgpt.com` when it
+/// is for Codex only (the default): Codex's own API (`/backend-api/codex/`:
+/// models, responses) and its account calls (`/backend-api/wham/`: usage,
+/// rate limits, settings), never the apps and plugins connected to the
+/// ChatGPT account (`/backend-api/ps/`) or the rest of ChatGPT. Seen from
+/// Codex 0.169.0 in `dine audit net`.
+const CODEX_PATHS: &[&str] = &["* /backend-api/codex/", "* /backend-api/wham/"];
 
 /// The only paths on `host` that credential variable `env`'s value goes
 /// to; empty for any. Google Antigravity's token reaches
@@ -264,11 +285,34 @@ pub fn only_paths(env: &str, host: &str) -> Vec<String> {
         // Its placeholder answers agy's refresh there (`TOKEN_HOST`); the
         // real value goes in no call to it.
         ("ANTIGRAVITY_OAUTH_TOKEN", TOKEN_HOST) => vec!["POST /token".into()],
-        // Codex's access token is spent only at chatgpt.com (its backend
-        // API); the real value goes in no call to OpenAI's token endpoint,
-        // where its placeholder answers Codex's refresh (`CODEX_TOKEN`).
+        // Codex's access token is spent only at chatgpt.com, on Codex's own
+        // paths unless the connection reaches the ChatGPT apps
+        // (`credential_paths`); the real value goes in no call to OpenAI's
+        // token endpoint, where its placeholder answers Codex's refresh
+        // (`CODEX_TOKEN`).
+        ("CODEX_CHATGPT_OAUTH_TOKEN", CODEX_API) => {
+            CODEX_PATHS.iter().map(|p| (*p).to_owned()).collect()
+        }
         ("CODEX_CHATGPT_OAUTH_TOKEN", CODEX_TOKEN) => vec!["POST /oauth/token".into()],
         _ => Vec::new(),
+    }
+}
+
+/// `only_paths` for credential `c`'s value: a ChatGPT connection made with
+/// `--apps` (`Connection::apps`) reaches any path on chatgpt.com, the apps
+/// and plugins of the ChatGPT account included; every other credential, and
+/// a Codex-only ChatGPT connection, reaches what `only_paths` says.
+pub fn credential_paths(
+    env: &str,
+    host: &str,
+    c: Option<&crate::vault::Credential>,
+) -> Vec<String> {
+    let apps = c
+        .and_then(|c| c.connection.as_ref())
+        .is_some_and(|x| x.provider == "chatgpt" && x.apps);
+    match (env, host.to_ascii_lowercase().as_str()) {
+        ("CODEX_CHATGPT_OAUTH_TOKEN", CODEX_API) if apps => Vec::new(),
+        _ => only_paths(env, host),
     }
 }
 
@@ -769,12 +813,37 @@ impl Guard {
         };
         let call = plain_path(&path).map(|p| format!("{read} {p}"));
         let on_path =
-            |s: &&Swap| s.paths.is_empty() || call.as_ref().is_some_and(|c| s.paths.contains(c));
+            |s: &&Swap| s.paths.is_empty() || call.as_ref().is_some_and(|c| on_paths(&s.paths, c));
         // A token endpoint needs no token in a header.
         let swaps: &[Swap] = match is_token_host(host) {
             true => &[],
             false => swaps,
         };
+        // A Codex-only ChatGPT connection's placeholder on a path its token
+        // does not go to (the account's apps and plugins, `/backend-api/ps/`,
+        // or the rest of ChatGPT) is refused here: nothing goes out, and
+        // Codex gets no 401, which it would take for a lapsed sign-in.
+        if host == CODEX_API
+            && let Some(s) = swaps.iter().find(|s| {
+                !on_path(s)
+                    && parts.headers.iter().any(|(name, v)| {
+                        s.headers
+                            .iter()
+                            .any(|h| h.eq_ignore_ascii_case(name.as_str()))
+                            && v.to_str().is_ok_and(|t| t.contains(&s.placeholder))
+                    })
+            })
+        {
+            let why = format!(
+                "dine: ChatGPT connection {} is for Codex only, and {} is not one of Codex's paths; `dine connect chatgpt --apps` makes one that reaches the ChatGPT apps too",
+                s.credential,
+                path.split('?').next().unwrap_or("")
+            );
+            tracing::info!(host, "api guard refused: {why}");
+            noted.credential = Some(s.credential.clone());
+            noted.refused = Some(why.clone());
+            return Ok(answer(StatusCode::FORBIDDEN, &why));
+        }
         for (name, v) in parts.headers.iter_mut() {
             let Ok(t) = v.to_str() else { continue };
             let mine: Vec<&Swap> = swaps

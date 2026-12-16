@@ -2148,8 +2148,14 @@ pub enum Request {
     /// Starts signing Codex in with a ChatGPT subscription through OpenAI's
     /// OAuth device-code grant (`dine connect chatgpt`). dined asks OpenAI
     /// for a user code and replies `ChatgptDeviceCode` with the page and code
-    /// to show the person; the CLI then polls `ChatgptConnectPoll`.
-    ChatgptConnectBegin,
+    /// to show the person; the CLI then polls `ChatgptConnectPoll`. `apps`:
+    /// the connection also reaches the apps and plugins connected to the
+    /// ChatGPT account (`dine connect chatgpt --apps`); without it, Codex's
+    /// own paths only.
+    ChatgptConnectBegin {
+        #[serde(default)]
+        apps: bool,
+    },
     /// Polls a device-code sign-in once: `ChatgptPending` while the person
     /// has not approved, else `Connected` once dined has the tokens and has
     /// stored the connection as a credential.

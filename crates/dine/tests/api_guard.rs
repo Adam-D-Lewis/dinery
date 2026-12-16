@@ -848,6 +848,70 @@ async fn a_token_exchange_for_an_openai_api_key_is_refused_before_it_leaves() {
     assert_eq!(s.seen.lock().unwrap().len(), 1);
 }
 
+/// A Codex-only ChatGPT connection's token goes only on Codex's own paths
+/// on chatgpt.com: its placeholder on the ChatGPT apps' paths, or stepping
+/// out of Codex's with `..` however written, is refused before it leaves,
+/// so the sandbox reaches none of the apps connected to the account. One
+/// made with `--apps` (no path limit) reaches them.
+#[tokio::test]
+async fn a_codex_only_chatgpt_token_never_reaches_the_chatgpt_apps() {
+    let s = setup().await;
+    let host = "chatgpt.com";
+    let swap = |paths: Vec<String>| Swap {
+        headers: vec!["Authorization".into()],
+        host: host.into(),
+        placeholder: PLACEHOLDER.into(),
+        real: REAL.into(),
+        credential: "chatgpt-codex".into(),
+        paths,
+    };
+    s.guard.set(vec![swap(dine::api_guard::only_paths(
+        "CODEX_CHATGPT_OAUTH_TOKEN",
+        host,
+    ))]);
+    for (method, path) in [
+        ("POST", "/backend-api/codex/responses"),
+        ("GET", "/backend-api/codex/models?client_version=0.169.0"),
+        ("GET", "/backend-api/wham/usage"),
+    ] {
+        let (status, body) = call_with(&s, host, method, path, "", "").await;
+        assert_eq!(status, 200, "{method} {path}: {body}");
+    }
+    let seen = s.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert!(
+        seen.iter().all(|c| c.contains(&format!("Bearer {REAL}"))),
+        "{seen:?}"
+    );
+    for (method, path) in [
+        ("POST", "/backend-api/ps/mcp"),
+        ("GET", "/backend-api/ps/plugins/installed"),
+        ("GET", "/backend-api/conversations"),
+        ("POST", "/backend-api/codex/../ps/mcp"),
+        ("POST", "/backend-api/codex/%2e%2e/ps/mcp"),
+        ("POST", "/backend-api/codex%2f..%2fps/mcp"),
+        ("POST", "/backend-api/codexx/responses"),
+    ] {
+        let (status, body) = call_with(&s, host, method, path, "", "").await;
+        assert_eq!(status, 403, "{method} {path}: {body}");
+        assert!(body.contains("for Codex only"), "{body}");
+        assert!(!body.contains(REAL), "{body}");
+    }
+    assert_eq!(
+        s.seen.lock().unwrap().len(),
+        3,
+        "a refused call reached chatgpt.com"
+    );
+
+    // Made with --apps: any path on chatgpt.com.
+    s.guard.set(vec![swap(Vec::new())]);
+    let (status, body) = call_with(&s, host, "POST", "/backend-api/ps/mcp", "", "{}").await;
+    assert_eq!(status, 200, "{body}");
+    let seen = s.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 4, "{seen:?}");
+    assert!(seen[3].contains(&format!("Bearer {REAL}")), "{seen:?}");
+}
+
 /// Codex's access token is spent only at chatgpt.com: the guard swaps the
 /// placeholder for the real token in Authorization there, and masks it out of
 /// the answer.
