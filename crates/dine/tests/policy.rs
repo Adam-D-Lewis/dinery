@@ -1941,10 +1941,7 @@ fn a_chatgpt_connections_token_reaches_only_codexs_paths_unless_it_has_the_apps(
     for (apps, want) in [
         (
             false,
-            vec![
-                "* /backend-api/codex/".to_owned(),
-                "* /backend-api/wham/".to_owned(),
-            ],
+            dine::api_guard::only_paths("CODEX_CHATGPT_OAUTH_TOKEN", "chatgpt.com"),
         ),
         (true, Vec::new()),
     ] {
@@ -1960,4 +1957,14 @@ fn a_chatgpt_connections_token_reaches_only_codexs_paths_unless_it_has_the_apps(
         assert_eq!(at("chatgpt.com"), want, "apps: {apps}");
         assert_eq!(at("auth.openai.com"), ["POST /oauth/token"], "apps: {apps}");
     }
+    // Codex only: none of the account's hosted repositories, and no open
+    // prefix over its Codex Cloud or apps.
+    let codex_only = dine::api_guard::only_paths("CODEX_CHATGPT_OAUTH_TOKEN", "chatgpt.com");
+    assert!(codex_only.contains(&"! /backend-api/codex/sites/".to_owned()));
+    assert!(
+        !codex_only
+            .iter()
+            .any(|p| p.starts_with("* /backend-api/wham") || p.starts_with("* /backend-api/ps")),
+        "{codex_only:?}"
+    );
 }

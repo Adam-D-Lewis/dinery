@@ -138,13 +138,9 @@ pub const CODEX_API: &str = "chatgpt.com";
 /// OpenAI's token endpoint host. Codex refreshes there with the dummy
 /// refresh token dine wrote into `auth.json`; the guard answers that refresh
 /// itself with the placeholder (exactly as it does agy's at `TOKEN_HOST`),
-/// and no token of dine's goes into any call to it. A token exchange there is
-/// refused (`refused`).
+/// and no token of dine's goes into any call to it. Every other call from
+/// the sandbox there is refused (`refused`).
 pub const CODEX_TOKEN: &str = "auth.openai.com";
-
-/// The `grant_type` of an RFC 8693 token exchange, which Codex's login uses
-/// to trade an id_token for an OpenAI API key.
-const TOKEN_EXCHANGE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
 
 /// Whether `host` is a token endpoint whose refresh the guard answers (agy's
 /// or Codex's): its body is read whole, to see whose refresh token it carries.
@@ -247,30 +243,55 @@ pub struct Swap {
     /// The credential's name, for the network audit log.
     pub credential: String,
     /// The only calls on `host` it goes with, as "METHOD /path", or
-    /// "* /prefix/" for any call under a path ending in `/` (`only_paths`,
-    /// `on_paths`; HEAD counts as GET); any call when empty.
+    /// "* /prefix/" for any call under a path ending in `/`, and
+    /// "! /prefix/" for none under it, whatever else allows it
+    /// (`only_paths`, `on_paths`; HEAD counts as GET); any call when empty.
     pub paths: Vec<String>,
 }
 
 /// Whether `call` ("METHOD /path", the path made plain by `plain_path`, so
 /// no `..`, `.` or encoded `/` steps out of a prefix) is one of `paths`:
-/// an exact "METHOD /path", or under a "* /prefix/" (any method).
+/// an exact "METHOD /path", or under a "* /prefix/" (any method), and under
+/// no "! /prefix/".
 fn on_paths(paths: &[String], call: &str) -> bool {
-    paths.iter().any(|p| match p.strip_prefix("* ") {
-        Some(prefix) if prefix.ends_with('/') => call
-            .split_once(' ')
-            .is_some_and(|(_, path)| path.starts_with(prefix)),
-        _ => p == call,
-    })
+    let path = call.split_once(' ').map_or("", |(_, p)| p);
+    let under = |prefix: &str| prefix.ends_with('/') && path.starts_with(prefix);
+    let denied = paths.iter().filter_map(|p| p.strip_prefix("! ")).any(under);
+    !denied
+        && paths.iter().any(|p| match p.strip_prefix("* ") {
+            Some(prefix) => under(prefix),
+            None => p == call,
+        })
 }
 
 /// Where a ChatGPT connection's access token goes on `chatgpt.com` when it
-/// is for Codex only (the default): Codex's own API (`/backend-api/codex/`:
-/// models, responses) and its account calls (`/backend-api/wham/`: usage,
-/// rate limits, settings), never the apps and plugins connected to the
-/// ChatGPT account (`/backend-api/ps/`) or the rest of ChatGPT. Seen from
-/// Codex 0.169.0 in `dine audit net`.
-const CODEX_PATHS: &[&str] = &["* /backend-api/codex/", "* /backend-api/wham/"];
+/// is for Codex only (the default), from the openai/codex source at
+/// rust-v0.169.0 and `dine audit net`. Codex's model API
+/// (`/backend-api/codex/`: responses, compaction, models, analytics) but
+/// not the git repositories OpenAI hosts for the account
+/// (`/backend-api/codex/sites/`, Codex's git credential helper); and of
+/// `/backend-api/wham/` only the calls the CLI makes about its own use
+/// (usage, rate limits, settings, profile), not Codex Cloud (`tasks`,
+/// `environments`: GitHub repositories connected through ChatGPT), remote
+/// control (`remote/`, which mints a token of its own), spending reset
+/// credits or emailing the account's admins. Never the apps and plugins
+/// connected to the ChatGPT account (`/backend-api/ps/`) or the rest of
+/// ChatGPT.
+const CODEX_PATHS: &[&str] = &[
+    "* /backend-api/codex/",
+    "! /backend-api/codex/sites/",
+    "GET /backend-api/wham/usage",
+    "POST /backend-api/wham/usage/thread_usage/query",
+    "POST /backend-api/wham/usage/thread-estimates/query",
+    "GET /backend-api/wham/rate-limit-reset-credits",
+    "GET /backend-api/wham/accounts/check",
+    "GET /backend-api/wham/profiles/me",
+    "GET /backend-api/wham/settings/user",
+    "GET /backend-api/wham/config/bundle",
+    "GET /backend-api/wham/workspace-messages",
+    "GET /backend-api/wham/security-setup",
+    "GET /backend-api/wham/agent-identities/jwks",
+];
 
 /// The only paths on `host` that credential variable `env`'s value goes
 /// to; empty for any. Google Antigravity's token reaches
@@ -513,6 +534,20 @@ pub fn refused(host: &str, method: &Method, path: &str, body: &[u8]) -> Option<S
     if host.eq_ignore_ascii_case("api.cloudflare.com") {
         return cloudflare_refused(method, path).and_then(|w| why(&w));
     }
+    // OpenAI's sign-in server: Codex's refresh with dine's dummy is
+    // answered before this (`refreshed`), and nothing else from the
+    // sandbox goes there. dine holds the sign-in, so no grant there does
+    // the sandbox any good, and one does harm: Codex's own login trades
+    // an id_token for an OpenAI API key (`obtain_api_key`, an RFC 8693
+    // token exchange). The sandbox's id_token is unsigned
+    // (`crate::codex::unsigned`), so OpenAI would refuse it besides.
+    // Reads too: nothing there is the sandbox's to read.
+    if host.eq_ignore_ascii_case(CODEX_TOKEN) {
+        return Some(format!(
+            "dine: {method} {} to OpenAI's sign-in server is refused: dine holds the ChatGPT sign-in outside the sandbox, and lets only Codex's refresh, which it answers itself",
+            path.split('?').next().unwrap_or("")
+        ));
+    }
     if *method == Method::GET || *method == Method::HEAD || *method == Method::OPTIONS {
         return None;
     }
@@ -583,16 +618,9 @@ pub fn refused(host: &str, method: &Method, path: &str, body: &[u8]) -> Option<S
             let batch = p.starts_with("/batch/storage");
             (hmac || batch).then(|| format!("dine: {method} a Cloud Storage HMAC key would hand the sandbox a credential; dine keeps credentials outside it"))
         }
-        // Codex's own login trades an id_token for an OpenAI API key here
-        // (`obtain_api_key`, an RFC 8693 token exchange). The sandbox's
-        // id_token is unsigned (`crate::codex::unsigned`), so OpenAI would
-        // refuse it; this refuses the trade before it leaves besides.
-        CODEX_TOKEN if refresh_fields(body).0.as_deref() == Some(TOKEN_EXCHANGE) => {
-            why("trading a token for an OpenAI API key")
-        }
         // No token of dine's goes in there: what it hands out, it hands to
         // a sign-in the sandbox already has.
-        TOKEN_HOST | CODEX_TOKEN => None,
+        TOKEN_HOST => None,
         // Codex's own backend API: its ChatGPT-plan token mints no
         // credential of the sandbox's own, so every call passes.
         CODEX_API => None,

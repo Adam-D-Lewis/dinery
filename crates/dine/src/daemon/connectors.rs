@@ -587,6 +587,12 @@ impl Daemon {
         let (Some(conn), Some(o)) = (&c.connection, &c.oauth) else {
             return Ok(());
         };
+        // OpenAI takes a revoke only as JSON, with Codex's client id.
+        if conn.provider == "chatgpt" {
+            return crate::codex::revoke(&self.oauth_http, &o.refresh_token)
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}; nothing was removed, try again"));
+        }
         let Some(url) = provider(&conn.provider).and_then(|p| p.revoke_url.as_deref()) else {
             return Ok(());
         };

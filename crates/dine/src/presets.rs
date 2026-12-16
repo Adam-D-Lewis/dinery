@@ -306,15 +306,19 @@ mv "$d/antigravity-oauth-token.tmp" "$d/antigravity-oauth-token""#;
 /// account id (identity data, not secrets) come in plain from dined. `auth_mode` is `chatgpt`, so Codex uses
 /// the ChatGPT plan, not an API key. Codex does not refresh proactively for 8
 /// days after `last_refresh`, which `now` stays within. A sign-in made by
-/// hand (no dummy marker) is the owner's and is left alone.
+/// hand is the owner's and is left alone; dine's own are its ChatGPT one
+/// (the dummy marker) and the API-key one the `openai` boot step makes from
+/// the placeholder, so a sandbox that had a key moves to a connection
+/// granted later.
 const CODEX_AUTH_FILE: &str = r#"set -e
 case "$CODEX_CHATGPT_OAUTH_TOKEN" in *[!A-Za-z0-9._~+/=\$-]*|'') echo "unexpected placeholder" >&2; exit 1 ;; esac
 case "$CODEX_CHATGPT_ID_TOKEN" in *[!A-Za-z0-9._-]*|'') echo "missing or unexpected id_token" >&2; exit 1 ;; esac
 case "$CODEX_CHATGPT_ACCOUNT_ID" in *[!A-Za-z0-9._-]*) echo "unexpected account id" >&2; exit 1 ;; esac
 d="$HOME/.codex"
 f="$d/auth.json"
-# A sign-in made by hand in the sandbox is the owner's: left alone.
-if [ -s "$f" ] && ! grep -q 'dine-holds-the-refresh-token-' "$f"; then exit 0; fi
+# A sign-in made by hand in the sandbox is the owner's: left alone. dine's
+# own: its ChatGPT one, or the API-key one made from the placeholder.
+if [ -s "$f" ] && ! grep -q -e 'dine-holds-the-refresh-token-' -e '"OPENAI_API_KEY": *"\$MSB_' "$f"; then exit 0; fi
 mkdir -p "$d"
 umask 077
 dummy=$(od -An -N16 -tx1 /dev/urandom | tr -d '
@@ -545,19 +549,6 @@ const CODEX_CONFIG: &str = r#"[mcp_servers.playwright]
 command = "playwright-mcp"
 args = ["--cdp-endpoint", "http://127.0.0.1:9222"]
 "#;
-
-/// Codex's config.toml: the Chrome MCP server, and, when the sandbox holds a
-/// ChatGPT connection, `forced_login_method = "chatgpt"` so Codex signs in
-/// with the plan from `~/.codex/auth.json` and never an API key. A top-level
-/// key must precede the first table, so it goes first.
-fn codex_config(s: &Sandbox) -> String {
-    let mut out = String::new();
-    if s.envs.iter().any(|e| e == "CODEX_CHATGPT_OAUTH_TOKEN") {
-        out.push_str("forced_login_method = \"chatgpt\"\n\n");
-    }
-    out.push_str(CODEX_CONFIG);
-    out
-}
 
 /// Codex hands each finished turn's last message to its `notify` program
 /// (the JSON as the last argument), which keeps it for a scheduled run's
@@ -819,7 +810,7 @@ pub const PRESETS: &[Preset] = &[
         files: &[File {
             place: Place::Home,
             path: ".codex/config.toml",
-            contents: Contents::ForSandbox(codex_config),
+            contents: Contents::Text(CODEX_CONFIG),
             replace: false,
         }],
         browser: true,
