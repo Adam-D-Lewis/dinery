@@ -328,7 +328,7 @@ impl Daemon {
 
     /// The VM of a sandbox dined has running went down on its own (see
     /// `poll_ports`): starts it again, a few times, then waits for someone.
-    pub(super) fn on_vm_down(self: &Arc<Self>, id: &WorkspaceId) {
+    pub(super) async fn on_vm_down(self: &Arc<Self>, id: &WorkspaceId) {
         // Seen by `poll_ports` and the watchdog alike: once is enough.
         let Some(w) = self.get(id).filter(|w| w.state == SandboxState::Running) else {
             return;
@@ -354,7 +354,7 @@ impl Daemon {
                 "The sandbox went down {MAX_RESTARTS} times in 30 minutes, so dine stopped starting it. Recover starts it again; its files can be downloaded meanwhile."
             );
             // Failing announces it.
-            self.set_state(id, SandboxState::Failed, Some(why));
+            self.fail(id, &anyhow::anyhow!(why)).await;
             return;
         }
         self.set_state(

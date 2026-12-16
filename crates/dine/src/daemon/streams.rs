@@ -652,7 +652,7 @@ impl Daemon {
                         .await
                         .is_ok_and(|s| s != VmState::Running) =>
                 {
-                    self.on_vm_down(&id);
+                    self.on_vm_down(&id).await;
                     return;
                 }
                 Err(_) => {}

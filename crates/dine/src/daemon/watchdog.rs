@@ -152,7 +152,7 @@ impl Daemon {
             Ok(s) => {
                 problems.push(format!("{id}: dine had it running, but its VM is {s:?}"));
                 repairs += 1;
-                self.on_vm_down(id);
+                self.on_vm_down(id).await;
                 return (problems, repairs);
             }
             Err(e) => {

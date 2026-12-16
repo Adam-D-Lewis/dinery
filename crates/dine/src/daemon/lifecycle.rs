@@ -999,12 +999,15 @@ impl Daemon {
             Err(e) => {
                 tracing::warn!("{id}: not started: {e:#}");
                 let Some(w) = self.get(&id) else { return };
-                let state = match why {
+                match why {
                     // Still paused: it starts on the next thing that needs it.
-                    Resume::Start | Resume::Wake | Resume::Unfinished => w.state,
-                    Resume::Reconcile | Resume::Crash | Resume::NewRules => SandboxState::Failed,
-                };
-                self.set_state(&id, state, Some(format!("{e:#}")));
+                    Resume::Start | Resume::Wake | Resume::Unfinished => {
+                        self.set_state(&id, w.state, Some(format!("{e:#}")))
+                    }
+                    Resume::Reconcile | Resume::Crash | Resume::NewRules => {
+                        self.fail(&id, &e).await
+                    }
+                }
             }
         }
     }
