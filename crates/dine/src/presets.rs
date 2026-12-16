@@ -302,8 +302,8 @@ mv "$d/antigravity-oauth-token.tmp" "$d/antigravity-oauth-token""#;
 /// Writes Codex's `~/.codex/auth.json` (`crate::codex`) for a ChatGPT
 /// connection, mode 0600. The access token is the placeholder in
 /// `$CODEX_CHATGPT_OAUTH_TOKEN`; the refresh token is a per-boot dummy the
-/// guard answers; the real id_token and account id (identity data, not
-/// secrets) come in plain from dined. `auth_mode` is `chatgpt`, so Codex uses
+/// guard answers; the id_token, unsigned (`crate::codex::unsigned`), and the
+/// account id (identity data, not secrets) come in plain from dined. `auth_mode` is `chatgpt`, so Codex uses
 /// the ChatGPT plan, not an API key. Codex does not refresh proactively for 8
 /// days after `last_refresh`, which `now` stays within. A sign-in made by
 /// hand (no dummy marker) is the owner's and is left alone.
@@ -361,8 +361,8 @@ pub const CREDENTIALS: &[CredentialPreset] = &[
     // A ChatGPT (Codex) connection (`dine connect chatgpt`, provider
     // `chatgpt`): the machine keeps the refresh token and swaps the access
     // token in only toward chatgpt.com. Codex reads `~/.codex/auth.json`,
-    // written from the placeholder by `CODEX_AUTH_FILE`, with the real
-    // id_token and account id in plain.
+    // written from the placeholder by `CODEX_AUTH_FILE`, with the unsigned
+    // id_token and the account id in plain.
     CredentialPreset {
         name: "chatgpt",
         env: "CODEX_CHATGPT_OAUTH_TOKEN",

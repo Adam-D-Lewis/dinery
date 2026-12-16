@@ -147,18 +147,21 @@ pub fn case(name: &str) -> (Credential, Vec<String>) {
             (c, vec![access, refresh, secret])
         }
         // A ChatGPT (Codex) device-code connection: dined holds the refresh
-        // token and swaps the access token toward chatgpt.com only. The real
-        // id_token and account id go into the sandbox in plain (identity, not
-        // secrets), so only the access and refresh tokens must never leak.
+        // token and swaps the access token toward chatgpt.com only. The
+        // id_token's claims and the account id go into the sandbox in plain
+        // (identity, not secrets), but never its signature: a signed id_token
+        // trades for an OpenAI API key. The vault copy here is signed, as an
+        // older or hand-made one might be, to prove the sandbox gets it
+        // unsigned all the same.
         "chatgpt" => {
             let p = dine_proto::connectors::provider("chatgpt").unwrap();
             let (access, refresh) = (random("sk-chatgpt-access-"), random("rt-"));
             let b64 = |b: &[u8]| data_encoding::BASE64URL_NOPAD.encode(b);
+            let signature = b64(random("id-token-signature-").as_bytes());
             let id_token = format!(
-                "{}.{}.{}",
+                "{}.{}.{signature}",
                 b64(br#"{"alg":"RS256"}"#),
                 b64(br#"{"email":"alice@example.com","https://api.openai.com/auth":{"chatgpt_account_id":"acct-123","chatgpt_plan_type":"pro"}}"#),
-                b64(b"sig")
             );
             let scopes: Vec<String> = p.scopes.iter().map(|s| s.scope.clone()).collect();
             let c = Credential {
@@ -185,7 +188,7 @@ pub fn case(name: &str) -> (Credential, Vec<String>) {
                 }),
                 ..Default::default()
             };
-            (c, vec![access, refresh])
+            (c, vec![access, refresh, signature])
         }
         // A Cloudflare account connected through the owner's OAuth client.
         "cloudflare-oauth" => {

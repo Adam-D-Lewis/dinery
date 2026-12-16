@@ -11,10 +11,13 @@
 //! no secret, so none of agy's secret-from-binary machinery is needed. dined
 //! keeps the refresh token on the host and refreshes the short-lived access
 //! token itself (`oauth`); a sandbox gets only a placeholder for it, swapped
-//! toward `chatgpt.com` by the API guard (`api_guard`). The real id_token
-//! (which Codex parses locally for the account and plan, and never sends to a
-//! host) and the ChatGPT account id go into the sandbox as plain values, from
-//! which the boot step writes `~/.codex/auth.json` (`presets::CODEX_AUTH_FILE`).
+//! toward `chatgpt.com` by the API guard (`api_guard`). The id_token, with
+//! its signature replaced (`unsigned`), and the ChatGPT account id go into the
+//! sandbox as plain values, from which the boot step writes
+//! `~/.codex/auth.json` (`presets::CODEX_AUTH_FILE`). The real id_token is a
+//! credential: Codex's own login trades one for an OpenAI API key at the
+//! token endpoint (`obtain_api_key`, a token exchange). So dined keeps no real
+//! one, and the guard refuses that trade besides (`api_guard::refused`).
 
 use crate::authz::Principal;
 use crate::vault::{Connection, Credential};
@@ -281,8 +284,8 @@ pub async fn exchange(
 
 /// What a real OpenAI id_token says, read from its JWT payload: the account
 /// email and the ChatGPT account id, under `https://api.openai.com/auth`
-/// (`codex-rs/login/src/token_data.rs`). dined keeps both and puts them in
-/// the sandbox's `auth.json`; neither is a secret.
+/// (`codex-rs/login/src/token_data.rs`). Neither is a secret; dined keeps
+/// both and puts them in the sandbox's `auth.json`.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct IdInfo {
     pub email: Option<String>,
@@ -322,10 +325,26 @@ pub fn parse_id_token(jwt: &str) -> anyhow::Result<IdInfo> {
     Ok(IdInfo { email, account_id })
 }
 
+/// What stands in for an id_token's signature in the copy dined keeps.
+pub const UNSIGNED: &str = "dine-unsigned";
+
+/// An id_token with its header and claims as they are and its signature
+/// replaced by `UNSIGNED`. Codex reads only the claims: at `rust-v0.169.0`
+/// its `decode_jwt_payload` never checks the signature, and its normal use
+/// sends the id_token nowhere. OpenAI refuses it, though, so it cannot be
+/// traded for an API key at the token endpoint (`obtain_api_key`, a token
+/// exchange), from the sandbox or by anyone it leaks to.
+pub fn unsigned(jwt: &str) -> String {
+    let mut parts = jwt.splitn(3, '.');
+    let (header, claims) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    format!("{header}.{claims}.{UNSIGNED}")
+}
+
 /// The vault credential for a finished ChatGPT sign-in: the access token as
 /// its value (a sandbox gets a placeholder), the refresh token held by dined
-/// (`oauth`), and the id_token and account id carried on the connection for
-/// `auth.json`. `account` is the email, or the account id, or "ChatGPT".
+/// (`oauth`), and the id_token (`unsigned`: the real one is not kept) and
+/// account id carried on the connection for `auth.json`. `account` is the
+/// email, or the account id, or "ChatGPT".
 #[allow(clippy::too_many_arguments)]
 pub fn credential(name: String, tokens: Tokens, id: IdInfo, now: u64) -> Credential {
     let account = id
@@ -342,7 +361,7 @@ pub fn credential(name: String, tokens: Tokens, id: IdInfo, now: u64) -> Credent
         connection: Some(Connection {
             provider: "chatgpt".into(),
             account,
-            id_token: Some(tokens.id_token),
+            id_token: Some(unsigned(&tokens.id_token)),
             account_id: id.account_id,
             ..Default::default()
         }),
@@ -562,7 +581,27 @@ mod tests {
         let conn = c.connection.unwrap();
         assert_eq!(conn.provider, "chatgpt");
         assert_eq!(conn.account, "alice@example.com");
-        assert_eq!(conn.id_token.as_deref(), Some("id.tok.en"));
+        assert_eq!(
+            conn.id_token.as_deref(),
+            Some("id.tok.dine-unsigned"),
+            "the real id_token's signature is not kept"
+        );
         assert_eq!(conn.account_id.as_deref(), Some("acct-123"));
+    }
+
+    #[test]
+    fn an_unsigned_id_token_keeps_its_claims_and_loses_its_signature() {
+        let real = jwt(&serde_json::json!({
+            "email": "alice@example.com",
+            "https://api.openai.com/auth": { "chatgpt_account_id": "acct-123" }
+        }));
+        let sig = real.rsplit('.').next().unwrap().to_owned();
+        let u = unsigned(&real);
+        assert!(!u.contains(&sig), "the signature is gone: {u}");
+        assert!(u.ends_with(".dine-unsigned"), "{u}");
+        // Codex reads the same claims from it.
+        assert_eq!(parse_id_token(&u).unwrap(), parse_id_token(&real).unwrap());
+        // Already unsigned stays as it is.
+        assert_eq!(unsigned(&u), u);
     }
 }

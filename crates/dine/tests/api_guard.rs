@@ -794,6 +794,60 @@ async fn codexs_json_refresh_of_dines_dummy_gets_the_placeholder_from_the_guard(
     assert!(s.seen.lock().unwrap().is_empty(), "it reached OpenAI");
 }
 
+/// Codex's login trades an id_token for an OpenAI API key at the token
+/// endpoint (a token exchange). From a sandbox the guard refuses that before
+/// it leaves, form or JSON, while a refresh of someone's own sign-in there
+/// still goes to OpenAI.
+#[tokio::test]
+async fn a_token_exchange_for_an_openai_api_key_is_refused_before_it_leaves() {
+    let s = setup().await;
+    let host = "auth.openai.com";
+    s.guard.set(vec![Swap {
+        headers: vec!["Authorization".into()],
+        host: host.into(),
+        placeholder: PLACEHOLDER.into(),
+        real: REAL.into(),
+        credential: "chatgpt".into(),
+        paths: dine::api_guard::only_paths("CODEX_CHATGPT_OAUTH_TOKEN", host),
+    }]);
+    let exchange = "urn:ietf:params:oauth:grant-type:token-exchange";
+    let form = "content-type: application/x-www-form-urlencoded\r\n";
+    let json = "content-type: application/json\r\n";
+    for (headers, body) in [
+        (
+            form,
+            format!(
+                "grant_type={}&client_id=app_EMoamEEZ73f0CkXaXp7hrann&requested_token=openai-api-key&subject_token=h.p.s&subject_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Aid_token",
+                exchange.replace(':', "%3A")
+            ),
+        ),
+        (
+            json,
+            format!(
+                r#"{{"grant_type":"{exchange}","requested_token":"openai-api-key","subject_token":"h.p.s"}}"#
+            ),
+        ),
+    ] {
+        let (status, answer) = call_with(&s, host, "POST", "/oauth/token", headers, &body).await;
+        assert_eq!(status, 403, "{answer}");
+        assert!(answer.contains("OpenAI API key"), "{answer}");
+    }
+    assert!(s.seen.lock().unwrap().is_empty(), "it reached OpenAI");
+
+    // A refresh of a sign-in made by hand in the sandbox still goes out.
+    let (status, answer) = call_with(
+        &s,
+        host,
+        "POST",
+        "/oauth/token",
+        json,
+        r#"{"grant_type":"refresh_token","refresh_token":"a-real-one"}"#,
+    )
+    .await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(s.seen.lock().unwrap().len(), 1);
+}
+
 /// Codex's access token is spent only at chatgpt.com: the guard swaps the
 /// placeholder for the real token in Authorization there, and masks it out of
 /// the answer.
