@@ -21,7 +21,7 @@
 			"docs": "https://github.com/aktech/dinery/blob/main/docs/connectors.md#google",
 			"scopes": [
 				{ "id": "gmail.readonly", "scope": "https://www.googleapis.com/auth/gmail.readonly", "service": "Gmail", "description": "Read your email, labels and settings. Cannot send, delete or change anything.", "read_only": true, "hosts": ["gmail.googleapis.com", "www.googleapis.com"] },
-				{ "id": "gmail.modify", "scope": "https://www.googleapis.com/auth/gmail.modify", "service": "Gmail", "description": "Read, label, archive and trash email, and write drafts.", "read_only": false, "hosts": ["gmail.googleapis.com", "www.googleapis.com"] },
+				{ "id": "gmail.modify", "scope": "https://www.googleapis.com/auth/gmail.modify", "service": "Gmail", "description": "Read, label, archive and trash email, write drafts and send email as you. Cannot delete email permanently.", "read_only": false, "hosts": ["gmail.googleapis.com", "www.googleapis.com"] },
 				{ "id": "gmail.send", "scope": "https://www.googleapis.com/auth/gmail.send", "service": "Gmail", "description": "Send email as you. Cannot read your mailbox.", "read_only": false, "hosts": ["gmail.googleapis.com", "www.googleapis.com"] },
 				{ "id": "drive.readonly", "scope": "https://www.googleapis.com/auth/drive.readonly", "service": "Drive", "description": "See and download all your Drive files. Cannot change or share them.", "read_only": true, "hosts": ["www.googleapis.com"] },
 				{ "id": "drive", "scope": "https://www.googleapis.com/auth/drive", "service": "Drive", "description": "See, change, share and delete all your Drive files.", "read_only": false, "hosts": ["www.googleapis.com"] },
