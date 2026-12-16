@@ -379,6 +379,16 @@ pub struct Connection {
     /// token of the same account is a connection of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_id: Option<String>,
+    /// For a ChatGPT (Codex) device-code connection: the real OpenAI
+    /// id_token (a JWT), which Codex parses locally for the account and plan
+    /// and never sends to a host, and the ChatGPT account id (a UUID) it
+    /// routes with. Neither grants API access (only the access token does),
+    /// so both go into the sandbox as plain values, written into
+    /// `~/.codex/auth.json` by the boot step (`presets::CODEX_AUTH_FILE`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
     /// The accounts and zones the token reached when it was connected
     /// (Cloudflare), and when it expires, in Unix seconds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -680,7 +690,10 @@ pub fn check(c: &Credential) -> Result<(), VaultError> {
             return Err(VaultError::BadTokenUrl);
         }
         let ok = |v: &str| !v.is_empty() && v.len() <= 4096 && !v.contains(['\n', '\r', '\0']);
-        if !ok(&o.client_id) || !ok(&o.client_secret) || !ok(&o.refresh_token) {
+        // A public OAuth client (device-code, e.g. ChatGPT for Codex) has no
+        // secret, so an empty one is allowed; it is just never sent (oauth.rs).
+        let secret_ok = |v: &str| v.len() <= 4096 && !v.contains(['\n', '\r', '\0']);
+        if !ok(&o.client_id) || !secret_ok(&o.client_secret) || !ok(&o.refresh_token) {
             return Err(VaultError::BadValue);
         }
     }

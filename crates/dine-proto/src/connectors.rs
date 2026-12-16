@@ -22,9 +22,16 @@ pub struct Provider {
     pub sign_in: bool,
     /// dine's own client for it, not one the owner makes: `antigravity`
     /// (agy's, `dine::antigravity`). Its redirect is the provider's page
-    /// that shows the code, which the person pastes back.
+    /// that shows the code, which the person pastes back. For a
+    /// `device_code` provider it is the public client id itself (no secret).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builtin_client: Option<String>,
+    /// Signs in with OAuth's device-code grant, not the authorization-code
+    /// flow: `dine connect <id>` shows a URL and a code, which the person
+    /// approves in any browser (ChatGPT for Codex, `dine::codex`). The
+    /// authorization-code `connect` path is not used for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub device_code: bool,
     pub auth_url: String,
     pub token_url: String,
     /// Where a disconnect revokes the refresh token (RFC 7009).

@@ -354,6 +354,11 @@ fn from_file(from: &str) -> anyhow::Result<Vec<dine_proto::connectors::TokenProv
 async fn token(paths: &Paths, args: Vec<String>) -> anyhow::Result<()> {
     let a = TokenArgs::try_parse_from(std::iter::once("dine connect".to_owned()).chain(args))
         .unwrap_or_else(|e| e.exit());
+    // A device-code OAuth provider (ChatGPT for Codex) is not a token
+    // service: it signs in with a URL and a code, driven here.
+    if dine_proto::connectors::provider(&a.provider).is_some_and(|p| p.device_code) {
+        return device_code_connect(paths).await;
+    }
     // The services the machine's owner added, as dined reads them.
     for why in dine::token_providers::load(&paths.data) {
         eprintln!("dine: left out: {why}");
@@ -415,6 +420,60 @@ async fn token(paths: &Paths, args: Vec<String>) -> anyhow::Result<()> {
         println!("Tags: {}", c.tags.join(", "));
     }
     Ok(())
+}
+
+/// Signs Codex in with a ChatGPT subscription through OpenAI's OAuth
+/// device-code grant: dined shows a URL and a code, the owner approves in any
+/// browser, and this polls dined until the connection is stored. No token
+/// ever touches this process; dined keeps the refresh token on the host.
+async fn device_code_connect(paths: &Paths) -> anyhow::Result<()> {
+    let (state, interval) = match Client::connect(&paths.socket)
+        .await?
+        .request(&Request::ChatgptConnectBegin)
+        .await?
+    {
+        Response::ChatgptDeviceCode {
+            state,
+            verification_url,
+            user_code,
+            interval,
+        } => {
+            println!("To sign Codex in with your ChatGPT subscription:");
+            println!("  1. Open {verification_url} in a browser signed in to your account.");
+            println!("  2. Enter this code: {user_code}");
+            println!("Waiting for you to approve (up to 15 minutes)...");
+            (state, interval.clamp(1, 60))
+        }
+        Response::Error { message } => anyhow::bail!(message),
+        other => anyhow::bail!("unexpected reply {other:?}"),
+    };
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(interval)).await;
+        match Client::connect(&paths.socket)
+            .await?
+            .request(&Request::ChatgptConnectPoll {
+                state: state.clone(),
+            })
+            .await?
+        {
+            Response::ChatgptPending => continue,
+            Response::Connected { credential } => {
+                let label = credential
+                    .connection
+                    .as_ref()
+                    .map(|c| c.label.clone())
+                    .unwrap_or_else(|| credential.id.clone());
+                println!("Connected {label} ({})", credential.id);
+                println!(
+                    "Start Codex with it: dine new <project> --agent codex --cred {}",
+                    credential.id
+                );
+                return Ok(());
+            }
+            Response::Error { message } => anyhow::bail!(message),
+            other => anyhow::bail!("unexpected reply {other:?}"),
+        }
+    }
 }
 
 /// `rows` under a header, in columns as wide as their widest cell.

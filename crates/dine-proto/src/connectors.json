@@ -71,6 +71,31 @@
 			"default_preset": "agy"
 		},
 		{
+			"id": "chatgpt",
+			"name": "ChatGPT (Codex)",
+			"icon": "openai",
+			"sign_in": true,
+			"builtin_client": "app_EMoamEEZ73f0CkXaXp7hrann",
+			"device_code": true,
+			"auth_url": "https://auth.openai.com/oauth/authorize",
+			"token_url": "https://auth.openai.com/oauth/token",
+			"identity": {
+				"url": "https://auth.openai.com/api/accounts/me",
+				"scopes": ["openid", "email"],
+				"field": "email"
+			},
+			"env": "CODEX_CHATGPT_OAUTH_TOKEN",
+			"header": "Authorization",
+			"docs": "https://github.com/aktech/dinery/blob/main/docs/connectors.md#chatgpt-codex",
+			"scopes": [
+				{ "id": "codex", "scope": "api.connectors.invoke", "service": "Codex", "description": "Use the models of your ChatGPT plan through Codex. The access token goes only to chatgpt.com.", "read_only": false, "hosts": ["chatgpt.com", "auth.openai.com"] }
+			],
+			"presets": [
+				{ "id": "codex", "label": "Codex", "scopes": ["codex"] }
+			],
+			"default_preset": "codex"
+		},
+		{
 			"id": "cloudflare",
 			"name": "Cloudflare",
 			"icon": "cloudflare",

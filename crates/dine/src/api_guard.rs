@@ -111,6 +111,10 @@ const IDENTITIES: &[(&str, &[&str])] = &[
     ),
     ("google", GOOGLE),
     ("google-token", &[TOKEN_HOST]),
+    // ChatGPT (Codex): its backend API, and OpenAI's token endpoint, which
+    // the guard answers Codex's refresh at (`crate::codex`).
+    ("codex", &[CODEX_API]),
+    ("codex-token", &[CODEX_TOKEN]),
 ];
 
 /// Google Antigravity's hosts (`docs/connectors.md`, Google Antigravity).
@@ -127,8 +131,35 @@ const GOOGLE: &[&str] = &[
 /// agy makes next goes out with the access token dine holds now.
 pub const TOKEN_HOST: &str = "oauth2.googleapis.com";
 
-/// How long agy is told the placeholder it gets on a refresh lasts, as
-/// Google says of its access tokens.
+/// ChatGPT's backend API, where Codex spends the access token
+/// (`crate::codex::API_HOST`).
+pub const CODEX_API: &str = "chatgpt.com";
+
+/// OpenAI's token endpoint host. Codex refreshes there with the dummy
+/// refresh token dine wrote into `auth.json`; the guard answers that refresh
+/// itself with the placeholder (exactly as it does agy's at `TOKEN_HOST`),
+/// and no token of dine's goes into any call to it.
+pub const CODEX_TOKEN: &str = "auth.openai.com";
+
+/// Whether `host` is a token endpoint whose refresh the guard answers (agy's
+/// or Codex's): its body is read whole, to see whose refresh token it carries.
+fn is_token_host(host: &str) -> bool {
+    host == TOKEN_HOST || host == CODEX_TOKEN
+}
+
+/// The refresh call ("METHOD /path") the guard answers at token host `host`:
+/// agy's `POST /token`, Codex's `POST /oauth/token`. `None` for any other host.
+fn refresh_call(host: &str) -> Option<&'static str> {
+    match host {
+        TOKEN_HOST => Some("POST /token"),
+        CODEX_TOKEN => Some("POST /oauth/token"),
+        _ => None,
+    }
+}
+
+/// How long a CLI is told the placeholder it gets on a refresh lasts, as
+/// Google says of its access tokens (agy; Codex ignores it, keeping the real
+/// id_token's own expiry).
 const REFRESHED_LASTS: u64 = 3599;
 
 /// One identity's CA, certificate and key (DER), made the first time. The
@@ -228,6 +259,10 @@ pub fn only_paths(env: &str, host: &str) -> Vec<String> {
         // Its placeholder answers agy's refresh there (`TOKEN_HOST`); the
         // real value goes in no call to it.
         ("ANTIGRAVITY_OAUTH_TOKEN", TOKEN_HOST) => vec!["POST /token".into()],
+        // Codex's access token is spent only at chatgpt.com (its backend
+        // API); the real value goes in no call to OpenAI's token endpoint,
+        // where its placeholder answers Codex's refresh (`CODEX_TOKEN`).
+        ("CODEX_CHATGPT_OAUTH_TOKEN", CODEX_TOKEN) => vec!["POST /oauth/token".into()],
         _ => Vec::new(),
     }
 }
@@ -287,20 +322,42 @@ fn answer(status: StatusCode, message: &str) -> Response<Out> {
         .expect("a valid response")
 }
 
-/// The guard's answer to a refresh at `TOKEN_HOST` whose form `body`
-/// carries the dummy refresh token dine writes for agy: the placeholder of
-/// the first credential whose token goes with that refresh, or Google's own
-/// refusal when none does. Never Google's: the dummy does not leave.
-/// `None` for any other call, which goes on to Google.
-fn refreshed(body: &[u8], swaps: &[Swap], noted: &mut Seen) -> Option<Response<Out>> {
+/// Reads a request body whole (up to `MAX_BODY`), to inspect it.
+async fn read_whole(body: Incoming) -> anyhow::Result<(Option<Bytes>, Option<Incoming>)> {
+    let b = http_body_util::Limited::new(body, MAX_BODY)
+        .collect()
+        .await
+        .map_err(|_| anyhow::anyhow!("dine reads at most {MAX_BODY} bytes of a call here"))?
+        .to_bytes();
+    Ok((Some(b), None))
+}
+
+/// The `grant_type` and `refresh_token` a refresh body carries, from a form
+/// body (agy) or a JSON object (Codex sends its refresh as JSON).
+fn refresh_fields(body: &[u8]) -> (Option<String>, Option<String>) {
+    // A JSON object body: `{"grant_type":"refresh_token","refresh_token":…}`.
+    if let Ok(serde_json::Value::Object(m)) = serde_json::from_slice::<serde_json::Value>(body) {
+        let s = |k: &str| m.get(k).and_then(|v| v.as_str()).map(str::to_owned);
+        return (s("grant_type"), s("refresh_token"));
+    }
     let form: Vec<(String, String)> = form_urlencoded::parse(body).into_owned().collect();
-    let field = |k: &str| form.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-    if field("grant_type") != Some("refresh_token")
-        || !field("refresh_token")?.starts_with(crate::presets::AGY_DUMMY_REFRESH)
+    let f = |k: &str| form.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+    (f("grant_type"), f("refresh_token"))
+}
+
+/// The guard's answer to a refresh at a token host (`call` is its
+/// "METHOD /path") whose `body` carries the dummy refresh token dine wrote
+/// for a CLI: the placeholder of the first credential whose token goes with
+/// that refresh, or an `invalid_grant` when none does. Never the provider's:
+/// the dummy does not leave. `None` for any other call, which passes on.
+fn refreshed(body: &[u8], call: &str, swaps: &[Swap], noted: &mut Seen) -> Option<Response<Out>> {
+    let (grant, refresh) = refresh_fields(body);
+    if grant.as_deref() != Some("refresh_token")
+        || !refresh?.starts_with(crate::presets::AGY_DUMMY_REFRESH)
     {
         return None;
     }
-    let call = "POST /token".to_owned();
+    let call = call.to_owned();
     let (status, body) = match swaps.iter().find(|s| s.paths.contains(&call)) {
         Some(s) => {
             noted.credential = Some(s.credential.clone());
@@ -314,14 +371,11 @@ fn refreshed(body: &[u8], swaps: &[Swap], noted: &mut Seen) -> Option<Response<O
             )
         }
         None => {
-            noted.refused =
-                Some("dine: this sandbox holds no Google Antigravity connection".into());
+            let why = "dine: this sandbox holds no connection for this sign-in";
+            noted.refused = Some(why.into());
             (
                 StatusCode::BAD_REQUEST,
-                serde_json::json!({
-                    "error": "invalid_grant",
-                    "error_description": "dine: this sandbox holds no Google Antigravity connection",
-                }),
+                serde_json::json!({ "error": "invalid_grant", "error_description": why }),
             )
         }
     };
@@ -482,7 +536,10 @@ pub fn refused(host: &str, method: &Method, path: &str, body: &[u8]) -> Option<S
         }
         // No token of dine's goes in there: what it hands out, it hands to
         // a sign-in the sandbox already has.
-        TOKEN_HOST => None,
+        TOKEN_HOST | CODEX_TOKEN => None,
+        // Codex's own backend API: its ChatGPT-plan token mints no
+        // credential of the sandbox's own, so every call passes.
+        CODEX_API => None,
         _ => why("a call to a host dine does not guard"),
     }
 }
@@ -661,23 +718,18 @@ impl Guard {
         // requests, to see whose refresh token they carry; Cloudflare's
         // refusals read only the path, so its uploads (wrangler deploy) stream.
         let (whole, streamed) = match host {
-            "graph.microsoft.com" | TOKEN_HOST => {
-                let b = http_body_util::Limited::new(body, MAX_BODY)
-                    .collect()
-                    .await
-                    .map_err(|_| {
-                        anyhow::anyhow!("dine reads at most {MAX_BODY} bytes of a call here")
-                    })?
-                    .to_bytes();
-                (Some(b), None)
-            }
+            "graph.microsoft.com" => read_whole(body).await?,
+            h if is_token_host(h) => read_whole(body).await?,
             _ => (None, Some(body)),
         };
         let seen = whole.as_deref().unwrap_or(&[]);
-        if host == TOKEN_HOST
-            && parts.method == Method::POST
-            && plain_path(&path).as_deref() == Some("/token")
-            && let Some(r) = refreshed(seen, swaps, noted)
+        // A refresh of the dummy token at a token host is answered here with
+        // the placeholder (agy at `/token`, Codex at `/oauth/token`); the
+        // dummy never leaves, and the next call goes out with the current token.
+        if parts.method == Method::POST
+            && let Some(call) = refresh_call(host)
+            && plain_path(&path).map(|p| format!("POST {p}")).as_deref() == Some(call)
+            && let Some(r) = refreshed(seen, call, swaps, noted)
         {
             return Ok(r);
         }
@@ -706,10 +758,10 @@ impl Guard {
         let call = plain_path(&path).map(|p| format!("{read} {p}"));
         let on_path =
             |s: &&Swap| s.paths.is_empty() || call.as_ref().is_some_and(|c| s.paths.contains(c));
-        // Google's token endpoint needs no token in a header.
-        let swaps: &[Swap] = match host {
-            TOKEN_HOST => &[],
-            _ => swaps,
+        // A token endpoint needs no token in a header.
+        let swaps: &[Swap] = match is_token_host(host) {
+            true => &[],
+            false => swaps,
         };
         for (name, v) in parts.headers.iter_mut() {
             let Ok(t) = v.to_str() else { continue };

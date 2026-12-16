@@ -21,6 +21,7 @@ pub mod checkpoint;
 pub mod chrome_profile;
 pub mod client;
 pub mod cloudflare;
+pub mod codex;
 pub mod confine;
 pub mod connect;
 pub mod connect_callback;
