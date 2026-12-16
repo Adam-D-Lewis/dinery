@@ -116,7 +116,7 @@ gh signs in with the `github` credential: it reads the placeholder in `GH_TOKEN`
 - Browser: `~/.codex/config.toml` holds `[mcp_servers.playwright]`.
 - Status: activity, plus needs input when a turn ends waiting for you: its `notify` program, `dine-guest hook codex-notify`, reads the turn's last message.
 - Resume: `codex resume --last --dangerously-bypass-approvals-and-sandbox`.
-- Credential: `openai`, `OPENAI_API_KEY`, for `api.openai.com`. On boot dinery signs the CLI in with the placeholder (`codex login --with-api-key`). Or a ChatGPT connection: your own ChatGPT subscription, with only a placeholder in the sandbox ([connectors.md](connectors.md#chatgpt-codex)). A new Codex gets a connection when one is stored, else the OpenAI key; with a connection dinery writes `~/.codex/auth.json` in ChatGPT mode (the OpenAI key's boot step then stands aside) and sets `forced_login_method = "chatgpt"`, and the access token reaches only `chatgpt.com`.
+- Credential: `openai`, `OPENAI_API_KEY`, for `api.openai.com`. On boot dinery signs the CLI in with the placeholder (`codex login --with-api-key`). Or a ChatGPT connection: your own ChatGPT subscription, with only a placeholder in the sandbox ([connectors.md](connectors.md#chatgpt-codex)). A new Codex gets a connection when one is stored, else the OpenAI key; with a connection dinery writes `~/.codex/auth.json` in ChatGPT mode (the OpenAI key's boot step then stands aside; a sandbox that had a key moves to a connection granted later, and back), and the access token reaches only Codex's own calls on `chatgpt.com`.
 - Install: baked, `@openai/codex` 0.169.0.
 
 ## Pi

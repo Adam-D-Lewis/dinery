@@ -1450,12 +1450,14 @@ async fn codexs_json_refresh_of_dines_dummy_gets_the_placeholder_from_the_guard(
     assert!(s.seen.lock().unwrap().is_empty(), "it reached OpenAI");
 }
 
-/// Codex's login trades an id_token for an OpenAI API key at the token
-/// endpoint (a token exchange). From a sandbox the guard refuses that before
-/// it leaves, form or JSON, while a refresh of someone's own sign-in there
-/// still goes to OpenAI.
+/// On OpenAI's sign-in server only Codex's refresh of dine's dummy passes,
+/// answered by the guard itself. Everything else from the sandbox is refused
+/// before it leaves: Codex's own login trading an id_token for an OpenAI API
+/// key (a token exchange), however its body is written (form, JSON, the
+/// grant named twice, a JSON array), a refresh of any other token, and every
+/// other call there (agent registration, device sign-in, revoke).
 #[tokio::test]
-async fn a_token_exchange_for_an_openai_api_key_is_refused_before_it_leaves() {
+async fn only_codexs_refresh_reaches_openais_sign_in_server() {
     let s = setup().await;
     let host = "auth.openai.com";
     s.guard.set(vec![Swap {
@@ -1469,39 +1471,63 @@ async fn a_token_exchange_for_an_openai_api_key_is_refused_before_it_leaves() {
     let exchange = "urn:ietf:params:oauth:grant-type:token-exchange";
     let form = "content-type: application/x-www-form-urlencoded\r\n";
     let json = "content-type: application/json\r\n";
-    for (headers, body) in [
+    let enc = exchange.replace(':', "%3A");
+    for (method, path, headers, body) in [
         (
+            "POST",
+            "/oauth/token",
             form,
             format!(
-                "grant_type={}&client_id=app_EMoamEEZ73f0CkXaXp7hrann&requested_token=openai-api-key&subject_token=h.p.s&subject_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Aid_token",
-                exchange.replace(':', "%3A")
+                "grant_type={enc}&client_id=app_EMoamEEZ73f0CkXaXp7hrann&requested_token=openai-api-key&subject_token=h.p.s&subject_token_type=urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Aid_token"
             ),
         ),
         (
+            "POST",
+            "/oauth/token",
             json,
             format!(
                 r#"{{"grant_type":"{exchange}","requested_token":"openai-api-key","subject_token":"h.p.s"}}"#
             ),
         ),
+        (
+            "POST",
+            "/oauth/token",
+            form,
+            format!("grant_type=refresh_token&grant_type={enc}&subject_token=h.p.s"),
+        ),
+        (
+            "POST",
+            "/oauth/token",
+            json,
+            format!(r#"[{{"grant_type":"{exchange}","subject_token":"h.p.s"}}]"#),
+        ),
+        (
+            "POST",
+            "/oauth/token",
+            json,
+            r#"{"grant_type":"refresh_token","refresh_token":"a-real-one"}"#.to_owned(),
+        ),
+        (
+            "POST",
+            "/api/accounts/v1/agent/register",
+            json,
+            "{}".to_owned(),
+        ),
+        (
+            "POST",
+            "/api/accounts/deviceauth/usercode",
+            json,
+            "{}".to_owned(),
+        ),
+        ("POST", "/oauth/revoke", json, r#"{"token":"x"}"#.to_owned()),
+        ("GET", "/api/accounts/me", "", String::new()),
     ] {
-        let (status, answer) = call_with(&s, host, "POST", "/oauth/token", headers, &body).await;
-        assert_eq!(status, 403, "{answer}");
-        assert!(answer.contains("OpenAI API key"), "{answer}");
+        let (status, answer) = call_with(&s, host, method, path, headers, &body).await;
+        assert_eq!(status, 403, "{method} {path} {body}: {answer}");
+        assert!(answer.contains("OpenAI's sign-in server"), "{answer}");
+        assert!(!answer.contains(REAL), "{answer}");
     }
     assert!(s.seen.lock().unwrap().is_empty(), "it reached OpenAI");
-
-    // A refresh of a sign-in made by hand in the sandbox still goes out.
-    let (status, answer) = call_with(
-        &s,
-        host,
-        "POST",
-        "/oauth/token",
-        json,
-        r#"{"grant_type":"refresh_token","refresh_token":"a-real-one"}"#,
-    )
-    .await;
-    assert_eq!(status, 200, "{answer}");
-    assert_eq!(s.seen.lock().unwrap().len(), 1);
 }
 
 /// A Codex-only ChatGPT connection's token goes only on Codex's own paths
@@ -1525,16 +1551,21 @@ async fn a_codex_only_chatgpt_token_never_reaches_the_chatgpt_apps() {
         "CODEX_CHATGPT_OAUTH_TOKEN",
         host,
     ))]);
-    for (method, path) in [
+    let allowed = [
         ("POST", "/backend-api/codex/responses"),
+        ("POST", "/backend-api/codex/responses/compact"),
         ("GET", "/backend-api/codex/models?client_version=0.169.0"),
         ("GET", "/backend-api/wham/usage"),
-    ] {
+        ("POST", "/backend-api/wham/usage/thread_usage/query"),
+        ("GET", "/backend-api/wham/settings/user"),
+        ("HEAD", "/backend-api/wham/accounts/check"),
+    ];
+    for (method, path) in allowed {
         let (status, body) = call_with(&s, host, method, path, "", "").await;
         assert_eq!(status, 200, "{method} {path}: {body}");
     }
     let seen = s.seen.lock().unwrap().clone();
-    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert_eq!(seen.len(), allowed.len(), "{seen:?}");
     assert!(
         seen.iter().all(|c| c.contains(&format!("Bearer {REAL}"))),
         "{seen:?}"
@@ -1547,6 +1578,24 @@ async fn a_codex_only_chatgpt_token_never_reaches_the_chatgpt_apps() {
         ("POST", "/backend-api/codex/%2e%2e/ps/mcp"),
         ("POST", "/backend-api/codex%2f..%2fps/mcp"),
         ("POST", "/backend-api/codexx/responses"),
+        // Codex Cloud: tasks on GitHub repositories connected through ChatGPT.
+        ("POST", "/backend-api/wham/tasks"),
+        ("GET", "/backend-api/wham/tasks/list"),
+        ("GET", "/backend-api/wham/environments"),
+        // Remote control mints a token of its own.
+        ("POST", "/backend-api/wham/remote/control/server/enroll"),
+        // Spends the account's credits; mails its admins.
+        ("POST", "/backend-api/wham/rate-limit-reset-credits/consume"),
+        (
+            "POST",
+            "/backend-api/wham/accounts/send_add_credits_nudge_email",
+        ),
+        // A listed call by another method, or under it.
+        ("POST", "/backend-api/wham/settings/user"),
+        ("GET", "/backend-api/wham/usage/other"),
+        // The git repositories OpenAI hosts for the account.
+        ("GET", "/backend-api/codex/sites/git/r/info/refs"),
+        ("POST", "/backend-api/codex/sites/git/r/git-receive-pack"),
     ] {
         let (status, body) = call_with(&s, host, method, path, "", "").await;
         assert_eq!(status, 403, "{method} {path}: {body}");
@@ -1555,7 +1604,7 @@ async fn a_codex_only_chatgpt_token_never_reaches_the_chatgpt_apps() {
     }
     assert_eq!(
         s.seen.lock().unwrap().len(),
-        3,
+        allowed.len(),
         "a refused call reached chatgpt.com"
     );
 
@@ -1564,8 +1613,11 @@ async fn a_codex_only_chatgpt_token_never_reaches_the_chatgpt_apps() {
     let (status, body) = call_with(&s, host, "POST", "/backend-api/ps/mcp", "", "{}").await;
     assert_eq!(status, 200, "{body}");
     let seen = s.seen.lock().unwrap().clone();
-    assert_eq!(seen.len(), 4, "{seen:?}");
-    assert!(seen[3].contains(&format!("Bearer {REAL}")), "{seen:?}");
+    assert_eq!(seen.len(), allowed.len() + 1, "{seen:?}");
+    assert!(
+        seen[allowed.len()].contains(&format!("Bearer {REAL}")),
+        "{seen:?}"
+    );
 }
 
 /// Codex's access token is spent only at chatgpt.com: the guard swaps the

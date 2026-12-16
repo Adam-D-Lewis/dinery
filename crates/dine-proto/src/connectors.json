@@ -88,7 +88,7 @@
 			"header": "Authorization",
 			"docs": "https://github.com/aktech/dinery/blob/main/docs/connectors.md#chatgpt-codex",
 			"scopes": [
-				{ "id": "codex", "scope": "codex", "service": "Codex", "description": "Use the models of your ChatGPT plan through Codex. The access token goes only to Codex's own paths on chatgpt.com (/backend-api/codex/ and /backend-api/wham/).", "read_only": false, "hosts": ["chatgpt.com", "auth.openai.com"] },
+				{ "id": "codex", "scope": "codex", "service": "Codex", "description": "Use the models of your ChatGPT plan through Codex. The access token goes only to Codex's own calls on chatgpt.com (its models, usage and settings), not to the account's apps, Codex Cloud tasks or hosted repositories.", "read_only": false, "hosts": ["chatgpt.com", "auth.openai.com"] },
 				{ "id": "apps", "scope": "apps", "service": "ChatGPT apps", "description": "Also let Codex use the apps and plugins connected to your ChatGPT account (Gmail, Drive and the like): every one of them, from every sandbox this connection is granted to. The access token then goes to any path on chatgpt.com.", "read_only": false, "hosts": ["chatgpt.com"] }
 			],
 			"presets": [

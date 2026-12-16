@@ -400,13 +400,54 @@ struct Pending {
     interval: u64,
     by: Principal,
     started: u64,
+    /// When OpenAI was last asked about it (`started` until then).
+    asked: u64,
     /// Chosen when it began (`--apps`), so no poll can change it.
     apps: bool,
 }
 
+impl Pending {
+    /// Whether OpenAI may be asked about this sign-in at `now`: at most once
+    /// per its interval, however often a client polls. Asking marks it.
+    fn due(&mut self, now: u64) -> bool {
+        if now < self.asked.saturating_add(self.interval) {
+            return false;
+        }
+        self.asked = now;
+        true
+    }
+}
+
 /// How long the person has to approve, as OpenAI allows (15 minutes).
 pub const FLOW_SECS: u64 = 15 * 60;
+/// Sign-ins in progress on the machine at once.
 const MAX_FLOWS: usize = 32;
+/// Sign-ins one person may have in progress at once.
+const MAX_FLOWS_EACH: usize = 4;
+
+/// Makes room in `flows` for one more sign-in by `by`, or says why there is
+/// none. Finished time goes first, then `by`'s own oldest past
+/// `MAX_FLOWS_EACH`; another person's is never dropped, so a machine full of
+/// others' sign-ins refuses instead.
+fn make_room(flows: &mut HashMap<String, Pending>, by: &Principal, now: u64) -> anyhow::Result<()> {
+    flows.retain(|_, p| now < p.started + FLOW_SECS);
+    let mut own: Vec<(u64, String)> = flows
+        .iter()
+        .filter(|(_, p)| &p.by == by)
+        .map(|(k, p)| (p.started, k.clone()))
+        .collect();
+    own.sort();
+    while own.len() >= MAX_FLOWS_EACH {
+        let (_, oldest) = own.remove(0);
+        flows.remove(&oldest);
+    }
+    if flows.len() >= MAX_FLOWS {
+        anyhow::bail!(
+            "too many ChatGPT sign-ins are in progress on this machine; try again in a few minutes"
+        );
+    }
+    Ok(())
+}
 
 /// What begins a sign-in gives the CLI to show and to poll with.
 pub struct Started {
@@ -455,18 +496,13 @@ impl DeviceFlows {
         apps: bool,
         now: u64,
     ) -> anyhow::Result<Started> {
+        // Room is made before OpenAI is asked, and again after, since others
+        // may have begun meanwhile.
+        make_room(&mut self.flows.lock().unwrap(), &by, now)?;
         let dc = request_device_code(http, &issuer()).await?;
         let state = Self::random_state()?;
         let mut flows = self.flows.lock().unwrap();
-        flows.retain(|_, p| now < p.started + FLOW_SECS);
-        if flows.len() >= MAX_FLOWS
-            && let Some(oldest) = flows
-                .iter()
-                .min_by_key(|(_, p)| p.started)
-                .map(|(k, _)| k.clone())
-        {
-            flows.remove(&oldest);
-        }
+        make_room(&mut flows, &by, now)?;
         flows.insert(
             state.clone(),
             Pending {
@@ -475,6 +511,7 @@ impl DeviceFlows {
                 interval: dc.interval,
                 by,
                 started: now,
+                asked: now,
                 apps,
             },
         );
@@ -497,8 +534,8 @@ impl DeviceFlows {
         now: u64,
     ) -> anyhow::Result<Progress> {
         let (device_auth_id, user_code, apps) = {
-            let flows = self.flows.lock().unwrap();
-            let p = flows.get(state).ok_or_else(|| {
+            let mut flows = self.flows.lock().unwrap();
+            let p = flows.get_mut(state).ok_or_else(|| {
                 anyhow::anyhow!(
                     "this sign-in is not one this machine started, or it is finished; start again"
                 )
@@ -508,6 +545,9 @@ impl DeviceFlows {
             }
             if now >= p.started + FLOW_SECS {
                 anyhow::bail!("this sign-in took longer than 15 minutes; start again");
+            }
+            if !p.due(now) {
+                return Ok(Progress::Pending);
             }
             (p.device_auth_id.clone(), p.user_code.clone(), p.apps)
         };
@@ -537,9 +577,129 @@ impl DeviceFlows {
     }
 }
 
+/// Revokes a ChatGPT connection's refresh token at OpenAI, as `codex
+/// logout` does: a JSON body with Codex's client id (OpenAI refuses the
+/// form RFC 7009 describes, as `invalid_client`). A token OpenAI no longer
+/// knows counts as revoked.
+pub async fn revoke(http: &reqwest::Client, refresh_token: &str) -> anyhow::Result<()> {
+    let url = format!("{}/oauth/revoke", issuer().trim_end_matches('/'));
+    let r = http
+        .post(&url)
+        .header("content-type", "application/json")
+        .body(
+            serde_json::json!({
+                "token": refresh_token,
+                "token_type_hint": "refresh_token",
+                "client_id": CLIENT_ID,
+            })
+            .to_string(),
+        )
+        .timeout(std::time::Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|_| anyhow::anyhow!("OpenAI could not be reached to revoke the token"))?;
+    let status = r.status().as_u16();
+    let body = crate::avatar::capped(r, 16 * 1024)
+        .await
+        .unwrap_or_default();
+    revoked(status, &body)
+}
+
+/// What OpenAI's answer to a revoke means: done, or why not. It answers a
+/// token it does not know with 401 `invalid_refresh_token` (seen live).
+fn revoked(status: u16, body: &[u8]) -> anyhow::Result<()> {
+    if (200..=299).contains(&status) {
+        return Ok(());
+    }
+    let code = serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.pointer("/error/code")
+                .or_else(|| v.get("error"))
+                .and_then(|e| e.as_str())
+                .map(str::to_owned)
+        })
+        .filter(|e| e.len() <= 64 && e.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+    match (status, code.as_deref()) {
+        (400 | 401, Some("invalid_refresh_token" | "invalid_token")) => Ok(()),
+        (s, Some(e)) => {
+            anyhow::bail!("OpenAI answered HTTP {s} ({e}) when asked to revoke the token")
+        }
+        (s, None) => anyhow::bail!("OpenAI answered HTTP {s} when asked to revoke the token"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn who(name: &str) -> Principal {
+        Principal::User {
+            email: format!("{name}@example.com"),
+            role: dine_proto::profile::Role::Member,
+        }
+    }
+
+    fn pending(by: &str, started: u64) -> Pending {
+        Pending {
+            device_auth_id: "d".into(),
+            user_code: "U".into(),
+            interval: 5,
+            by: who(by),
+            started,
+            asked: started,
+            apps: false,
+        }
+    }
+
+    #[test]
+    fn one_persons_sign_ins_never_push_out_anothers() {
+        let mut flows = HashMap::new();
+        flows.insert("owner".to_owned(), pending("owner", 100));
+        // Someone else begins many: only their own oldest make way.
+        for i in 0..10u64 {
+            make_room(&mut flows, &who("member"), 200 + i).unwrap();
+            flows.insert(format!("m{i}"), pending("member", 200 + i));
+        }
+        assert!(
+            flows.contains_key("owner"),
+            "the owner's sign-in was pushed out"
+        );
+        let theirs = flows.keys().filter(|k| k.starts_with('m')).count();
+        assert_eq!(theirs, MAX_FLOWS_EACH);
+        assert!(flows.contains_key("m9") && !flows.contains_key("m0"));
+        // A machine full of others' sign-ins refuses a new one.
+        let mut full: HashMap<String, Pending> = (0..MAX_FLOWS)
+            .map(|i| (format!("f{i}"), pending(&format!("p{i}"), 300)))
+            .collect();
+        assert!(make_room(&mut full, &who("late"), 301).is_err());
+        assert_eq!(full.len(), MAX_FLOWS);
+        // Their time past, they make room.
+        assert!(make_room(&mut full, &who("late"), 300 + FLOW_SECS).is_ok());
+        assert!(full.is_empty());
+    }
+
+    #[test]
+    fn openai_is_asked_at_most_once_per_interval() {
+        let mut p = pending("owner", 100);
+        assert!(!p.due(100) && !p.due(104), "asked before the interval");
+        assert!(p.due(105));
+        assert!(!p.due(105) && !p.due(109));
+        assert!(p.due(111));
+    }
+
+    #[test]
+    fn a_revoke_is_done_when_openai_takes_it_or_no_longer_knows_the_token() {
+        assert!(revoked(200, b"{}").is_ok());
+        // As OpenAI answered a junk token (live).
+        let unknown = br#"{"error":{"message":"Could not validate your refresh token.","type":"invalid_request_error","param":null,"code":"invalid_refresh_token"}}"#;
+        assert!(revoked(401, unknown).is_ok());
+        let e = revoked(400, br#"{"error":"invalid_client"}"#)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("invalid_client"), "{e}");
+        assert!(revoked(503, b"busy").is_err());
+    }
 
     fn jwt(payload: &serde_json::Value) -> String {
         let b64 = |b: &[u8]| data_encoding::BASE64URL_NOPAD.encode(b);

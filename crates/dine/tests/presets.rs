@@ -622,12 +622,33 @@ fn the_chatgpt_sign_in_writes_codex_auth_json_from_the_placeholder() {
         r#"{"OPENAI_API_KEY":"sk-by-hand"}"#,
         "a hand-made sign-in is not overwritten"
     );
+
+    // The API-key sign-in dine's `openai` boot step made from the
+    // placeholder (as Codex writes it) is dine's own: a sandbox that had a
+    // key moves to the connection granted later.
+    std::fs::write(
+        &file,
+        "{\n  \"auth_mode\": \"apikey\",\n  \"OPENAI_API_KEY\": \"$MSB_DINE_SECRET_fedcba9876543210\"\n}",
+    )
+    .unwrap();
+    assert!(run());
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(v["auth_mode"], "chatgpt");
+    assert_eq!(v["tokens"]["access_token"], placeholder);
+    // One made by hand with a real key, as Codex writes it: still left alone.
+    let by_hand = "{\n  \"auth_mode\": \"apikey\",\n  \"OPENAI_API_KEY\": \"sk-proj-by-hand\"\n}";
+    std::fs::write(&file, by_hand).unwrap();
+    assert!(run());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), by_hand);
 }
 
-/// Codex is told to force ChatGPT login only when the sandbox holds a
-/// ChatGPT connection, so a sandbox with only an OpenAI API key is unaffected.
+/// Codex's config.toml is the same whatever Codex signs in with: it forces
+/// no login method, so a sandbox that moves between an OpenAI API key and a
+/// ChatGPT connection keeps none behind (Codex refuses `login
+/// --with-api-key` under `forced_login_method = "chatgpt"`, which would stop
+/// the sandbox booting). The sign-in itself is `~/.codex/auth.json`.
 #[test]
-fn codex_forces_chatgpt_login_only_with_a_chatgpt_connection() {
+fn codex_config_forces_no_login_method() {
     let codex = presets::find("codex").unwrap();
     let cfg = codex
         .files
@@ -642,11 +663,11 @@ fn codex_forces_chatgpt_login_only_with_a_chatgpt_connection() {
         };
         cfg.contents.render_for(&m, &facts).unwrap().into_owned()
     };
-    assert!(with(&["CODEX_CHATGPT_OAUTH_TOKEN"]).contains(r#"forced_login_method = "chatgpt""#));
-    assert!(!with(&["OPENAI_API_KEY"]).contains("forced_login_method"));
-    assert!(!with(&[]).contains("forced_login_method"));
-    // The Chrome MCP server is always configured.
-    assert!(with(&[]).contains("mcp_servers.playwright"));
+    for envs in [&["CODEX_CHATGPT_OAUTH_TOKEN"][..], &["OPENAI_API_KEY"], &[]] {
+        assert!(!with(envs).contains("forced_login_method"), "{envs:?}");
+        // The Chrome MCP server is always configured.
+        assert!(with(envs).contains("mcp_servers.playwright"), "{envs:?}");
+    }
 }
 
 /// The OpenAI API-key boot step does not run `codex login` when a ChatGPT
