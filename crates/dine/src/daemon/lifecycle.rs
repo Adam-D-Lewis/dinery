@@ -716,18 +716,26 @@ impl Daemon {
                     "!f() {{ echo username=x-access-token; echo \"password=${}\"; }}; f",
                     c.env
                 );
-                msb.exec(
-                    &name,
-                    As::Agent,
-                    &[
-                        "git",
-                        "config",
-                        "--global",
-                        "credential.https://github.com.helper",
-                        &helper,
-                    ],
-                )
-                .await?;
+                // --replace-all: helpers set in the sandbox since (`gh auth
+                // setup-git` adds two) give way to this one, on every start.
+                // Git refusing costs the sandbox this helper, not its start.
+                if let Err(e) = msb
+                    .exec(
+                        &name,
+                        As::Agent,
+                        &[
+                            "git",
+                            "config",
+                            "--global",
+                            "--replace-all",
+                            "credential.https://github.com.helper",
+                            &helper,
+                        ],
+                    )
+                    .await
+                {
+                    tracing::warn!("{name}: setting git's credential helper for github.com: {e:#}");
+                }
             }
             // A CLI that reads its key only from its own login gets the placeholder there.
             let login = presets::CREDENTIALS

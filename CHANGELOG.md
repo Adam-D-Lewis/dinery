@@ -4,6 +4,8 @@ All notable changes to dine are listed here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+- **Fixed:** a sandbox holding a GitHub credential failed to start again (after a pause, a restart or a grant) once something in it had run `gh auth setup-git`, with "Use a regexp, --add or --replace-all to change credential.https://github.com.helper". dine now replaces every helper for github.com with its own at each start, and git refusing to set it no longer fails the start.
+
 ## [0.2.0] - 2026-12-11
 
 ### Getting ready to open source

@@ -917,3 +917,111 @@ async fn a_resumed_agent_that_draws_itself_has_still_not_answered_its_message() 
     let (ws, a) = w.d.agent(&id).await;
     assert!(!ws.pausable, "{a:?}");
 }
+
+/// The values of git's credential helper for github.com in sandbox `id`.
+fn github_helpers(w: &World, id: &AgentId) -> Vec<String> {
+    let cfg = w.guest(id).join("home/dine/.gitconfig");
+    let out = std::process::Command::new("git")
+        .args(["config", "--file"])
+        .arg(&cfg)
+        .args(["--get-all", "credential.https://github.com.helper"])
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A sandbox with a Claude Code agent, granted GitHub with `dine cred
+/// grant` (which restarts it), back up with its agent idle.
+async fn granted_github() -> (World, AgentId) {
+    let w = world("off");
+    let mut c = std::process::Command::new(common::BIN)
+        .args(["cred", "add", "github", "--preset", "github"])
+        .env("DINE_HOME", &w.d.home)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    c.stdin
+        .take()
+        .unwrap()
+        .write_all(b"placeholder-gh\n")
+        .unwrap();
+    assert!(c.wait().unwrap().success());
+    let id = idle_agent(&w).await;
+    let launches = w.launches().len();
+    let out =
+        w.d.cli(&["cred", "grant", &id.workspace.to_string(), "github"]);
+    assert!(out.status.success(), "{out:?}");
+    until(
+        &w,
+        "back after the grant",
+        Duration::from_secs(30),
+        async || {
+            let (ws, a) = w.d.agent(&id).await;
+            w.launches().len() > launches
+                && ws.state == SandboxState::Running
+                && a.status == AgentStatus::Idle
+        },
+    )
+    .await;
+    (w, id)
+}
+
+/// Pauses sandbox `id`, then wakes it with `dine send --now`, which must
+/// bring it back running.
+async fn pause_and_wake_by_send(w: &World, id: &AgentId) {
+    assert_eq!(pause(w, id).await, Response::Ok);
+    assert_eq!(vm_status(w, id), "stopped");
+    let out = w.d.run(
+        &["send", &id.to_string(), "carry on", "--now", "--no-wait"],
+        "",
+    );
+    assert!(out.status.success(), "{out:?}\n{}", w.d.log());
+    until(w, "running again", Duration::from_secs(30), async || {
+        let (ws, _) = w.d.agent(id).await;
+        assert_ne!(ws.state, SandboxState::Failed, "{ws:?}\n{}", w.d.log());
+        ws.state == SandboxState::Running && ws.paused.is_none()
+    })
+    .await;
+}
+
+/// A sandbox granted GitHub, whose agent then ran `gh auth setup-git`
+/// (which leaves two helpers for github.com), is paused and woken by
+/// `dine send --now`: it comes back running, with dine's helper alone.
+#[tokio::test]
+async fn a_sandbox_granted_github_wakes_from_a_pause_with_one_git_helper() {
+    use std::io::Write;
+    let (w, id) = granted_github().await;
+    assert_eq!(github_helpers(&w, &id).len(), 1, "{}", w.d.log());
+    // What `gh auth setup-git` writes: an empty helper, then gh's own.
+    let cfg = w.guest(&id).join("home/dine/.gitconfig");
+    let mut f = std::fs::OpenOptions::new().append(true).open(&cfg).unwrap();
+    f.write_all(b"[credential \"https://github.com\"]\n\thelper = \n\thelper = !/usr/bin/gh auth git-credential\n")
+        .unwrap();
+    assert_eq!(github_helpers(&w, &id).len(), 3);
+
+    pause_and_wake_by_send(&w, &id).await;
+    let helpers = github_helpers(&w, &id);
+    assert_eq!(helpers.len(), 1, "{helpers:?}");
+    assert!(helpers[0].contains("$GH_TOKEN"), "{helpers:?}");
+}
+
+/// Git refusing to set the helper (here a lock file a crashed git left)
+/// costs the sandbox its GitHub helper for this start, not the start.
+#[tokio::test]
+async fn a_git_helper_that_cannot_be_set_does_not_fail_the_wake() {
+    let (w, id) = granted_github().await;
+    let lock = w.guest(&id).join("home/dine/.gitconfig.lock");
+    std::fs::write(&lock, "").unwrap();
+    pause_and_wake_by_send(&w, &id).await;
+    assert!(
+        w.d.log().contains("credential helper for github.com"),
+        "{}",
+        w.d.log()
+    );
+}
