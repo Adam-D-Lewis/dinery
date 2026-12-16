@@ -118,3 +118,82 @@ fn show_says_which_instructions_and_how_much_memory_sandboxes_get() {
     );
     assert!(lines.contains("memory: 2 files"), "{lines}");
 }
+
+/// The identity `dine profile import` takes is the one git itself uses
+/// outside any repository, wherever the home keeps it.
+#[test]
+fn the_git_identity_is_found_wherever_git_itself_finds_it() {
+    const ALICE: &str = "[user]\n\tname = Alice Example\n\temail = alice@example.com\n";
+    const BOB: &str = "[user]\n\tname = Bob Example\n\temail = bob@example.com\n";
+    const HELPER: &str = "[credential \"https://github.com\"]\n\thelper = store\n";
+    const XDG: &str = ".config/git/config";
+    let alice = Some("git: Alice Example <alice@example.com>");
+    type Files = &'static [(&'static str, &'static str)];
+    let cases: [(&str, Files, Option<&str>); 6] = [
+        ("in ~/.gitconfig", &[(".gitconfig", ALICE)], alice),
+        ("in ~/.config/git/config", &[(XDG, ALICE)], alice),
+        (
+            "there, beside a ~/.gitconfig that has none",
+            &[(XDG, ALICE), (".gitconfig", HELPER)],
+            alice,
+        ),
+        (
+            "in a file ~/.gitconfig includes",
+            &[
+                ("me.inc", ALICE),
+                (".gitconfig", "[include]\n\tpath = ~/me.inc\n"),
+            ],
+            alice,
+        ),
+        (
+            "in both: ~/.gitconfig wins",
+            &[(XDG, BOB), (".gitconfig", ALICE)],
+            alice,
+        ),
+        (
+            "nowhere but the repository",
+            &[(".gitconfig", HELPER)],
+            None,
+        ),
+    ];
+    let root = std::env::temp_dir().join(format!("dine-import-git-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    // Run from a repository with an identity of its own, which is for that
+    // repository only: agents must never commit with it.
+    let repo = root.join("repo");
+    for dir in ["objects", "refs"] {
+        std::fs::create_dir_all(repo.join(".git").join(dir)).unwrap();
+    }
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(repo.join(".git/config"), BOB).unwrap();
+    // With nothing naming that repository, then each variable that can.
+    for named in [
+        None,
+        Some(("GIT_DIR", repo.join(".git"))),
+        Some(("GIT_CONFIG", repo.join(".git/config"))),
+    ] {
+        for (i, (what, files, want)) in cases.into_iter().enumerate() {
+            let home = root.join(format!("home{i}"));
+            for (path, text) in files {
+                let f = home.join(path);
+                std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+                std::fs::write(f, text).unwrap();
+            }
+            let out = std::process::Command::new(env!("CARGO_BIN_EXE_dine"))
+                .args(["profile", "import", "--dry-run"])
+                .current_dir(&repo)
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                .env("HOME", &home)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .envs(named.clone())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{what}, {named:?}: {out:?}");
+            let said = String::from_utf8(out.stdout).unwrap();
+            let got = said.lines().find(|l| l.starts_with("git: "));
+            assert_eq!(got, want, "{what}, {named:?}");
+        }
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}
