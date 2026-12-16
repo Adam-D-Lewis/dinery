@@ -9,10 +9,14 @@ export type LogoKind = (typeof LOGO_KINDS)[number];
 
 export const isLogoKind = (s: string): s is LogoKind => (LOGO_KINDS as readonly string[]).includes(s);
 
-/** A connector provider's mark: its own by id (Google's by its icon too), else a plug. */
+/** The kinds that are plain icons, not a service's logo. */
+const NEUTRAL: readonly string[] = ["ssh", "key", "plug", "mic"];
+
+/** A connector provider's mark: its own by id (Google's by its icon too), else the service its icon names (OpenAI's for ChatGPT), else a plug. */
 export function providerKind(p: { id: string; icon: string }): LogoKind {
 	if (p.icon === "google") return "google";
-	return isLogoKind(p.id) ? p.id : "plug";
+	if (isLogoKind(p.id)) return p.id;
+	return isLogoKind(p.icon) && !NEUTRAL.includes(p.icon) ? p.icon : "plug";
 }
 
 /** An audit entry's mark, by the service it names (AWS STS is AWS), else a key. */

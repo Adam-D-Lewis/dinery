@@ -11,6 +11,7 @@ import type { ConnectionInfo, ConnectorClient, ConnectorProvider, CredInfo, Reac
 const providers = (catalogue as { providers: ConnectorProvider[] }).providers;
 const google = providers.find((p) => p.id === "google")!;
 const antigravity = providers.find((p) => p.id === "antigravity")!;
+const chatgpt = providers.find((p) => p.id === "chatgpt")!;
 // lan is left out of the file where it is false, as dined reads it.
 const tokenProviders = (catalogue.token_providers as Omit<TokenProvider, "lan">[]).map((p): TokenProvider => ({ lan: false, ...p }));
 // Read when the app loads, before it cleans the address.
@@ -54,6 +55,27 @@ const antigravityConnection = (account: string): CredInfo => {
 		connection: { provider: antigravity.id, account, label: `${antigravity.name} · ${account} · ${preset.label}`, access: preset.label, scopes: preset.scopes, capabilities: [{ service: "Antigravity", read_only: false }], needs_reconnect: false },
 	};
 };
+
+/** A ChatGPT account Codex signs in with, by device code: Codex alone, or with the ChatGPT apps; renewed by the machine. */
+const chatgptConnection = (account: string, apps: boolean): CredInfo => {
+	const preset = chatgpt.presets.find((p) => p.scopes.includes("apps") === apps) ?? chatgpt.presets[0];
+	const defs = chatgpt.scopes.filter((s) => preset.scopes.includes(s.id));
+	const id = `chatgpt-${account.replace(/[^a-z0-9]+/g, "-")}-${preset.id}`;
+	const now = Math.floor(Date.now() / 1000);
+	return {
+		name: id,
+		id,
+		env: chatgpt.env,
+		hosts: [...new Set(defs.flatMap((s) => s.hosts))].sort(),
+		headers: [chatgpt.header],
+		added: now,
+		oauth: { scopes: defs.map((s) => s.scope), expires: now + 3600 },
+		connection: { provider: chatgpt.id, account, label: `${chatgpt.name} · ${account} · ${preset.label}`, access: preset.label, scopes: preset.scopes, capabilities: [...new Set(defs.map((s) => s.service))].map((service) => ({ service, read_only: false })), needs_reconnect: false },
+	};
+};
+
+/** The ChatGPT sign-in waiting for its code, and how often it was asked about. */
+let chatgptFlow: { state: string; apps: boolean; asks: number } | null = null;
 
 /** A Cloudflare account signed in through the owner's OAuth client: its read-only preset, renewed by the machine. */
 const cloudflareSignIn = (account: string): CredInfo => {
@@ -251,6 +273,18 @@ export function demoConnectors(req: Request): Response | null {
 			connections = same ? connections!.map((x) => (x === same ? c : x)) : [...connections!, c];
 			return { result: "connected", credential: c };
 		}
+		case "chatgpt_connect_begin":
+			chatgptFlow = { state: `demo-chatgpt-${Date.now()}`, apps: req.apps, asks: 0 };
+			return { result: "chatgpt_device_code", state: chatgptFlow.state, verification_url: "https://auth.openai.com/codex/device", user_code: "DEMO-C0DE", interval: 2 };
+		case "chatgpt_connect_poll": {
+			if (chatgptFlow?.state !== req.state) return { result: "error", message: "no ChatGPT sign-in is waiting under this state: start again" };
+			// Approved on the third ask, as by a person who entered the code.
+			if (++chatgptFlow.asks < 3) return { result: "chatgpt_pending" };
+			const c = chatgptConnection("carol@example.net", chatgptFlow.apps);
+			chatgptFlow = null;
+			connections = [...connections!.filter((x) => x.id !== c.id), c];
+			return { result: "connected", credential: c };
+		}
 		case "token_connect": {
 			// As dined words a refusal (cloudflare.rs): a token pasted as "bad..." is refused.
 			if (/^bad/i.test(req.token)) return { result: "error", message: "Cloudflare refused the token: it may be revoked, expired or mistyped" };
@@ -269,9 +303,10 @@ export function demoConnectors(req: Request): Response | null {
 		case "connection_rename": {
 			const c = connections!.find((x) => x.id === req.credential);
 			if (!c) return { result: "error", message: `no connection named ${req.credential}` };
-			if (c.connection!.provider === antigravity.id) {
+			const signIn = [antigravity, chatgpt].find((p) => p.id === c.connection!.provider);
+			if (signIn) {
 				const named = req.label ?? null;
-				connections = connections!.map((x) => (x === c ? { ...c, connection: { ...c.connection!, named, label: `${antigravity.name} · ${c.connection!.account} · ${named ?? c.connection!.access}` } } : x));
+				connections = connections!.map((x) => (x === c ? { ...c, connection: { ...c.connection!, named, label: `${signIn.name} · ${c.connection!.account} · ${named ?? c.connection!.access}` } } : x));
 				return { result: "ok" };
 			}
 			const p = tokenProviders.find((x) => x.id === c.connection!.provider);

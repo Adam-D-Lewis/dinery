@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { agentFor, cannotStart, checkAlert, credentialsOff, requiredSignIn, knownPresets, lastAgent, loadPresets, rememberAgent, startBlocker } from "./presets.ts";
+import { agentFor, cannotStart, checkAlert, credentialsOff, requiredSignIn, knownPresets, lastAgent, loadPresets, rememberAgent, signInKind, startBlocker } from "./presets.ts";
 import { harnessName } from "./model.ts";
 import type { PresetInfo, Request, Response } from "./types";
 
@@ -113,6 +113,25 @@ test("Google Antigravity keeps both of its sign-ins on and never gets Claude's",
 	assert.equal(requiredSignIn(agy, stored), "ANTIGRAVITY_OAUTH_TOKEN");
 	assert.equal(requiredSignIn(agy, stored.filter((c) => c.env !== "ANTIGRAVITY_OAUTH_TOKEN")), "GEMINI_API_KEY");
 	assert.equal(requiredSignIn(list[2], stored), null);
+});
+
+test("Codex signs in with a ChatGPT connection before an OpenAI API key, keeps both on, and no other agent gets either", () => {
+	// As a current machine lists them: Codex's ChatGPT connection preferred.
+	const list = [preset("claude", { credential: "claude" }), preset("codex", { credential: "openai", sign_ins: ["chatgpt", "openai"] }), preset("antigravity", { credential: "gemini", sign_ins: ["antigravity", "gemini"] }), preset("command")];
+	const [claude, codex, agy, command] = list;
+	const chatgpt = { name: "chatgpt-alice-example-com-codex", env: "CODEX_CHATGPT_OAUTH_TOKEN" };
+	const stored = [{ name: "claude", env: "CLAUDE_CODE_OAUTH_TOKEN" }, chatgpt, { name: "openai", env: "OPENAI_API_KEY" }, { name: "github", env: "GH_TOKEN" }];
+	assert.deepEqual([...credentialsOff(codex, stored, list)], ["claude"]);
+	assert.deepEqual([...credentialsOff(claude, stored, list)].sort(), [chatgpt.name, "openai"]);
+	assert.deepEqual([...credentialsOff(agy, stored, list)].sort(), [chatgpt.name, "claude", "openai"]);
+	assert.deepEqual([...credentialsOff(command, stored, list)], []);
+	// The sign-in Access requires: the connection when stored, else the key; with neither, the preferred one.
+	assert.equal(requiredSignIn(codex, stored), "CODEX_CHATGPT_OAUTH_TOKEN");
+	assert.equal(requiredSignIn(codex, stored.filter((c) => c !== chatgpt)), "OPENAI_API_KEY");
+	assert.equal(requiredSignIn(codex, [stored[3]]), "CODEX_CHATGPT_OAUTH_TOKEN");
+	// A machine from before the ChatGPT sign-in lists only Codex's key.
+	assert.equal(requiredSignIn(preset("codex", { credential: "openai" }), stored), "OPENAI_API_KEY");
+	assert.deepEqual(signInKind("chatgpt"), { env: "CODEX_CHATGPT_OAUTH_TOKEN", label: "ChatGPT connection" });
 });
 
 test("the agent last started on this device is chosen next time; before any, Claude Code", () => {

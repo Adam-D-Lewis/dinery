@@ -505,6 +505,10 @@ export type Request =
 	| { op: "azure_connect_finish"; id: string; scope: string; role: string; resources?: string[]; label?: string; tags?: string[] }
 	| { op: "token_connect"; provider: string; scope: string; token: string; label?: string; tags?: string[] }
 	| { op: "connect_finish"; state: string; code?: string; error?: string }
+	/** Begins ChatGPT's (Codex's) device-code sign-in; `apps` also gives the ChatGPT apps connected to the account. */
+	| { op: "chatgpt_connect_begin"; apps: boolean }
+	/** Asks whether the person approved the code of sign-in `state` yet. */
+	| { op: "chatgpt_connect_poll"; state: string }
 	| { op: "connection_rename"; credential: string; label?: string };
 
 export type Response =
@@ -562,6 +566,10 @@ export type Response =
 	| { result: "azure_connect_start"; id: string; url: string }
 	| { result: "azure_connect_state"; id: string; state: "signin" | "choose" | "connected" | "removed" | "failed"; message?: string; tenant?: string; account?: string; subscriptions?: AzureSubscription[]; roles?: AzureRole[]; credential?: CredInfo }
 	| { result: "connect_start"; url: string }
+	/** A device-code sign-in began: the person enters `user_code` at `verification_url`; ask again every `interval` seconds. */
+	| { result: "chatgpt_device_code"; state: string; verification_url: string; user_code: string; interval: number }
+	/** The code is not approved yet. */
+	| { result: "chatgpt_pending" }
 	| { result: "connected"; credential: CredInfo }
 	| { result: "machine_settings"; settings: MachineSettings }
 	/** One step of a streamed `propose`, before its `proposal` or `error`. */
@@ -892,6 +900,8 @@ export interface ConnectorProvider {
 	sign_in?: boolean;
 	/** dine's own client for it, so the owner makes none; its redirect shows a code the person pastes back. */
 	builtin_client?: string | null;
+	/** It signs in with a device code (ChatGPT): the person enters a code on the provider's page; nothing is pasted back. */
+	device_code?: boolean;
 	auth_url: string;
 	token_url: string;
 	revoke_url?: string | null;

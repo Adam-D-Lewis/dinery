@@ -466,3 +466,22 @@
 	margin: 0.4em 0;
 	user-select: all;
 }
+
+/* A device code to enter at the provider (ChatGPT), its copy button beside it. */
+.device-code {
+	display: flex;
+	align-items: center;
+	gap: var(--s2);
+	margin: 0;
+}
+
+.device-code > .az-code {
+	margin: 0.2em 0;
+}
+
+/* Waiting for the code's approval: a small spinner where a caution has its icon. */
+.conn-waiting > .spinner {
+	width: 12px;
+	height: 12px;
+	margin-top: 4px;
+}

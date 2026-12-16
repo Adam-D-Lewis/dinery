@@ -65,4 +65,7 @@ test("a connector provider wears its own mark when there is one, else a plug", (
 	assert.equal(providerKind({ id: "cloudflare", icon: "cloud" }), "cloudflare");
 	assert.equal(providerKind({ id: "antigravity", icon: "antigravity" }), "antigravity");
 	assert.equal(providerKind({ id: "acme", icon: "acme" }), "plug");
+	// No mark of its own: the service its icon names (ChatGPT signs in with OpenAI), never a plain icon.
+	assert.equal(providerKind({ id: "chatgpt", icon: "openai" }), "openai");
+	assert.equal(providerKind({ id: "wiki", icon: "key" }), "plug");
 });
