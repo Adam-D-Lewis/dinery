@@ -283,3 +283,87 @@ async fn an_agent_changes_files_in_a_host_directory_mounted_without_ro() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// An agent that turns a writable mount into a git repository (so a later
+/// boot would otherwise refuse it) must not be able to brick its sandbox:
+/// an unrelated policy change still applies, and the mount is degraded to
+/// read-only rather than failing the boot.
+#[tokio::test]
+#[ignore = "boots real sandboxes: run scripts/e2e.sh"]
+async fn a_git_repo_made_in_a_writable_mount_is_degraded_not_bricked() {
+    let d = Dine::start();
+    let dir = std::env::temp_dir().join(format!("dine-mount-degrade-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("hello.txt"), "from-the-host\n").unwrap();
+    std::fs::set_permissions(&dir, PermissionsExt::from_mode(0o755)).unwrap();
+    let host = std::fs::canonicalize(&dir)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+
+    let agent = d.new_agent(&["--agent", SHELL]);
+    d.wait_started(&agent).await;
+    // Mount it writable: with no repository in it yet, this is allowed.
+    assert_eq!(
+        d.request(Request::UpdatePolicy {
+            workspace: agent.workspace.clone(),
+            change: PolicyChange::Mount {
+                host: host.clone(),
+                guest: "/mnt/data".into(),
+                read_only: false,
+            },
+        })
+        .await,
+        Response::Ok
+    );
+    d.wait_restarted(&agent).await;
+
+    let mut t = d.attach(&agent).await;
+    t.until("ready").await;
+    let wrote = t
+        .run("echo mine > /mnt/data/w.txt && cat /mnt/data/w.txt")
+        .await;
+    assert!(wrote.contains("mine"), "the mount starts writable: {wrote}");
+    // The agent turns the mount into a git repository.
+    t.run("mkdir -p /mnt/data/.git").await;
+    assert!(dir.join(".git").is_dir(), "the repo appears on the host");
+    drop(t);
+
+    // An unrelated change must still apply: before the fix the boot-time
+    // mount check bailed on the new repository and the sandbox went Failed,
+    // so revoke, other changes and plain stop/start all broke.
+    assert_eq!(
+        d.request(Request::UpdatePolicy {
+            workspace: agent.workspace.clone(),
+            change: PolicyChange::NetDeny {
+                host: "example.com".into(),
+            },
+        })
+        .await,
+        Response::Ok,
+        "a policy change still works though the mount now holds a repository"
+    );
+    // wait_restarted asserts the sandbox came back Running, never Failed.
+    d.wait_restarted(&agent).await;
+
+    let mut t = d.attach(&agent).await;
+    t.until("ready").await;
+    let ro = t
+        .run("echo blocked > /mnt/data/after.txt 2>/dev/null || echo read-only")
+        .await;
+    assert!(
+        ro.contains("read-only"),
+        "the writable git mount was degraded to read-only: {ro}"
+    );
+    assert!(
+        !dir.join("after.txt").exists(),
+        "nothing written after the degrade reached the host"
+    );
+    assert!(
+        t.run("cat /mnt/data/hello.txt")
+            .await
+            .contains("from-the-host"),
+        "the mount is still there, and readable"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
