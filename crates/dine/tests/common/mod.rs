@@ -210,6 +210,12 @@ impl Dine {
         String::from_utf8_lossy(&out.stderr).into_owned()
     }
 
+    /// Sets `key` in dined's environment from its next start on.
+    pub fn set_env(&mut self, key: &str, value: &str) {
+        self.env.retain(|(k, _)| k != key);
+        self.env.push((key.into(), value.into()));
+    }
+
     /// Kills dined without warning and leaves it down until `come_back`.
     pub fn crash(&mut self) {
         let mut child = self.daemon.take().unwrap();

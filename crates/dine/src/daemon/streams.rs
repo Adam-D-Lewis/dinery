@@ -563,11 +563,13 @@ impl Daemon {
         self.update(&agent.workspace, |w| {
             if let Some(a) = w.agents.iter_mut().find(|a| a.index == agent.index) {
                 // A turn: working from idle or waiting, until idle or waiting
-                // again. Working straight after a start is not one.
+                // again. Working straight after a start is one only on the
+                // prompt it was launched with; else it is drawing itself.
                 let (was, rest) = (a.status, |s| {
                     matches!(s, AgentStatus::Idle | AgentStatus::NeedsInput)
                 });
-                if rest(was) && status == AgentStatus::Working {
+                let on_prompt = was == AgentStatus::Starting && a.turns.prompted;
+                if (rest(was) || on_prompt) && status == AgentStatus::Working {
                     a.turns.started = Some(since);
                 }
                 if was == AgentStatus::Working && rest(status) && a.turns.started == a.since {
@@ -652,7 +654,7 @@ impl Daemon {
                         .await
                         .is_ok_and(|s| s != VmState::Running) =>
                 {
-                    self.on_vm_down(&id);
+                    self.on_vm_down(&id).await;
                     return;
                 }
                 Err(_) => {}

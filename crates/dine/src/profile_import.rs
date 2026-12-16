@@ -126,10 +126,15 @@ pub fn summary(p: &Profile) -> Vec<String> {
     out
 }
 
-/// A value from this user's global git config, if set.
+/// The value git itself uses outside any repository, if set. `--global` would
+/// skip `~/.config/git/config` once there is a `~/.gitconfig`, and every file
+/// either one includes. A repository's own value is never taken, whatever
+/// folder dine runs in and whatever `GIT_DIR` or `GIT_CONFIG` names.
 pub fn git_config(key: &str) -> Option<String> {
     let out = std::process::Command::new("git")
-        .args(["config", "--global", "--get", key])
+        .args(["config", "--get", key])
+        .env("GIT_DIR", "/dev/null")
+        .env_remove("GIT_CONFIG")
         .output()
         .ok()?;
     let v = String::from_utf8(out.stdout).ok()?.trim().to_owned();

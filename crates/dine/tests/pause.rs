@@ -917,3 +917,233 @@ async fn a_resumed_agent_that_draws_itself_has_still_not_answered_its_message() 
     let (ws, a) = w.d.agent(&id).await;
     assert!(!ws.pausable, "{a:?}");
 }
+
+/// The values of git's credential helper for github.com in sandbox `id`.
+fn github_helpers(w: &World, id: &AgentId) -> Vec<String> {
+    let cfg = w.guest(id).join("home/dine/.gitconfig");
+    let out = std::process::Command::new("git")
+        .args(["config", "--file"])
+        .arg(&cfg)
+        .args(["--get-all", "credential.https://github.com.helper"])
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A sandbox with a Claude Code agent, granted GitHub with `dine cred
+/// grant` (which restarts it), back up with its agent idle.
+async fn granted_github() -> (World, AgentId) {
+    let w = world("off");
+    add_github(&w);
+    let id = idle_agent(&w).await;
+    let launches = w.launches().len();
+    let out =
+        w.d.cli(&["cred", "grant", &id.workspace.to_string(), "github"]);
+    assert!(out.status.success(), "{out:?}");
+    until(
+        &w,
+        "back after the grant",
+        Duration::from_secs(30),
+        async || {
+            let (ws, a) = w.d.agent(&id).await;
+            w.launches().len() > launches
+                && ws.state == SandboxState::Running
+                && a.status == AgentStatus::Idle
+        },
+    )
+    .await;
+    (w, id)
+}
+
+/// Stores the GitHub credential (`--cred github`).
+fn add_github(w: &World) {
+    let mut c = std::process::Command::new(common::BIN)
+        .args(["cred", "add", "github", "--preset", "github"])
+        .env("DINE_HOME", &w.d.home)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    c.stdin
+        .take()
+        .unwrap()
+        .write_all(b"placeholder-gh\n")
+        .unwrap();
+    assert!(c.wait().unwrap().success());
+}
+
+/// What `gh auth setup-git` adds to the agent's git config: an empty
+/// helper for github.com, then gh's own.
+fn gh_setup_git(w: &World, id: &AgentId) {
+    use std::io::Write;
+    let cfg = w.guest(id).join("home/dine/.gitconfig");
+    let mut f = std::fs::OpenOptions::new().append(true).open(&cfg).unwrap();
+    f.write_all(b"[credential \"https://github.com\"]\n\thelper = \n\thelper = !/usr/bin/gh auth git-credential\n")
+        .unwrap();
+}
+
+/// Pauses sandbox `id`, then wakes it with `dine send --now`, which must
+/// bring it back running.
+async fn pause_and_wake_by_send(w: &World, id: &AgentId) {
+    assert_eq!(pause(w, id).await, Response::Ok);
+    assert_eq!(vm_status(w, id), "stopped");
+    let out = w.d.run(
+        &["send", &id.to_string(), "carry on", "--now", "--no-wait"],
+        "",
+    );
+    assert!(out.status.success(), "{out:?}\n{}", w.d.log());
+    until(w, "running again", Duration::from_secs(30), async || {
+        let (ws, _) = w.d.agent(id).await;
+        assert_ne!(ws.state, SandboxState::Failed, "{ws:?}\n{}", w.d.log());
+        ws.state == SandboxState::Running && ws.paused.is_none()
+    })
+    .await;
+}
+
+/// A sandbox granted GitHub, whose agent then ran `gh auth setup-git`
+/// (which leaves two helpers for github.com), is paused and woken by
+/// `dine send --now`: it comes back running, with dine's helper alone.
+#[tokio::test]
+async fn a_sandbox_granted_github_wakes_from_a_pause_with_one_git_helper() {
+    let (w, id) = granted_github().await;
+    assert_eq!(github_helpers(&w, &id).len(), 1, "{}", w.d.log());
+    gh_setup_git(&w, &id);
+    assert_eq!(github_helpers(&w, &id).len(), 3);
+
+    pause_and_wake_by_send(&w, &id).await;
+    let helpers = github_helpers(&w, &id);
+    assert_eq!(helpers.len(), 1, "{helpers:?}");
+    assert!(helpers[0].contains("$GH_TOKEN"), "{helpers:?}");
+}
+
+/// Git refusing to set the helper (here a lock file a crashed git left)
+/// costs the sandbox its GitHub helper for this start, not the start.
+#[tokio::test]
+async fn a_git_helper_that_cannot_be_set_does_not_fail_the_wake() {
+    let (w, id) = granted_github().await;
+    let lock = w.guest(&id).join("home/dine/.gitconfig.lock");
+    std::fs::write(&lock, "").unwrap();
+    pause_and_wake_by_send(&w, &id).await;
+    assert!(
+        w.d.log().contains("credential helper for github.com"),
+        "{}",
+        w.d.log()
+    );
+}
+
+/// A sandbox created with `--cred github`, whose agent then ran `gh auth
+/// setup-git`, has its VM go down with dined (a restart or an update):
+/// the dined that comes back starts it again, running, with one helper.
+#[tokio::test]
+async fn a_sandbox_created_with_github_comes_back_after_dined_restarts_with_its_vm_down() {
+    let mut w = world("off");
+    add_github(&w);
+    let id = w.d.new_agent(&[
+        WIDGET,
+        PROMPT,
+        "--agent",
+        "claude",
+        "--cred",
+        "anthropic",
+        "--cred",
+        "github",
+    ]);
+    w.d.wait_started(&id).await;
+    assert_eq!(github_helpers(&w, &id).len(), 1, "{}", w.d.log());
+    gh_setup_git(&w, &id);
+    let status = w
+        .msb
+        .join("vms")
+        .join(id.workspace.sandbox_name())
+        .join("status");
+    w.d.crash_and_restart_after(|_| std::fs::write(&status, "stopped").unwrap());
+    until(&w, "running again", Duration::from_secs(30), async || {
+        let (ws, _) = w.d.agent(&id).await;
+        assert_ne!(ws.state, SandboxState::Failed, "{ws:?}\n{}", w.d.log());
+        ws.state == SandboxState::Running && vm_status(&w, &id) == "running"
+    })
+    .await;
+    let helpers = github_helpers(&w, &id);
+    assert_eq!(helpers.len(), 1, "{helpers:?}");
+}
+
+/// The messages agent `id` was sent.
+async fn messages(w: &World, id: &AgentId) -> Vec<dine_proto::AgentMessage> {
+    match w.d.request(Request::Messages { agent: id.clone() }).await {
+        Response::Messages { messages } => messages,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A long message sent with `dine send --now --no-wait` wakes a paused
+/// sandbox. Its agent's program starts again and draws itself (working
+/// for a moment, which is no turn) before it waits for input: the message
+/// is typed in only then, and is read only once the agent's turn starts.
+#[tokio::test]
+async fn a_message_sent_now_to_a_paused_sandbox_is_typed_once_its_agent_waits_for_input() {
+    let w = world("off");
+    let id = idle_agent(&w).await;
+    assert_eq!(pause(&w, &id).await, Response::Ok);
+    std::fs::write(session(&w, &id, ".status"), "starting").unwrap();
+    let text = "Review the branch:\n- run the tests\n- fix what fails\n\nThen push it to main.";
+    let out =
+        w.d.run(&["send", &id.to_string(), text, "--now", "--no-wait"], "");
+    assert!(out.status.success(), "{out:?}\n{}", w.d.log());
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("queued"),
+        "{out:?}"
+    );
+    until(&w, "running again", Duration::from_secs(30), async || {
+        w.d.agent(&id).await.0.state == SandboxState::Running
+    })
+    .await;
+    let typed = || {
+        String::from_utf8_lossy(&std::fs::read(session(&w, &id, ".typed")).unwrap_or_default())
+            .into_owned()
+    };
+    for status in ["starting", "working"] {
+        std::fs::write(session(&w, &id, ".status"), status).unwrap();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(
+            !typed().contains("Review the branch"),
+            "typed while {status}"
+        );
+        let m = messages(&w, &id).await;
+        assert!(
+            m[0].delivered_ms.is_none() && m[0].read_ms.is_none(),
+            "{m:?}"
+        );
+    }
+    std::fs::write(session(&w, &id, ".status"), "idle").unwrap();
+    until(
+        &w,
+        "typed once it waits",
+        Duration::from_secs(30),
+        async || typed().contains(text),
+    )
+    .await;
+    until(&w, "delivered", Duration::from_secs(30), async || {
+        messages(&w, &id).await[0].delivered_ms.is_some()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        messages(&w, &id).await[0].read_ms,
+        None,
+        "read before its turn"
+    );
+    std::fs::write(session(&w, &id, ".status"), "working").unwrap();
+    until(
+        &w,
+        "read once its turn starts",
+        Duration::from_secs(30),
+        async || messages(&w, &id).await[0].read_ms.is_some(),
+    )
+    .await;
+    assert_eq!(typed().matches(text).count(), 1, "typed more than once");
+}

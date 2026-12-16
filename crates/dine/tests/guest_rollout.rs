@@ -203,3 +203,51 @@ async fn an_agent_with_background_work_or_an_attached_terminal_is_not_moved() {
     assert_eq!(launches_of(&w, &id).len(), before + 1);
     let _ = std::fs::remove_file(&guest);
 }
+
+/// While an idle agent's session is moved onto a new dine-guest, its
+/// program starts again (showing idle, as it was). A message sent then is
+/// typed in only once that program says what it does, never while it is
+/// still starting and would lose it.
+#[tokio::test]
+async fn a_message_waits_while_its_agent_is_moved_onto_a_new_dine_guest() {
+    let guest = shipped();
+    let mut w = World::start_with(vec![
+        ("DINE_GUEST".into(), guest.display().to_string()),
+        ("DINE_GUEST_ROLLOUT_MS".into(), "200".into()),
+        ("DINE_SANDBOX_MEMORY".into(), "512M".into()),
+        ("DINE_GUEST_QUIET_MS".into(), "0".into()),
+        ("DINE_MESSAGES_MS".into(), "100".into()),
+    ]);
+    w.add_credential();
+    let id =
+        w.d.new_agent(&[WIDGET, PROMPT, "--agent", "claude", "--cred", "anthropic"]);
+    w.wait_running(&id).await;
+    let before = launches_of(&w, &id).len();
+    std::fs::write(w.guest(&id).join("launch-status"), "starting").unwrap();
+    std::fs::write(&guest, "#!/bin/sh\n# build 2\n").unwrap();
+    w.d.crash_and_restart();
+    until(&w, "moved", Duration::from_secs(30), || {
+        launches_of(&w, &id).len() > before
+    })
+    .await;
+    let out = w.d.cli(&[
+        "send",
+        &id.to_string(),
+        "rebase on main",
+        "--now",
+        "--no-wait",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    let typed = || {
+        String::from_utf8_lossy(&std::fs::read(session(&w, &id, ".typed")).unwrap_or_default())
+            .into_owned()
+    };
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!typed().contains("rebase on main"), "typed while starting");
+    std::fs::write(session(&w, &id, ".status"), "idle").unwrap();
+    until(&w, "typed once it is up", Duration::from_secs(30), || {
+        typed().contains("rebase on main")
+    })
+    .await;
+    let _ = std::fs::remove_file(&guest);
+}

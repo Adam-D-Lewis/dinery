@@ -151,7 +151,10 @@ fn checkpoints_never_reach_the_remote() {
     git(&d, &["push", "-q", "origin", "main"]);
     git(&d, &["push", "-q", "--all", "origin"]);
     git(&d, &["push", "-q", "--tags", "origin"]);
-    let refs = git(&remote, &["for-each-ref", "--format=%(refname)"]);
+    let refs = git(
+        &remote,
+        &["--git-dir=.", "for-each-ref", "--format=%(refname)"],
+    );
     assert_eq!(refs.trim(), "refs/heads/main", "{refs}");
 }
 
@@ -261,6 +264,62 @@ fn the_host_copy_rebuilds_the_project_and_serves_its_files() {
         names.contains("./proj/later.txt") && names.contains("./proj/new.txt"),
         "{names}"
     );
+}
+
+/// A sandbox produces the file `Store::take` ingests, so it is untrusted.
+/// `git fetch <path>` reads a file whose contents are a gitfile pointer
+/// (`gitdir: <path>`) as another repository, not a bundle. Left unchecked, a
+/// malicious sandbox could point it at a different workspace's checkpoint
+/// store and fetch that workspace's work into its own. `take` must require a
+/// real git bundle and reject anything else, fetching nothing.
+#[test]
+fn take_rejects_anything_that_is_not_a_bundle() {
+    let store = Store::new(tmp("store"));
+
+    // A victim sandbox with a real checkpoint holding a secret file.
+    let victim: WorkspaceId = "11111111".parse().unwrap();
+    let d = project();
+    std::fs::write(d.join("secret.txt"), "TOPSECRET-victim-data\n").unwrap();
+    let Saved::New(_) = save(&d, "1700000000001") else {
+        panic!()
+    };
+    let r = "refs/dine/checkpoints/1700000000001";
+    let bundle = script(checkpoint::BUNDLE, &[d.to_str().unwrap(), r, "-"], None);
+    let vf = store.scratch(&victim, "in").unwrap();
+    std::fs::write(&vf, &bundle).unwrap();
+    store.take(&victim, "proj", &vf).unwrap();
+
+    let attacker: WorkspaceId = "22222222".parse().unwrap();
+
+    // Asserts `take` refused `bytes` and fetched nothing into the attacker
+    // store: no checkpoint refs, and the victim's secret served by nothing.
+    let refused = |bytes: &[u8]| {
+        let f = store.scratch(&attacker, "in").unwrap();
+        std::fs::write(&f, bytes).unwrap();
+        assert!(
+            store.take(&attacker, "proj", &f).is_err(),
+            "take accepted {:?}",
+            String::from_utf8_lossy(&bytes[..bytes.len().min(32)])
+        );
+        assert!(
+            store.of(&attacker, "proj").is_empty(),
+            "the attacker store gained a checkpoint"
+        );
+        let out = store.download(&attacker);
+        store.archive(&attacker, &["proj".into()], &out).unwrap();
+        let dump = Command::new("tar").arg("-xzOf").arg(&out).output().unwrap();
+        assert!(
+            !String::from_utf8_lossy(&dump.stdout).contains("TOPSECRET"),
+            "the victim's secret reached the attacker store"
+        );
+    };
+
+    // A gitfile pointer at the victim's repo, a plain-text file, a file
+    // shorter than a bundle signature, and an empty file are all rejected.
+    refused(b"gitdir: ../11111111/proj.git\n");
+    refused(b"not a bundle at all\n");
+    refused(b"# v2");
+    refused(b"");
 }
 
 #[test]

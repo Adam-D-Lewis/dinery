@@ -5,7 +5,7 @@
 //! this does not.
 
 use super::Daemon;
-use crate::messages::{mark_read, next, push, ready};
+use crate::messages::{in_turn, mark_read, next, push, ready};
 use dine_proto::{AgentId, AgentMessage, AgentStatus, SandboxState};
 use std::sync::Arc;
 use std::time::Duration;
@@ -101,10 +101,10 @@ impl Daemon {
             for a in w.agents.iter().filter(|a| !a.inbox.is_empty()) {
                 let agent = w.agent_id(a);
                 let mut inbox = a.inbox.clone();
-                if mark_read(&mut inbox, a.since) {
+                if mark_read(&mut inbox, &a.turns) {
                     self.update(&w.id, |w| {
                         if let Some(b) = w.agents.iter_mut().find(|b| b.index == agent.index) {
-                            mark_read(&mut b.inbox, b.since);
+                            mark_read(&mut b.inbox, &b.turns);
                         }
                     });
                     tracing::info!("{agent}: took its message");
@@ -115,11 +115,14 @@ impl Daemon {
                     && w.new_rules_since.is_none()
                     && !a.stopped
                     && !matches!(a.status, AgentStatus::Exited { .. })
+                    // Its program is being started again on a new dine-guest.
+                    && !self.handing_over.lock().unwrap().contains(&agent)
                     // A stalled agent is not stopped by dine: what its
                     // owner sends with `now` reaches it.
                     && a.unseen_since.is_none();
                 let ready = ready(a.status, a.since, now);
-                let Some(id) = next(&inbox, now, ready).filter(|_| can) else {
+                let in_turn = in_turn(a.status, a.since, &a.turns);
+                let Some(id) = next(&inbox, now, ready, in_turn).filter(|_| can) else {
                     continue;
                 };
                 if !self.deliveries.lock().unwrap().busy.insert(agent.clone()) {

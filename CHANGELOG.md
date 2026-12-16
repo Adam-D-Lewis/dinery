@@ -4,6 +4,30 @@ All notable changes to dine are listed here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-16
+
+### Added
+
+- `dine update --enable --on <machine>` (and `--disable`) from any device of the fleet and the app. The credential, repository and API builds are read with stay settable only at the machine.
+- `dine new --cred` and `dine cred grant` from the CLI or a device can give a sandbox the owner's own sign-ins (such as a Google connection made in the app) when exactly one person has the owner role.
+
+### Security
+
+- The key exchange is post-quantum (X25519MLKEM768 offered first) on dined's TLS and on the iroh link between devices and machines, in the browser too; the relay fails closed.
+- Only the fleet's devices act for the owner person: schedules and agents started by agents run as the machine and no longer reach the owner's own credentials.
+
+### Fixed
+
+- `dine send --now` to a paused sandbox woke it and typed the message into the agent's program while it was still starting: the text could land in the input box without being submitted, yet the message showed as read. A message is now typed only once the agent waits for input or is mid-turn (never into a program still starting, after a pause, a restart or a move onto a new dine-guest), and counts as read only once a turn starts or ends after it was typed, not on any change of status.
+- After dined restarted (an update, a crash), sandboxes whose VMs had gone down were refused for memory and left failed, although the machine had room: each counted every other down sandbox at its full size before any of them booted. A sandbox whose VM is down now holds no memory until admission takes its boot, and one that must come back but finds no room waits, shown restarting, and starts as soon as memory frees.
+- A sandbox could show as failed while `dine logs` said it had not failed. Two ways of failing kept no failure log: a VM that went down too often in 30 minutes, and a sandbox the dined that came back after a restart or update could not start (such as no memory to back it). Both now keep the log with the reason, as every other failure does.
+- A sandbox holding a GitHub credential failed to start again (after a pause, a restart or a grant) once something in it had run `gh auth setup-git`, with "Use a regexp, --add or --replace-all to change credential.https://github.com.helper". dine now replaces every helper for github.com with its own at each start, and git refusing to set it no longer fails the start.
+- Self-update no longer put the previous build back after a restart because an agent dined could not see yet had "lost" its program.
+- Without a GitHub token (60 calls an hour), one update check no longer held every later GitHub call for the hour.
+- Checkpoints save work where git refuses unnamed bare repositories, and a sandbox file that is not a git bundle is rejected.
+- Sandboxes get the git identity git itself uses.
+- The Gmail connector says that `gmail.modify` can send email.
+
 ## [0.2.0] - 2026-12-11
 
 ### Getting ready to open source
@@ -71,7 +95,8 @@ First release.
 - Watch and click the sandbox's Chrome from any screen.
 - A one-command installer with pinned, checksummed downloads.
 
-[Unreleased]: https://github.com/aktech/dinery/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/aktech/dinery/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/aktech/dinery/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/aktech/dinery/releases/tag/v0.2.0
 [0.1.3]: https://github.com/aktech/dinery/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/aktech/dinery/compare/v0.1.1...v0.1.2

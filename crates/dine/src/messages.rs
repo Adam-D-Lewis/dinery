@@ -2,6 +2,7 @@
 //! counts as read. dined keeps the inbox in the agent's record, so it
 //! survives restarts (`daemon::messages` delivers it).
 
+use crate::model::Turns;
 use dine_proto::{AgentMessage, AgentStatus};
 
 /// The most undelivered messages an agent may hold.
@@ -23,17 +24,31 @@ pub fn ready(status: AgentStatus, since: Option<u64>, now_ms: u64) -> bool {
         && since.is_none_or(|s| now_ms.saturating_sub(s) >= SETTLE_MS)
 }
 
-/// Marks the delivered, unread messages read when the agent's status
-/// changed after their delivery (`since`, the start of its status now).
-/// Returns whether any changed.
-pub fn mark_read(inbox: &mut [AgentMessage], since: Option<u64>) -> bool {
-    let Some(since) = since else { return false };
+/// Whether an agent is mid-turn: at work since it was idle or waiting, or
+/// on the prompt it was launched with (`Turns::started`). Working straight
+/// after its program started otherwise is it drawing itself, which may
+/// lose what is typed into it.
+pub fn in_turn(status: AgentStatus, since: Option<u64>, turns: &Turns) -> bool {
+    status == AgentStatus::Working && since.is_some() && turns.started == since
+}
+
+/// Marks the delivered, unread messages read once the agent took them: a
+/// turn began after their delivery, or the turn under way then ended.
+/// A status alone is no read: a program started again goes from starting
+/// to idle without taking what was typed. Returns whether any changed.
+pub fn mark_read(inbox: &mut [AgentMessage], turns: &Turns) -> bool {
     let mut changed = false;
     for m in inbox.iter_mut() {
-        if let (Some(d), None) = (m.delivered_ms, m.read_ms)
-            && since > d
+        let (Some(d), None) = (m.delivered_ms, m.read_ms) else {
+            continue;
+        };
+        if let Some(t) = [turns.started, turns.ended]
+            .into_iter()
+            .flatten()
+            .filter(|t| *t > d)
+            .min()
         {
-            m.read_ms = Some(since);
+            m.read_ms = Some(t);
             changed = true;
         }
     }
@@ -41,12 +56,13 @@ pub fn mark_read(inbox: &mut [AgentMessage], since: Option<u64>) -> bool {
 }
 
 /// The id of the message to deliver now, if any: one sent to go in at
-/// once (`now`), whatever the agent does; else, when the agent is `ready`,
-/// the oldest undelivered whose time has come, once no delivered one waits
-/// to be read (or it waited `UNREAD_HOLD_MS`).
-pub fn next(inbox: &[AgentMessage], now_ms: u64, ready: bool) -> Option<u64> {
+/// once (`now`), when the agent is `ready` or `in_turn`, never into a
+/// program still starting; else, when the agent is `ready`, the oldest
+/// undelivered whose time has come, once no delivered one waits to be
+/// read (or it waited `UNREAD_HOLD_MS`).
+pub fn next(inbox: &[AgentMessage], now_ms: u64, ready: bool, in_turn: bool) -> Option<u64> {
     if let Some(m) = inbox.iter().find(|m| m.now && m.delivered_ms.is_none()) {
-        return Some(m.id);
+        return (ready || in_turn).then_some(m.id);
     }
     if !ready {
         return None;
@@ -161,38 +177,86 @@ mod tests {
     #[test]
     fn the_oldest_due_goes_first_and_the_next_waits_until_it_is_read() {
         let mut v = inbox(2);
-        assert_eq!(next(&v, 2_000, true), Some(1));
+        assert_eq!(next(&v, 2_000, true, false), Some(1));
         v[0].delivered_ms = Some(2_000);
         assert_eq!(
-            next(&v, 3_000, true),
+            next(&v, 3_000, true, false),
             None,
             "waits for the first to be read"
         );
-        assert!(mark_read(&mut v, Some(2_500)));
-        assert_eq!(next(&v, 3_000, true), Some(2));
+        assert!(mark_read(&mut v, &turn_started(2_500)));
+        assert_eq!(next(&v, 3_000, true, false), Some(2));
     }
 
     #[test]
     fn an_unread_message_holds_the_next_only_so_long() {
         let mut v = inbox(2);
         v[0].delivered_ms = Some(2_000);
-        assert_eq!(next(&v, 2_000 + UNREAD_HOLD_MS, true), Some(2));
+        assert_eq!(next(&v, 2_000 + UNREAD_HOLD_MS, true, false), Some(2));
+    }
+
+    fn turn_started(at: u64) -> Turns {
+        Turns {
+            started: Some(at),
+            ..Turns::default()
+        }
     }
 
     #[test]
-    fn a_status_from_before_delivery_is_no_read() {
+    fn a_turn_from_before_delivery_is_no_read() {
         let mut v = inbox(1);
         v[0].delivered_ms = Some(2_000);
-        assert!(!mark_read(&mut v, Some(1_500)));
+        assert!(!mark_read(&mut v, &turn_started(1_500)));
         assert!(v[0].read_ms.is_none());
+    }
+
+    #[test]
+    fn a_program_that_started_again_after_delivery_has_not_read_it() {
+        // Starting, then working while it draws itself, then idle: no turn.
+        let mut v = inbox(1);
+        v[0].delivered_ms = Some(2_000);
+        assert!(!mark_read(&mut v, &turn_started(1_000)));
+        assert!(!in_turn(
+            AgentStatus::Working,
+            Some(3_000),
+            &turn_started(1_000)
+        ));
+        assert!(v[0].read_ms.is_none());
+    }
+
+    #[test]
+    fn a_message_typed_mid_turn_is_read_when_that_turn_ends() {
+        let mut v = inbox(1);
+        v[0].delivered_ms = Some(2_000);
+        let turns = Turns {
+            started: Some(1_000),
+            ended: Some(4_000),
+            ..Turns::default()
+        };
+        assert!(mark_read(&mut v, &turns));
+        assert_eq!(v[0].read_ms, Some(4_000));
+    }
+
+    #[test]
+    fn a_message_sent_now_waits_for_a_starting_program_but_not_for_a_turn() {
+        let mut v = Vec::new();
+        push(&mut v, "now", "dine", 1_000, None, true).unwrap();
+        assert_eq!(next(&v, 2_000, false, false), None, "still starting");
+        assert_eq!(next(&v, 2_000, false, true), Some(1), "mid-turn");
+        assert_eq!(next(&v, 2_000, true, false), Some(1), "waiting for input");
+        assert!(in_turn(
+            AgentStatus::Working,
+            Some(3_000),
+            &turn_started(3_000)
+        ));
     }
 
     #[test]
     fn a_later_message_waits_for_its_time() {
         let mut v = Vec::new();
         push(&mut v, "later", "dine", 1_000, Some(10_000), false).unwrap();
-        assert_eq!(next(&v, 9_999, true), None);
-        assert_eq!(next(&v, 10_000, true), Some(1));
+        assert_eq!(next(&v, 9_999, true, false), None);
+        assert_eq!(next(&v, 10_000, true, false), Some(1));
     }
 
     #[test]

@@ -212,3 +212,57 @@ async fn an_agent_stopped_mid_turn_shows_stopped_and_resumes_on_start() {
     std::fs::write(&status, "idle").unwrap();
     until_ls(&w, &id, "idle").await;
 }
+
+/// The failure log of sandbox `id`, as `dine logs` prints it, once it is
+/// failed: every failed sandbox has one.
+async fn failed_log(w: &World, id: &AgentId) -> String {
+    until_state(w, id, SandboxState::Failed).await;
+    let out = w.d.cli(&["logs", &id.workspace.to_string()]);
+    assert!(out.status.success(), "{out:?}");
+    let log = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        !log.contains("has not failed"),
+        "listed failed, with no failure log: {:?}\n{}",
+        w.d.agent(id).await.0.detail,
+        w.d.log()
+    );
+    log
+}
+
+/// A sandbox whose VM went down with dined, and which the dined that
+/// comes back has no room to start, is failed with a failure log saying
+/// why.
+#[tokio::test]
+async fn a_sandbox_dined_cannot_start_after_its_restart_has_a_failure_log() {
+    let (mut w, id) = up().await;
+    let status = vm(&w, &id).join("status");
+    w.d.set_env("DINE_MEMORY_CAP", "64M");
+    w.d.crash_and_restart_after(|_| std::fs::write(&status, "stopped").unwrap());
+    let log = failed_log(&w, &id).await;
+    let (ws, _) = w.d.agent(&id).await;
+    let why = ws.detail.unwrap_or_default();
+    assert!(
+        !why.is_empty() && log.contains(&why),
+        "{why:?} not in:\n{log}"
+    );
+}
+
+/// A sandbox whose VM keeps going down is failed after its last automatic
+/// restart, with a failure log saying so and what its VM logged.
+#[tokio::test]
+async fn a_sandbox_whose_vm_keeps_going_down_has_a_failure_log() {
+    let (w, id) = up().await;
+    let status = vm(&w, &id).join("status");
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while w.d.agent(&id).await.0.state != SandboxState::Failed {
+        assert!(Instant::now() < deadline, "never failed\n{}", w.d.log());
+        let running = std::fs::read_to_string(&status).unwrap_or_default();
+        if w.d.agent(&id).await.0.state == SandboxState::Running && running.trim() == "running" {
+            std::fs::write(&status, "stopped").unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let log = failed_log(&w, &id).await;
+    assert!(log.contains("went down"), "{log}");
+    assert!(log.contains("runtime: booted"), "its VM's own logs: {log}");
+}

@@ -189,9 +189,21 @@ impl Store {
         Ok(dir.join(format!(".{name}.tmp")))
     }
 
-    /// Takes in a bundle from the guest. Its objects are checked: the guest
-    /// made them.
+    /// Takes in a bundle from the guest. The guest produced this file, so it
+    /// is untrusted: it must be a real git bundle, and its objects are
+    /// checked (the guest made them).
     pub fn take(&self, ws: &WorkspaceId, project: &str, bundle: &Path) -> anyhow::Result<()> {
+        // `git fetch <path>` reads a file whose contents are a gitfile
+        // pointer (`gitdir: <path>`) as another repository, not a bundle, and
+        // would fetch refs out of it. A sandbox could point one at another
+        // workspace's store and steal its checkpoints. Require a real bundle,
+        // identified by its signature line, and reject anything else (a
+        // gitfile pointer, or any loose text) before fetching.
+        anyhow::ensure!(
+            is_git_bundle(bundle)?,
+            "dined refused a checkpoint from the sandbox that is not a git bundle: {}",
+            bundle.display()
+        );
         let repo = self.repo(ws, project);
         if !repo.join("HEAD").exists() {
             std::fs::create_dir_all(&repo)?;
@@ -199,6 +211,10 @@ impl Store {
         }
         let spec = format!("{REFS}/*:{REFS}/*");
         let file = bundle.display().to_string();
+        // Defence in depth: the bundle is well formed and the host already
+        // has whatever it is thin against. The fetch below checks every
+        // object it carries (transfer.fsckObjects).
+        git(&repo, &["bundle", "verify", &file])?;
         git(
             &repo,
             &[
@@ -291,9 +307,7 @@ impl Store {
             };
             let dest = tmp.join(p);
             std::fs::create_dir_all(&dest)?;
-            let mut archive = Command::new("git")
-                .arg("-C")
-                .arg(self.repo(ws, p))
+            let mut archive = git_on(&self.repo(ws, p))
                 .args(["archive", "--format=tar", &c.commit])
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
@@ -331,11 +345,40 @@ impl Store {
     }
 }
 
-/// Runs git in `repo` (never in a work tree the guest controls) and returns stdout.
+/// The first line of a git bundle: `# v2 git bundle\n` or `# v3 git
+/// bundle\n`. Nothing else begins this way, so a file that does not is not a
+/// bundle.
+const BUNDLE_SIGNATURES: [&[u8]; 2] = [b"# v2 git bundle\n", b"# v3 git bundle\n"];
+
+/// Whether `file` begins with a git bundle signature. Reads only the first
+/// bytes, so an empty or short file (and any loose text or gitfile pointer)
+/// is rejected.
+fn is_git_bundle(file: &Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(file)?;
+    let mut head = [0u8; 16];
+    let mut n = 0;
+    while n < head.len() {
+        match f.read(&mut head[n..])? {
+            0 => break,
+            k => n += k,
+        }
+    }
+    Ok(BUNDLE_SIGNATURES.contains(&&head[..n]))
+}
+
+/// git on the bare repository `repo`. It is named, not found from the
+/// current folder: git refuses a bare one it finds by itself for a person
+/// whose config has `safe.bareRepository=explicit`.
+fn git_on(repo: &Path) -> Command {
+    let mut c = Command::new("git");
+    c.arg("--git-dir").arg(repo);
+    c
+}
+
+/// Runs git on `repo` (never in a work tree the guest controls) and returns stdout.
 fn git(repo: &Path, args: &[&str]) -> anyhow::Result<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo)
+    let out = git_on(repo)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
