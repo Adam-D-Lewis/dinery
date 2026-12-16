@@ -305,7 +305,23 @@ async fn a_project_is_restored_from_a_checkpoint() {
 /// A stopped sandbox's files can still be downloaded.
 #[tokio::test]
 async fn files_download_while_the_sandbox_is_down() {
-    let (w, id) = up().await;
+    files_download_while_down(Vec::new()).await;
+}
+
+/// Also for a person whose git refuses a bare repository that no flag
+/// names, which is what dined keeps its copies of the work in.
+#[tokio::test]
+async fn work_is_saved_where_git_refuses_unnamed_bare_repositories() {
+    files_download_while_down(vec![
+        ("GIT_CONFIG_COUNT".into(), "1".into()),
+        ("GIT_CONFIG_KEY_0".into(), "safe.bareRepository".into()),
+        ("GIT_CONFIG_VALUE_0".into(), "explicit".into()),
+    ])
+    .await;
+}
+
+async fn files_download_while_down(env: Vec<(String, String)>) {
+    let (w, id) = up_with(env).await;
     working(&w, &id).await;
     std::fs::remove_file(session(&w, &id, ".status")).unwrap();
     let store =

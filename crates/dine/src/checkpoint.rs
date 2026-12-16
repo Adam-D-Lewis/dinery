@@ -307,9 +307,7 @@ impl Store {
             };
             let dest = tmp.join(p);
             std::fs::create_dir_all(&dest)?;
-            let mut archive = Command::new("git")
-                .arg("-C")
-                .arg(self.repo(ws, p))
+            let mut archive = git_on(&self.repo(ws, p))
                 .args(["archive", "--format=tar", &c.commit])
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
@@ -369,11 +367,18 @@ fn is_git_bundle(file: &Path) -> std::io::Result<bool> {
     Ok(BUNDLE_SIGNATURES.contains(&&head[..n]))
 }
 
-/// Runs git in `repo` (never in a work tree the guest controls) and returns stdout.
+/// git on the bare repository `repo`. It is named, not found from the
+/// current folder: git refuses a bare one it finds by itself for a person
+/// whose config has `safe.bareRepository=explicit`.
+fn git_on(repo: &Path) -> Command {
+    let mut c = Command::new("git");
+    c.arg("--git-dir").arg(repo);
+    c
+}
+
+/// Runs git on `repo` (never in a work tree the guest controls) and returns stdout.
 fn git(repo: &Path, args: &[&str]) -> anyhow::Result<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo)
+    let out = git_on(repo)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
