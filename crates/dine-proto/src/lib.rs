@@ -2337,6 +2337,17 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// Starts signing Codex in with a ChatGPT subscription through OpenAI's
+    /// OAuth device-code grant (`dine connect chatgpt`). dined asks OpenAI
+    /// for a user code and replies `ChatgptDeviceCode` with the page and code
+    /// to show the person; the CLI then polls `ChatgptConnectPoll`.
+    ChatgptConnectBegin,
+    /// Polls a device-code sign-in once: `ChatgptPending` while the person
+    /// has not approved, else `Connected` once dined has the tokens and has
+    /// stored the connection as a credential.
+    ChatgptConnectPoll {
+        state: String,
+    },
     /// Connects GitHub as the fleet's GitHub App (owner). Before the app
     /// exists, replies `GithubAppForm`, which makes it in the personal
     /// account's settings or organization `org`'s; GitHub then sends the
@@ -3566,6 +3577,20 @@ pub enum Response {
     ConnectStart {
         url: String,
     },
+    /// A ChatGPT device-code sign-in has started: show the person the page
+    /// and the code, then poll (`ChatgptConnectPoll`) every `interval` seconds.
+    ChatgptDeviceCode {
+        /// dined's handle for this sign-in, to poll with.
+        state: String,
+        /// The page the person opens to approve (`…/codex/device`).
+        verification_url: String,
+        /// The code they enter there.
+        user_code: String,
+        /// Seconds to wait between polls.
+        interval: u64,
+    },
+    /// A polled ChatGPT sign-in the person has not approved yet.
+    ChatgptPending,
     Connected {
         credential: Box<CredentialInfo>,
     },

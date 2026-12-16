@@ -116,12 +116,19 @@ pub async fn refresh(http: &reqwest::Client, r: &Refresh, now: u64) -> Result<Fr
     if r.github_installation.is_some() {
         return crate::github_app::mint(http, r, now).await;
     }
-    let body: String = form_urlencoded::Serializer::new(String::new())
-        .append_pair("grant_type", "refresh_token")
-        .append_pair("refresh_token", &r.refresh_token)
-        .append_pair("client_id", &r.client_id)
-        .append_pair("client_secret", &r.client_secret)
-        .finish();
+    let body = {
+        let mut form = form_urlencoded::Serializer::new(String::new());
+        form.append_pair("grant_type", "refresh_token")
+            .append_pair("refresh_token", &r.refresh_token)
+            .append_pair("client_id", &r.client_id);
+        // A public client (OAuth device-code, e.g. ChatGPT for Codex) has no
+        // secret: omit it rather than send an empty one, which some token
+        // endpoints reject.
+        if !r.client_secret.is_empty() {
+            form.append_pair("client_secret", &r.client_secret);
+        }
+        form.finish()
+    };
     token_request(http, &r.token_url, body, now).await
 }
 
