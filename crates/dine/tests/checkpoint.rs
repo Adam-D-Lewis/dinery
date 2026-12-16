@@ -151,7 +151,10 @@ fn checkpoints_never_reach_the_remote() {
     git(&d, &["push", "-q", "origin", "main"]);
     git(&d, &["push", "-q", "--all", "origin"]);
     git(&d, &["push", "-q", "--tags", "origin"]);
-    let refs = git(&remote, &["for-each-ref", "--format=%(refname)"]);
+    let refs = git(
+        &remote,
+        &["--git-dir=.", "for-each-ref", "--format=%(refname)"],
+    );
     assert_eq!(refs.trim(), "refs/heads/main", "{refs}");
 }
 
