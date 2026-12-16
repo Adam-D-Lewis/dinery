@@ -156,8 +156,13 @@ pub const CODEX_API: &str = "chatgpt.com";
 /// OpenAI's token endpoint host. Codex refreshes there with the dummy
 /// refresh token dine wrote into `auth.json`; the guard answers that refresh
 /// itself with the placeholder (exactly as it does agy's at `TOKEN_HOST`),
-/// and no token of dine's goes into any call to it.
+/// and no token of dine's goes into any call to it. A token exchange there is
+/// refused (`refused`).
 pub const CODEX_TOKEN: &str = "auth.openai.com";
+
+/// The `grant_type` of an RFC 8693 token exchange, which Codex's login uses
+/// to trade an id_token for an OpenAI API key.
+const TOKEN_EXCHANGE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
 
 /// Whether `host` is a token endpoint whose refresh the guard answers (agy's
 /// or Codex's): its body is read whole, to see whose refresh token it carries.
@@ -537,6 +542,13 @@ pub fn refused(host: &str, method: &Method, path: &str, body: &[u8]) -> Option<S
             let hmac = p.split(['/', ';']).any(|seg| seg == "hmackeys");
             let batch = p.starts_with("/batch/storage");
             (!read && (hmac || batch)).then(|| format!("dine: {method} a Cloud Storage HMAC key would hand the sandbox a credential; dine keeps credentials outside it"))
+        }
+        // Codex's own login trades an id_token for an OpenAI API key here
+        // (`obtain_api_key`, an RFC 8693 token exchange). The sandbox's
+        // id_token is unsigned (`crate::codex::unsigned`), so OpenAI would
+        // refuse it; this refuses the trade before it leaves besides.
+        CODEX_TOKEN if refresh_fields(body).0.as_deref() == Some(TOKEN_EXCHANGE) => {
+            why("trading a token for an OpenAI API key")
         }
         // No token of dine's goes in there: what it hands out, it hands to
         // a sign-in the sandbox already has.

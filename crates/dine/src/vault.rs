@@ -427,12 +427,13 @@ pub struct Connection {
     /// token of the same account is a connection of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_id: Option<String>,
-    /// For a ChatGPT (Codex) device-code connection: the real OpenAI
-    /// id_token (a JWT), which Codex parses locally for the account and plan
-    /// and never sends to a host, and the ChatGPT account id (a UUID) it
-    /// routes with. Neither grants API access (only the access token does),
-    /// so both go into the sandbox as plain values, written into
-    /// `~/.codex/auth.json` by the boot step (`presets::CODEX_AUTH_FILE`).
+    /// For a ChatGPT (Codex) device-code connection: the OpenAI id_token (a
+    /// JWT) with its signature replaced (`crate::codex::unsigned`), which
+    /// Codex parses locally for the account and plan, and the ChatGPT account
+    /// id (a UUID) it routes with. A real, signed id_token would grant an API
+    /// key by token exchange; this one grants nothing, so both go into the
+    /// sandbox as plain values, written into `~/.codex/auth.json` by the boot
+    /// step (`presets::CODEX_AUTH_FILE`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

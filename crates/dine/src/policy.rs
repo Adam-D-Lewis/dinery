@@ -1126,16 +1126,19 @@ fn generate_all(p: &Policy, vault: &[Credential]) -> Result<(SecretRules, Secret
                         .push((crate::cloudflare::ACCOUNT_ENV.into(), id.to_owned()));
                 }
             }
-            // A ChatGPT (Codex) connection: the real id_token and account id
-            // as they are, for the boot step to write into `~/.codex/auth.json`.
-            // Neither is a secret (only the access token is), so they go in
-            // plain, like the Cloudflare account id above. The first account's
-            // are the ones Codex reads from the plain variables.
+            // A ChatGPT (Codex) connection: the id_token, unsigned, and the
+            // account id, for the boot step to write into `~/.codex/auth.json`.
+            // Codex reads only the claims; a real (signed) id_token would be
+            // a credential (`crate::codex::unsigned`), so it is unsigned here
+            // too. Neither value is then a secret, so they go in plain, like
+            // the Cloudflare account id above. The first account's are the
+            // ones Codex reads from the plain variables.
             if first && let Some(conn) = c.connection.as_ref().filter(|x| x.provider == "chatgpt") {
                 if let Some(id_token) = &conn.id_token {
-                    rules
-                        .env
-                        .push(("CODEX_CHATGPT_ID_TOKEN".into(), id_token.clone()));
+                    rules.env.push((
+                        "CODEX_CHATGPT_ID_TOKEN".into(),
+                        crate::codex::unsigned(id_token),
+                    ));
                 }
                 if let Some(aid) = &conn.account_id {
                     rules
