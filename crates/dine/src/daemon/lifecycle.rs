@@ -1324,17 +1324,30 @@ impl Daemon {
             let name = id.sandbox_name();
             let vm = msb.state(&name).await?;
             let mut said = why.said().map(cut_off);
+            // Writable mounts turned into git repositories since the sandbox
+            // last booted, degraded to read-only for this boot (never a
+            // failed boot); the owner is told below.
+            let mut degraded = Vec::new();
             if vm == VmState::Missing && w.recovery.is_none() {
                 // Its disk is gone: the checkpoints are all that is left.
                 said = Some(self.rebuild_from_checkpoints(&msb, &w).await?);
             } else if w.pending_policy || w.recovery.is_some() || vm == VmState::Missing {
-                self.rebuild_vm(&msb, &w).await?;
+                degraded = self.rebuild_vm(&msb, &w).await?;
             } else {
-                check_mounts(&w.policy)?;
+                let (policy, d) = boot_mounts(&w.policy)?;
+                degraded = d;
+                let w = Workspace { policy, ..w };
                 if vm != VmState::Running {
                     self.start_vm(&msb, &w).await?;
                 }
                 self.boot(&msb, &w, Fresh::No).await?;
+            }
+            if let Some(note) = degraded_note(&degraded) {
+                tracing::warn!("{id}: {note}");
+                said = Some(match said {
+                    Some(s) => format!("{s}\n\n{note}"),
+                    None => note,
+                });
             }
             self.resume_agents(&msb, &id, said.as_deref()).await
         }
@@ -1815,7 +1828,19 @@ impl Daemon {
         secret_args(&policy, &granted)?;
         self.msb.check_credentials(&policy, &granted)?;
         self.msb.check(&policy)?;
-        check_mounts(&policy)?;
+        // Every mount is checked as a boot would check it, so a change that
+        // could not boot is refused here. Only the mount this change adds or
+        // alters gets the stricter "mount it read-only" refusal: a
+        // pre-existing mount an agent has since turned into a git
+        // repository is degraded at boot rather than fail an unrelated
+        // change.
+        boot_mounts(&policy)?;
+        if let PolicyChange::Mount {
+            host, read_only, ..
+        } = change
+        {
+            check_new_mount(host, *read_only)?;
+        }
         if policy == w.policy {
             return Ok(Response::Ok);
         }
@@ -1888,8 +1913,12 @@ impl Daemon {
         let result = async {
             self.fresh_tokens(&w).await;
             let msb = self.msb_for(&w)?;
-            self.rebuild_vm(&msb, &w).await?;
-            let why = cut_off("Your sandbox restarted to apply new settings");
+            let degraded = self.rebuild_vm(&msb, &w).await?;
+            let mut why = cut_off("Your sandbox restarted to apply new settings");
+            if let Some(note) = degraded_note(&degraded) {
+                tracing::warn!("{id}: {note}");
+                why = format!("{why}\n\n{note}");
+            }
             self.resume_agents(&msb, &id, Some(&why)).await
         }
         .await;
@@ -1900,13 +1929,25 @@ impl Daemon {
     /// rules, mounts, resources and secrets are fixed when a VM boots. On
     /// msb the disk snapshot is recorded first, so a crash at any step can
     /// resume. gVisor boots the same disk again and needs no snapshot.
-    async fn rebuild_vm(&self, msb: &Backend, w: &Workspace) -> anyhow::Result<()> {
+    async fn rebuild_vm(&self, msb: &Backend, w: &Workspace) -> anyhow::Result<Vec<String>> {
         let name = w.id.sandbox_name();
-        check_mounts(&w.policy)?;
+        // A writable mount that now holds a git repository is degraded to
+        // read-only for this boot rather than failing it; the owner is told.
+        let (policy, degraded) = boot_mounts(&w.policy)?;
+        let degraded_w;
+        let w = if degraded.is_empty() {
+            w
+        } else {
+            degraded_w = Workspace {
+                policy,
+                ..w.clone()
+            };
+            &degraded_w
+        };
         if w.recovery.is_none() && msb.rebuild_in_place(&name, &w.policy).await? {
             self.boot(msb, w, Fresh::Restored).await?;
             self.update(&w.id, |w| w.pending_policy = false);
-            return Ok(());
+            return Ok(degraded);
         }
         let snapshot = match &w.recovery {
             Some(s) => {
@@ -1953,7 +1994,7 @@ impl Daemon {
         if let Err(e) = msb.remove_snapshot(&snapshot).await {
             tracing::warn!("removing snapshot {snapshot}: {e:#}");
         }
-        Ok(())
+        Ok(degraded)
     }
 }
 
@@ -2416,17 +2457,63 @@ impl Resume {
     }
 }
 
-/// Every mount is checked again before each boot, because the agent may
-/// have replaced a mounted path with a symlink since it was added.
-fn check_mounts(p: &dine_proto::Policy) -> anyhow::Result<()> {
-    for m in &p.mounts {
+/// Why a writable mount of a git-holding folder is refused, and how to fix
+/// it. Shown when a person adds such a mount; on a boot it is only logged,
+/// because the mount is degraded to read-only rather than refused.
+fn git_mount_reason(host: &str) -> String {
+    format!(
+        "{host} holds a git repository; mount it read-only, or clone it inside the sandbox with `dine project add`. \
+         An agent with write access could add git hooks or config that run on this machine the next time you use git there."
+    )
+}
+
+/// Checks a mount a person is adding or changing (the `UpdatePolicy` path):
+/// its host must exist, be a real directory and not dine's own state, and a
+/// writable one must not already hold a git repository. Only this mount is
+/// checked, never the sandbox's others: a pre-existing mount an agent has
+/// since turned into a git repository must not block an unrelated change
+/// (revoking a credential, a network rule), and the boot-time check
+/// ([`boot_mounts`]) degrades such a mount instead of failing.
+fn check_new_mount(host: &str, read_only: bool) -> anyhow::Result<()> {
+    check_host_path(host)?;
+    if !read_only && holds_git(std::path::Path::new(host)) {
+        anyhow::bail!("{}", git_mount_reason(host));
+    }
+    Ok(())
+}
+
+/// Every mount checked again before a boot, because the agent may have
+/// replaced a mounted path with a symlink since it was added. Returns a
+/// copy of the policy safe to boot with, and the hosts whose writable mount
+/// was degraded to read-only for this boot. A writable mount that now holds
+/// a git repository is degraded rather than refused, so an agent that runs
+/// `git init` in a mount cannot leave the sandbox unable to boot, stop or
+/// take any other change (its revoke, its restart) ever again. Mounting
+/// dine's own state is still refused outright: it can only happen through a
+/// deliberate symlink swap, and booting with it mounted is never safe.
+fn boot_mounts(p: &dine_proto::Policy) -> anyhow::Result<(dine_proto::Policy, Vec<String>)> {
+    boot_mounts_with(
+        p,
+        std::env::var("DINE_WRITABLE_MOUNTS").as_deref() == Ok("1"),
+    )
+}
+
+/// [`boot_mounts`], with whether this machine allows writable mounts
+/// (`DINE_WRITABLE_MOUNTS=1`) given rather than read from the environment.
+fn boot_mounts_with(
+    p: &dine_proto::Policy,
+    writable_allowed: bool,
+) -> anyhow::Result<(dine_proto::Policy, Vec<String>)> {
+    let mut p = p.clone();
+    let mut degraded = Vec::new();
+    for m in &mut p.mounts {
         check_host_path(&m.host)?;
         // Anything the agent writes there, the owner's own tools may act
         // on: a `.git` it makes runs commands from its config the next
         // time git runs anywhere under the folder, even from a shell
         // prompt. So it is the owner's choice for the machine, not a
         // default.
-        if !m.read_only && std::env::var("DINE_WRITABLE_MOUNTS").as_deref() != Ok("1") {
+        if !m.read_only && !writable_allowed {
             anyhow::bail!(
                 "{} would be mounted writable, and an agent that can write to a folder of yours can leave files your own tools run (a .git whose config runs a command the next time git runs there, even from your shell prompt). \
                  Mount it read-only (--ro), or let this machine's sandboxes write to host folders by starting dined with DINE_WRITABLE_MOUNTS=1.",
@@ -2434,31 +2521,67 @@ fn check_mounts(p: &dine_proto::Policy) -> anyhow::Result<()> {
             );
         }
         if !m.read_only && holds_git(std::path::Path::new(&m.host)) {
-            anyhow::bail!(
-                "{} holds a git repository; mount it read-only, or clone it inside the sandbox with `dine project add`. \
-                 An agent with write access could add git hooks or config that run on this machine the next time you use git there.",
-                m.host
-            );
+            m.read_only = true;
+            degraded.push(m.host.clone());
         }
     }
-    Ok(())
+    Ok((p, degraded))
 }
 
-/// A `.git` in the folder or two levels down.
+/// A sentence for the owner when a boot degraded writable mounts to
+/// read-only, or `None` when it degraded none. Added to the message a
+/// resumed agent shows its owner, and logged.
+fn degraded_note(degraded: &[String]) -> Option<String> {
+    let (list, verb) = match degraded {
+        [] => return None,
+        [one] => (one.clone(), "holds"),
+        many => (many.join(", "), "hold"),
+    };
+    Some(format!(
+        "dine mounted {list} read-only because it now {verb} a git repository: an agent with write \
+         access could plant git hooks or config that run on this machine. To make it writable \
+         again, remove the repository, or unmount and remount the folder without a repository in it."
+    ))
+}
+
+/// A git repository at `dir` or a few levels below. It spots a `.git` entry
+/// (a working tree's directory, or a submodule's or worktree's gitfile) and
+/// a bare repository (`HEAD`, `objects` and `refs` side by side). Best
+/// effort and bounded: it looks at a fixed number of directories and no
+/// deeper than a few levels, because the boot-time degrade to read-only
+/// ([`boot_mounts`]), not this early warning, is the real safety net.
 fn holds_git(dir: &std::path::Path) -> bool {
-    fn walk(dir: &std::path::Path, depth: u8) -> bool {
-        if dir.join(".git").exists() {
+    /// Directories the whole scan may look at.
+    const BUDGET: usize = 4096;
+    /// Levels below `dir` it descends.
+    const DEPTH: u8 = 4;
+    /// Entries it reads in any one directory.
+    const FANOUT: usize = 2048;
+    fn is_repo(dir: &std::path::Path) -> bool {
+        dir.join(".git").exists()
+            || (dir.join("HEAD").is_file()
+                && dir.join("objects").is_dir()
+                && dir.join("refs").is_dir())
+    }
+    fn walk(dir: &std::path::Path, depth: u8, budget: &mut usize) -> bool {
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        if is_repo(dir) {
             return true;
         }
         depth > 0
             && std::fs::read_dir(dir).is_ok_and(|entries| {
                 entries
                     .flatten()
-                    .take(500)
-                    .any(|e| e.file_type().is_ok_and(|t| t.is_dir()) && walk(&e.path(), depth - 1))
+                    .take(FANOUT)
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                    .any(|e| walk(&e.path(), depth - 1, budget))
             })
     }
-    walk(dir, 2)
+    let mut budget = BUDGET;
+    walk(dir, DEPTH, &mut budget)
 }
 
 /// A host directory to mount must exist and must not hold dine's own state.
@@ -2537,5 +2660,106 @@ mod tests {
                 assert!(trusted.contains(&format!("/workspace/{}", p.name)));
             }
         }
+    }
+
+    /// A fresh, empty scratch directory, unique per call and process.
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static N: AtomicU32 = AtomicU32::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!("dine-lc-{}-{tag}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    fn real(p: &std::path::Path) -> String {
+        std::fs::canonicalize(p)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// `holds_git` catches a working tree (`.git` directory), a submodule or
+    /// linked worktree (`.git` gitfile), a bare repository (`HEAD`,
+    /// `objects`, `refs`), and a repository several levels down.
+    #[test]
+    fn holds_git_spots_working_trees_bare_repos_and_gitfiles() {
+        let base = scratch("git");
+
+        let plain = base.join("plain");
+        std::fs::create_dir_all(plain.join("src/inner")).unwrap();
+        assert!(!holds_git(&plain), "a plain folder holds no repository");
+
+        let worktree = base.join("worktree");
+        std::fs::create_dir_all(worktree.join(".git")).unwrap();
+        assert!(holds_git(&worktree), "a .git directory is a working tree");
+
+        let submodule = base.join("submodule");
+        std::fs::create_dir_all(&submodule).unwrap();
+        std::fs::write(submodule.join(".git"), "gitdir: ../.git/modules/x\n").unwrap();
+        assert!(
+            holds_git(&submodule),
+            "a .git gitfile is still a repository"
+        );
+
+        let bare = base.join("bare.git");
+        std::fs::create_dir_all(bare.join("objects")).unwrap();
+        std::fs::create_dir_all(bare.join("refs")).unwrap();
+        std::fs::write(bare.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert!(holds_git(&bare), "HEAD, objects and refs make a bare repo");
+
+        let deep = base.join("deep");
+        std::fs::create_dir_all(deep.join("a/b/c/repo/.git")).unwrap();
+        assert!(holds_git(&deep), "a repository a few levels down is found");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A boot degrades a writable mount that now holds a git repository to
+    /// read-only instead of refusing it, and names it for the owner; a
+    /// read-only mount and a plain folder are untouched.
+    #[test]
+    fn boot_mounts_degrade_a_writable_git_mount_to_read_only() {
+        use dine_proto::{Mount, Policy};
+        let base = scratch("boot");
+        let repo = base.join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        let plain = base.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+
+        let mount = |dir: &std::path::Path, guest: &str, read_only| Mount {
+            host: real(dir),
+            guest: guest.into(),
+            read_only,
+        };
+        let policy = Policy {
+            mounts: vec![
+                mount(&repo, "/mnt/repo", false),
+                mount(&repo, "/mnt/repo-ro", true),
+                mount(&plain, "/mnt/plain", false),
+            ],
+            ..Default::default()
+        };
+
+        let (booted, degraded) = boot_mounts_with(&policy, true).unwrap();
+        assert_eq!(degraded, vec![real(&repo)], "only the writable git mount");
+        assert!(
+            booted.mounts[0].read_only,
+            "the writable git mount is now ro"
+        );
+        assert!(booted.mounts[1].read_only, "the read-only one stays ro");
+        assert!(
+            !booted.mounts[2].read_only,
+            "a plain writable mount is kept"
+        );
+        assert!(degraded_note(&degraded).is_some());
+
+        // The same mount is refused outright when a person adds it.
+        assert!(check_new_mount(&real(&repo), false).is_err());
+        assert!(check_new_mount(&real(&repo), true).is_ok());
+        assert!(check_new_mount(&real(&plain), false).is_ok());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

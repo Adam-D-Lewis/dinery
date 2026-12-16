@@ -562,6 +562,12 @@ enum Cmd {
         cmd: cli_policy::NetCmd,
     },
     /// Mount a host directory into a running sandbox. Restarts it.
+    ///
+    /// Without --ro the agent can change the folder, so do not run git on
+    /// the host inside a writable mount afterwards: an agent could have left
+    /// git hooks, config or core.fsmonitor there that would run as you the
+    /// next time you use git in that folder. Mount it --ro, or clone the
+    /// repository inside the sandbox with `dine project add`.
     Mount {
         workspace: WorkspaceId,
         host: String,
