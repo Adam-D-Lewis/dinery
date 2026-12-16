@@ -531,7 +531,7 @@ function DeviceCodeSection({ dine, machine, p, connections, reload }: { dine: Di
 						<p class="hint">Runs Codex on your ChatGPT plan instead of an OpenAI API key. You enter a code on OpenAI's page; the machine keeps the sign-in and refreshes it, and a sandbox gets only a placeholder.</p>
 						<p class="hint conn-caution">
 							<Icon.alert size={14} />
-							<span>Uses Codex's own sign-in. OpenAI may restrict accounts used this way: a secondary account is safer. It needs a ChatGPT plan, with device code sign-in allowed for the account.</span>
+							<span>The machine signs in as Codex's own app, which OpenAI has not registered for dinery and could object to. OpenAI's terms say an account is for its owner, so grant it only to your own sandboxes. It needs a ChatGPT plan, with device code sign-in allowed for the account.</span>
 						</p>
 						<ButtonGroup>
 							<Button class={connections.length ? "btn-quiet" : "btn-primary"} icon={connections.length ? Icon.plus : Icon.plug} busy={busy} onClick={start}>
