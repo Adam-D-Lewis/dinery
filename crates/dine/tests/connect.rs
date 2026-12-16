@@ -623,6 +623,47 @@ mod placing {
         assert!(!long.contains("--") && !long.ends_with('-'));
     }
 
+    /// OpenAI grants every ChatGPT sign-in the same OAuth scopes, so the
+    /// connection's own choice says what it reaches: one made with `--apps`
+    /// is a connection of its own beside the account's Codex-only one, never
+    /// over it; signing in again the same way updates that one.
+    #[test]
+    fn a_chatgpt_connection_with_the_apps_is_its_own_beside_a_codex_only_one() {
+        let p = dine_proto::connectors::provider("chatgpt").unwrap();
+        let chatgpt = |apps: bool| {
+            let scopes = dine::codex::catalogue_scopes(apps);
+            let name = dine::connect::base_name(p, "alice@example.com", &scopes, "");
+            dine::codex::credential(
+                name,
+                dine::codex::Tokens {
+                    id_token: "h.p.s".into(),
+                    access_token: "a".into(),
+                    refresh_token: "r".into(),
+                    expires: 4_000_000_000,
+                    scopes: vec!["openid".into(), "profile".into(), "email".into()],
+                },
+                dine::codex::IdInfo {
+                    email: Some("alice@example.com".into()),
+                    account_id: Some("acct-1".into()),
+                },
+                apps,
+                1,
+            )
+        };
+        let codex = chatgpt(false);
+        assert_eq!(codex.name, "chatgpt-alice-example-com-codex");
+        assert_eq!(dine::connect::scopes_of(&codex), ["codex"]);
+        let apps = place(std::slice::from_ref(&codex), chatgpt(true), "");
+        assert_eq!(apps.name, "chatgpt-alice-example-com-codex-apps");
+        assert!(apps.connection.as_ref().unwrap().apps);
+        assert_eq!(dine::connect::scopes_of(&apps), ["codex", "apps"]);
+        let mut renamed = codex.clone();
+        renamed.name = "chatgpt-work".into();
+        let again = place(&[renamed, apps.clone()], chatgpt(false), "");
+        assert_eq!(again.name, "chatgpt-work", "the Codex-only one, updated");
+        assert!(!again.connection.unwrap().apps);
+    }
+
     #[test]
     fn another_account_is_added_beside_the_first_never_over_it() {
         let alice = new("alice@example.com", &["gmail.readonly"]);

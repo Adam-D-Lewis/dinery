@@ -2385,3 +2385,54 @@ fn every_address_in_a_rule_is_written_as_msb_reads_it() {
     let a = restore_args(&Policy::default(), &reach);
     assert!(a.contains(&"deny@[fd00::7]".to_string()), "{a:?}");
 }
+
+/// A ChatGPT (Codex) connection's token goes on chatgpt.com only to Codex's
+/// own paths unless it was made with `--apps`; at OpenAI's token endpoint
+/// only to the refresh the guard answers.
+#[test]
+fn a_chatgpt_connections_token_reaches_only_codexs_paths_unless_it_has_the_apps() {
+    let cred = |apps: bool| {
+        dine::codex::credential(
+            "chatgpt-a".into(),
+            dine::codex::Tokens {
+                id_token: "h.p.s".into(),
+                access_token: "real-chatgpt-access".into(),
+                refresh_token: "r".into(),
+                expires: 4_000_000_000,
+                scopes: vec!["openid".into()],
+            },
+            dine::codex::IdInfo {
+                email: Some("a@example.com".into()),
+                account_id: Some("acct-1".into()),
+            },
+            apps,
+            1,
+        )
+    };
+    let p = Policy {
+        credentials: vec!["chatgpt-a".into()],
+        ..Default::default()
+    };
+    for (apps, want) in [
+        (
+            false,
+            vec![
+                "* /backend-api/codex/".to_owned(),
+                "* /backend-api/wham/".to_owned(),
+            ],
+        ),
+        (true, Vec::new()),
+    ] {
+        let swaps = dine::policy::guard_swaps(&p, &[cred(apps)]).unwrap();
+        let at = |h: &str| {
+            swaps
+                .iter()
+                .find(|s| s.host == h)
+                .unwrap_or_else(|| panic!("no swap at {h}"))
+                .paths
+                .clone()
+        };
+        assert_eq!(at("chatgpt.com"), want, "apps: {apps}");
+        assert_eq!(at("auth.openai.com"), ["POST /oauth/token"], "apps: {apps}");
+    }
+}

@@ -1823,7 +1823,7 @@ impl Daemon {
             Request::ConnectFinish { state, code, error } => {
                 self.connect_finish(&state, code, error, p).await?
             }
-            Request::ChatgptConnectBegin => self.chatgpt_connect_begin(p).await?,
+            Request::ChatgptConnectBegin { apps } => self.chatgpt_connect_begin(p, apps).await?,
             Request::ChatgptConnectPoll { state } => self.chatgpt_connect_poll(&state, p).await?,
             Request::CredCheck { name } => self.cred_check(&name, p).await?,
             Request::CredDefault { name, on } => self.cred_default(&name, on, p)?,

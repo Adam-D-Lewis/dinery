@@ -340,13 +340,25 @@ pub fn unsigned(jwt: &str) -> String {
     format!("{header}.{claims}.{UNSIGNED}")
 }
 
+/// The catalogue scopes (`connectors.json`, provider `chatgpt`) a ChatGPT
+/// connection holds: `codex` always, and `apps` when it also reaches the
+/// apps and plugins connected to the ChatGPT account. OpenAI grants every
+/// sign-in the same OAuth scopes, so these come from the connection's own
+/// choice (`Connection::apps`), not from what OpenAI said.
+pub fn catalogue_scopes(apps: bool) -> Vec<String> {
+    match apps {
+        true => vec!["codex".into(), "apps".into()],
+        false => vec!["codex".into()],
+    }
+}
+
 /// The vault credential for a finished ChatGPT sign-in: the access token as
 /// its value (a sandbox gets a placeholder), the refresh token held by dined
 /// (`oauth`), and the id_token (`unsigned`: the real one is not kept) and
 /// account id carried on the connection for `auth.json`. `account` is the
-/// email, or the account id, or "ChatGPT".
-#[allow(clippy::too_many_arguments)]
-pub fn credential(name: String, tokens: Tokens, id: IdInfo, now: u64) -> Credential {
+/// email, or the account id, or "ChatGPT". `apps`: whether it also reaches
+/// the ChatGPT account's apps (`Connection::apps`).
+pub fn credential(name: String, tokens: Tokens, id: IdInfo, apps: bool, now: u64) -> Credential {
     let account = id
         .email
         .clone()
@@ -363,6 +375,7 @@ pub fn credential(name: String, tokens: Tokens, id: IdInfo, now: u64) -> Credent
             account,
             id_token: Some(unsigned(&tokens.id_token)),
             account_id: id.account_id,
+            apps,
             ..Default::default()
         }),
         oauth: Some(crate::oauth::Refresh {
@@ -387,6 +400,8 @@ struct Pending {
     interval: u64,
     by: Principal,
     started: u64,
+    /// Chosen when it began (`--apps`), so no poll can change it.
+    apps: bool,
 }
 
 /// How long the person has to approve, as OpenAI allows (15 minutes).
@@ -405,8 +420,13 @@ pub struct Started {
 pub enum Progress {
     /// Not approved yet; poll again after the interval.
     Pending,
-    /// Approved and exchanged: the tokens and the account they are for.
-    Done { tokens: Tokens, id: IdInfo },
+    /// Approved and exchanged: the tokens, the account they are for, and
+    /// whether the connection also reaches the account's ChatGPT apps.
+    Done {
+        tokens: Tokens,
+        id: IdInfo,
+        apps: bool,
+    },
 }
 
 /// The ChatGPT device-code sign-ins in progress, keyed by an opaque state.
@@ -426,11 +446,13 @@ impl DeviceFlows {
         Ok(data_encoding::BASE64URL_NOPAD.encode(&b))
     }
 
-    /// Starts a sign-in: asks OpenAI for a user code and keeps the handle.
+    /// Starts a sign-in: asks OpenAI for a user code and keeps the handle,
+    /// and whether the connection it makes also reaches the ChatGPT apps.
     pub async fn begin(
         &self,
         http: &reqwest::Client,
         by: Principal,
+        apps: bool,
         now: u64,
     ) -> anyhow::Result<Started> {
         let dc = request_device_code(http, &issuer()).await?;
@@ -453,6 +475,7 @@ impl DeviceFlows {
                 interval: dc.interval,
                 by,
                 started: now,
+                apps,
             },
         );
         Ok(Started {
@@ -473,7 +496,7 @@ impl DeviceFlows {
         by: &Principal,
         now: u64,
     ) -> anyhow::Result<Progress> {
-        let (device_auth_id, user_code) = {
+        let (device_auth_id, user_code, apps) = {
             let flows = self.flows.lock().unwrap();
             let p = flows.get(state).ok_or_else(|| {
                 anyhow::anyhow!(
@@ -486,7 +509,7 @@ impl DeviceFlows {
             if now >= p.started + FLOW_SECS {
                 anyhow::bail!("this sign-in took longer than 15 minutes; start again");
             }
-            (p.device_auth_id.clone(), p.user_code.clone())
+            (p.device_auth_id.clone(), p.user_code.clone(), p.apps)
         };
         match poll_device_code(http, &issuer(), &device_auth_id, &user_code).await? {
             Poll::Pending => Ok(Progress::Pending),
@@ -499,7 +522,7 @@ impl DeviceFlows {
                 let id = parse_id_token(&tokens.id_token)?;
                 // Done: forget the flow so a replayed state does nothing.
                 self.flows.lock().unwrap().remove(state);
-                Ok(Progress::Done { tokens, id })
+                Ok(Progress::Done { tokens, id, apps })
             }
         }
     }
@@ -570,7 +593,7 @@ mod tests {
             email: Some("alice@example.com".into()),
             account_id: Some("acct-123".into()),
         };
-        let c = credential("chatgpt-alice".into(), tokens, id, 1000);
+        let c = credential("chatgpt-alice".into(), tokens, id, false, 1000);
         assert_eq!(c.env, "CODEX_CHATGPT_OAUTH_TOKEN");
         assert_eq!(c.hosts, vec!["chatgpt.com", "auth.openai.com"]);
         assert_eq!(c.value, "access-xyz");
@@ -587,6 +610,23 @@ mod tests {
             "the real id_token's signature is not kept"
         );
         assert_eq!(conn.account_id.as_deref(), Some("acct-123"));
+    }
+
+    #[test]
+    fn a_connection_says_whether_it_reaches_the_chatgpt_apps() {
+        let tokens = || Tokens {
+            id_token: "id.tok.en".into(),
+            access_token: "a".into(),
+            refresh_token: "r".into(),
+            expires: 4_000_000_000,
+            scopes: vec!["openid".into()],
+        };
+        let codex = credential("c".into(), tokens(), IdInfo::default(), false, 1);
+        let apps = credential("c".into(), tokens(), IdInfo::default(), true, 1);
+        assert!(!codex.connection.unwrap().apps, "Codex only by default");
+        assert!(apps.connection.unwrap().apps);
+        assert_eq!(catalogue_scopes(false), ["codex"]);
+        assert_eq!(catalogue_scopes(true), ["codex", "apps"]);
     }
 
     #[test]
