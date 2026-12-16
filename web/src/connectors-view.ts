@@ -6,7 +6,7 @@
 
 import { masked } from "./cloud-view.ts";
 import { expiry } from "./cloudflare-view.ts";
-import type { OauthInfo, ConnectionInfo, ConnectorClient, ConnectorPreset, ConnectorProvider, ConnectorScope, TokenProvider } from "./types.ts";
+import type { OauthInfo, ConnectionInfo, ConnectorClient, ConnectorPreset, ConnectorProvider, ConnectorScope, CredInfo, Response, TokenProvider } from "./types.ts";
 
 export const CALLBACK_PATH = "/connectors/callback";
 
@@ -157,6 +157,77 @@ export function codeBlockReason(code: string): string | null {
 	if (!c) return "Paste the code Google shows.";
 	if (/\s/.test(c)) return "The code is one line with no spaces.";
 	return null;
+}
+
+/** The services a sign-in provider's default preset signs an agent in to its model with: Antigravity, Codex. Another
+ * scope it can carry (ChatGPT apps) is access to more than a model, and its badge says so. */
+export function modelServices(p: ConnectorProvider): Set<string> {
+	const base = p.presets.find((x) => x.id === p.default_preset)?.scopes ?? [];
+	return new Set(p.scopes.filter((s) => base.includes(s.id)).map((s) => s.service));
+}
+
+/** How long a device code works: OpenAI's stop after 15 minutes. */
+export const DEVICE_CODE_SECS = 15 * 60;
+
+/** A device-code sign-in under way (ChatGPT): the page to open, the code to enter there, how often to ask the machine, and when the code stops working. */
+export interface DeviceFlow {
+	state: string;
+	url: string;
+	code: string;
+	/** Seconds between asks. */
+	interval: number;
+	/** Unix seconds. */
+	until: number;
+}
+
+/** What begins ChatGPT's device-code sign-in for `scopes`: Codex, and the ChatGPT apps only when they are among them. */
+export const chatgptBegin = (scopes: string[]): { op: "chatgpt_connect_begin"; apps: boolean } => ({ op: "chatgpt_connect_begin", apps: scopes.includes("apps") });
+
+/** The scopes of preset `id` beyond the provider's default preset: what reaches further than signing in (ChatGPT apps), so it is confirmed first. */
+export function beyondDefault(p: ConnectorProvider, id: string): ConnectorScope[] {
+	const base = p.presets.find((x) => x.id === p.default_preset)?.scopes ?? [];
+	const chosen = p.presets.find((x) => x.id === id)?.scopes ?? [];
+	return p.scopes.filter((s) => chosen.includes(s.id) && !base.includes(s.id));
+}
+
+/** Why a device-code sign-in cannot begin with preset `id` yet, or null. */
+export function deviceBlockReason(p: ConnectorProvider, id: string, confirmed: boolean): string | null {
+	if (!p.presets.some((x) => x.id === id)) return "Choose what agents may use.";
+	const more = beyondDefault(p, id);
+	if (more.length && !confirmed) return `Confirm first: ${inWords(more.map((s) => s.service))} can reach everything connected to the account.`;
+	return null;
+}
+
+/** The sign-in the machine began, from its answer. Throws the machine's refusal, or on an answer that is not one (a page that is not https). */
+export function deviceFlow(r: Response, now: number): DeviceFlow {
+	// A machine from before the web could sign ChatGPT in does not know the request.
+	if (r.result === "error") throw new Error(r.message.includes("unknown variant") ? "this machine's dine signs ChatGPT in only with dine connect chatgpt; update dine there to connect it from here" : r.message);
+	if (r.result !== "chatgpt_device_code" || !r.state || !r.user_code) throw new Error("unexpected reply");
+	let url: URL;
+	try {
+		url = new URL(r.verification_url);
+	} catch {
+		throw new Error("the machine sent no address to sign in at");
+	}
+	if (url.protocol !== "https:") throw new Error("the machine sent a sign-in address that is not https");
+	const interval = Number.isFinite(r.interval) && r.interval >= 1 ? Math.min(Math.round(r.interval), 60) : 5;
+	return { state: r.state, url: url.href, code: r.user_code, interval, until: now + DEVICE_CODE_SECS };
+}
+
+/** What one ask's answer means: wait (not approved yet, or the machine did not answer this time), connected, or stopped and why. Past the code's 15 minutes it stops. */
+export function pollOutcome(r: Response | null, flow: DeviceFlow, now: number): { next: "wait" } | { next: "done"; credential: CredInfo } | { next: "stop"; why: string; expired: boolean } {
+	if (r?.result === "connected") return { next: "done", credential: r.credential };
+	if (r?.result === "error") return { next: "stop", why: r.message, expired: false };
+	if (r && r.result !== "chatgpt_pending") return { next: "stop", why: "unexpected reply", expired: false };
+	if (now >= flow.until) return { next: "stop", why: "The code expired before it was approved.", expired: true };
+	return { next: "wait" };
+}
+
+/** The code's time left, in words: "14 min left". */
+export function codeLeft(flow: DeviceFlow, now: number): string {
+	const left = flow.until - now;
+	if (left <= 0) return "expired";
+	return left < 60 ? "under a minute left" : `${Math.ceil(left / 60)} min left`;
 }
 
 /** One service's badge on a connection. A model sign-in (Google Antigravity) is a sign-in: there is no read-only way to use a model. */

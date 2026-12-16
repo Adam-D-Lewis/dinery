@@ -156,6 +156,34 @@ test("a switch the person set survives the list being worked out again, as after
 	assert.deepEqual(gone.WIKI_TOKEN, { account: "wiki-a", on: true, required: false });
 });
 
+test("a sign-in that is a connection is held on when it is the only one; with several, one starts on and none is held", () => {
+	const ENV = "CODEX_CHATGPT_OAUTH_TOKEN";
+	// A connection is off by default and a group of its own, keyed by its name.
+	const chatgpt = (name: string) => ({ name, env: ENV, hosts: ["chatgpt.com"], grant_by_default: false, connection: { label: `ChatGPT (Codex) · ${name}@example.com · Codex` } });
+	const key = { name: "openai", env: "OPENAI_API_KEY", hosts: ["api.openai.com"], grant_by_default: true };
+	const one = startAccess(groupCreds([chatgpt("alice"), key]), { required: ENV, last: () => undefined });
+	assert.deepEqual(one[`${ENV}/alice`], { account: "alice", on: true, required: true });
+	// Codex's other sign-in stays as its own default.
+	assert.deepEqual(one.OPENAI_API_KEY, { account: "openai", on: true, required: false });
+	// Several: the person picks which, so none is held; the last one used starts on, else the first by name.
+	const two = groupCreds([chatgpt("bob"), chatgpt("alice"), key]);
+	const first = startAccess(two, { required: ENV, last: () => undefined });
+	assert.deepEqual(first[`${ENV}/alice`], { account: "alice", on: true, required: false });
+	assert.deepEqual(first[`${ENV}/bob`], { account: "bob", on: false, required: false });
+	const used = startAccess(two, { required: ENV, last: (env) => (env === ENV ? "bob" : undefined) });
+	assert.deepEqual([used[`${ENV}/alice`].on, used[`${ENV}/bob`].on], [false, true]);
+	// A bare start, where every credential starts off, still gets one.
+	const bare = startAccess(two, { required: ENV, off: new Set(["alice", "bob", "openai"]) });
+	assert.deepEqual([bare[`${ENV}/alice`].on, bare[`${ENV}/bob`].on, bare.OPENAI_API_KEY.on], [true, false, false]);
+	// Switched off here, or an edited schedule's own list: nothing is switched back on.
+	const off = startAccess(two, { required: ENV, edits: { [`${ENV}/alice`]: { on: false } } });
+	assert.deepEqual([off[`${ENV}/alice`].on, off[`${ENV}/bob`].on], [false, false]);
+	const kept = startAccess(two, { required: ENV, keep: new Set(["openai"]) });
+	assert.deepEqual([kept[`${ENV}/alice`].on, kept[`${ENV}/bob`].on, kept.OPENAI_API_KEY.on], [false, false, true]);
+	// The key as the sign-in, with no connection stored: held on as before.
+	assert.deepEqual(startAccess(groupCreds([{ ...key, grant_by_default: false }]), { required: "OPENAI_API_KEY" }).OPENAI_API_KEY, { account: "openai", on: true, required: true });
+});
+
 test("clusters sit together under Kubernetes, with its mark", () => {
 	const kube = (name: string) => ({ name, env: "KUBECONFIG", hosts: [], kube: { context: name, server: "https://k.example.com", auth: "token", namespaces: [], read_only: true } });
 	assert.equal(credMark(kube("kube-prod")), "kubernetes");

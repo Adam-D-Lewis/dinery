@@ -99,13 +99,17 @@ export interface AccessRow {
  * `off`), with that account picked; `keep`, an edited schedule's list,
  * replaces the defaults. `edits`, what the person switched or picked by
  * hand, wins over both while its account is still there. The group of
- * variable `required`, the agent's own sign-in, is always on.
+ * variable `required`, the agent's own sign-in, is always on; when it is
+ * one connection of several, one of them starts on and none is held.
  */
 export function startAccess(groups: CredGroup[], o: { required?: string | null; off?: Set<string>; last?: (env: string) => string | undefined; keep?: Set<string> | null; edits?: Record<string, Partial<AccessRow>> }): Record<string, AccessRow> {
-	return Object.fromEntries(
+	// A sign-in that is a connection (ChatGPT, Google Antigravity) is a group per account: with one, that group is the
+	// agent's sign-in; with several, the person picks which, so none is held on.
+	const own = o.required ? groups.filter((g) => groupEnv(g) === o.required) : [];
+	const rows: Record<string, AccessRow> = Object.fromEntries(
 		groups.map((g) => {
 			const last = o.last?.(g.env);
-			const required = g.env === o.required;
+			const required = own.length === 1 && own[0] === g;
 			const given = o.keep ? g.accounts.filter((a) => o.keep!.has(a.id || a.name)) : g.accounts.filter((a) => a.grant_by_default !== false && !o.off?.has(a.name));
 			const chosen = chooseAccount({ ...g, accounts: given }, { last });
 			const edit = o.edits?.[g.env];
@@ -115,7 +119,17 @@ export function startAccess(groups: CredGroup[], o: { required?: string | null; 
 			return [g.env, { account, on, required }];
 		}),
 	);
+	// Several accounts of the sign-in and none on, nor switched off here: the last one used starts on, else the first by name.
+	if (own.length > 1 && !o.keep && !own.some((g) => rows[g.env].on || o.edits?.[g.env]?.on === false)) {
+		const last = o.last?.(o.required!);
+		const g = own.find((x) => x.accounts.some((a) => a.name === last)) ?? own.find((x) => !x.accounts.every((a) => o.off?.has(a.name))) ?? own[0];
+		rows[g.env] = { ...rows[g.env], on: true };
+	}
+	return rows;
 }
+
+/** The variable a group's credentials set: its key, or for a group of one an agent may hold several of (a connection), the credential's own variable. */
+export const groupEnv = (g: CredGroup) => g.accounts[0]?.env ?? g.env;
 
 /** A name for another account of `kind`: `claude-work`, then `claude-2`, `claude-3`. */
 export function newAccountName(kind: string, taken: string[]): string {

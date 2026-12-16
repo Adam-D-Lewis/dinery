@@ -1,7 +1,7 @@
 // The one-line summary of each folded New agent / schedule section, and when
 // a section must open by itself because something in it needs attention.
 
-import { accountKind, groupCreds, groupLabel, type AccessRow } from "./cred-groups.ts";
+import { accountKind, groupCreds, groupEnv, groupLabel, type AccessRow } from "./cred-groups.ts";
 import { credLabel, credService } from "./cred-identity.ts";
 import { signInKind } from "./presets.ts";
 import { machineChoice, noMachineReason, type Candidate } from "./machine-choice.ts";
@@ -32,7 +32,7 @@ export function accessSummary(o: { creds: CredInfo[] | null; rows: Record<string
 	const refused = given.find((x) => x.invalid);
 	const text = o.creds === null ? "Loading credentials…" : groups.length === 0 ? "None stored on this machine" : given.length === 0 ? `No credentials · 0 of ${groups.length}` : `${given.map((x) => x.words).join(", ")} · ${given.length} of ${groups.length} credentials`;
 	const wants = (o.needs?.credentials ?? []).flatMap((k) => signInKind(k) ?? []);
-	const missing = o.creds !== null && wants.length > 0 && !groups.some((g) => wants.some((w) => w.env === g.env));
+	const missing = o.creds !== null && wants.length > 0 && !groups.some((g) => wants.some((w) => w.env === groupEnv(g)));
 	const words = wants.map((w) => `${article(w.label)} ${w.label}`).join(" or ");
 	const attention = missing ? `${o.needs!.agent} signs in with ${words}, and ${wants.length > 1 ? "neither" : "none"} is stored on this machine.` : refused ? `${refused.words} is invalid or expired.` : null;
 	return { text, attention };

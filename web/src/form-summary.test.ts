@@ -130,3 +130,10 @@ test("an agent with two ways to sign in warns only when neither is stored", () =
 		"Google Antigravity signs in with a Google Antigravity connection or a Google AI (Gemini) API key, and neither is stored on this machine.",
 	);
 });
+
+test("Codex's ChatGPT connection counts as its sign-in, though each connection is a group of its own", () => {
+	const needs = { agent: "Codex", credentials: ["chatgpt", "openai"] };
+	const chatgpt = { name: "chatgpt-alice-example-com-codex", env: "CODEX_CHATGPT_OAUTH_TOKEN", hosts: ["chatgpt.com"], connection: { provider: "chatgpt", account: "alice@example.com", label: "ChatGPT (Codex) · alice@example.com · Codex" } };
+	assert.equal(accessSummary({ creds: [gh, chatgpt] as never, rows: { GH_TOKEN: on("github"), [`CODEX_CHATGPT_OAUTH_TOKEN/${chatgpt.name}`]: on(chatgpt.name, true) }, needs }).attention, null);
+	assert.equal(accessSummary({ creds: [gh, claude] as never, rows: { GH_TOKEN: on("github") }, needs }).attention, "Codex signs in with a ChatGPT connection or an OpenAI API key, and neither is stored on this machine.");
+});
