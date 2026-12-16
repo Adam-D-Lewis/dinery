@@ -97,7 +97,7 @@ The web app is also published as an image, `ghcr.io/aktech/dinery-web:<version>`
 The installer checks everything it downloads against the checksums written into it, so checking `install.sh` is the step that matters. Download it pinned to a version from the release itself:
 
 ```sh
-v=0.2.0
+v=0.2.1
 curl -fsSLO https://github.com/aktech/dinery/releases/download/v$v/install.sh
 curl -fsSLO https://github.com/aktech/dinery/releases/download/v$v/SHA256SUMS
 sha256sum -c --ignore-missing SHA256SUMS

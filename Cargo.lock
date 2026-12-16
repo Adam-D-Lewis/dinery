@@ -775,7 +775,7 @@ dependencies = [
 
 [[package]]
 name = "dine"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -827,7 +827,7 @@ dependencies = [
 
 [[package]]
 name = "dine-cred-plugin"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "dine-proto",
  "rustix",
@@ -837,7 +837,7 @@ dependencies = [
 
 [[package]]
 name = "dine-guest"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "data-encoding",
  "dine-proto",
@@ -851,7 +851,7 @@ dependencies = [
 
 [[package]]
 name = "dine-proto"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "data-encoding",
  "serde",
@@ -862,7 +862,7 @@ dependencies = [
 
 [[package]]
 name = "dine-tls"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "getrandom 0.4.3",
  "ml-kem",
@@ -874,7 +874,7 @@ dependencies = [
 
 [[package]]
 name = "dine-web"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "dine-proto",
  "dine-tls",
