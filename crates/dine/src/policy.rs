@@ -2,6 +2,7 @@
 //! up in a flag is validated here, because msb's rule and volume grammars
 //! use commas and colons as separators.
 
+use crate::base::AGENT_ID;
 use crate::vault::Credential;
 use dine_proto::{Mount, Network, Policy, PolicyChange};
 use std::net::IpAddr;
@@ -553,9 +554,12 @@ pub fn restore_args(p: &Policy, reach: &Reach) -> Vec<String> {
             .expect("a rule was added");
         a.splice(at..at, ["--net-default".to_string(), "deny".to_string()]);
     }
+    // msb shows a mounted folder as root's unless told otherwise, and agents
+    // are not root: they could not write to it, nor read its private files.
     for m in &p.mounts {
-        let ro = if m.read_only { ":ro" } else { "" };
-        a.extend(["-v".into(), format!("{}:{}{ro}", m.host, m.guest)]);
+        let ro = if m.read_only { "ro," } else { "" };
+        let options = format!("{ro}uid={AGENT_ID},gid={AGENT_ID}");
+        a.extend(["-v".into(), format!("{}:{}:{options}", m.host, m.guest)]);
     }
     a
 }

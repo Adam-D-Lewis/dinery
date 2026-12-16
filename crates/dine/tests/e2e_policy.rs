@@ -3,6 +3,7 @@
 use crate::common;
 use common::{Dine, SHELL};
 use dine_proto::{PolicyChange, Request, Response};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 fn secret() -> String {
     let mut b = [0u8; 8];
@@ -155,6 +156,9 @@ async fn a_host_directory_mounts_read_only_into_a_running_sandbox() {
     let dir = std::env::temp_dir().join(format!("dine-mount-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("hello.txt"), "from-the-host").unwrap();
+    let private = dir.join("private.txt");
+    std::fs::write(&private, "for-its-owner").unwrap();
+    std::fs::set_permissions(&private, PermissionsExt::from_mode(0o600)).unwrap();
     let host = std::fs::canonicalize(&dir)
         .unwrap()
         .to_string_lossy()
@@ -183,6 +187,12 @@ async fn a_host_directory_mounts_read_only_into_a_running_sandbox() {
         t.run("cat /mnt/data/hello.txt")
             .await
             .contains("from-the-host")
+    );
+    assert!(
+        t.run("cat /mnt/data/private.txt")
+            .await
+            .contains("for-its-owner"),
+        "the agent reads what the folder's owner can"
     );
     assert!(
         t.run("touch /mnt/data/new 2>/dev/null || echo read-only")
@@ -221,6 +231,55 @@ async fn a_host_directory_mounts_read_only_into_a_running_sandbox() {
     assert!(
         matches!(&refused, Response::Error { message } if message.contains("git")),
         "a writable git repo would let the agent plant hooks: {refused:?}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+#[ignore = "boots real sandboxes: run scripts/e2e.sh"]
+async fn an_agent_changes_files_in_a_host_directory_mounted_without_ro() {
+    let d = Dine::start();
+    let dir = std::env::temp_dir().join(format!("dine-mount-rw-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("hello.txt"), "from-the-host\n").unwrap();
+    // Only its owner may write here, as in most people's own folders.
+    std::fs::set_permissions(&dir, PermissionsExt::from_mode(0o755)).unwrap();
+    let host = std::fs::canonicalize(&dir)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+
+    let agent = d.new_agent(&["--agent", SHELL]);
+    d.wait_started(&agent).await;
+    let mount = Request::UpdatePolicy {
+        workspace: agent.workspace.clone(),
+        change: PolicyChange::Mount {
+            host,
+            guest: "/mnt/data".into(),
+            read_only: false,
+        },
+    };
+    assert_eq!(d.request(mount).await, Response::Ok);
+    d.wait_restarted(&agent).await;
+
+    let mut t = d.attach(&agent).await;
+    t.until("ready").await;
+    let edit = t.run("echo from-the-agent >> /mnt/data/hello.txt").await;
+    assert_eq!(
+        std::fs::read_to_string(dir.join("hello.txt")).unwrap(),
+        "from-the-host\nfrom-the-agent\n",
+        "{edit}"
+    );
+    let create = t.run("echo made-there > /mnt/data/new.txt").await;
+    assert_eq!(
+        std::fs::read_to_string(dir.join("new.txt")).unwrap_or_default(),
+        "made-there\n",
+        "{create}"
+    );
+    assert_eq!(
+        std::fs::metadata(dir.join("new.txt")).unwrap().uid(),
+        std::fs::metadata(&dir).unwrap().uid(),
+        "new files belong to the folder's owner on the host"
     );
     let _ = std::fs::remove_dir_all(dir);
 }
