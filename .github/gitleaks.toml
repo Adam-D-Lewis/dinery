@@ -27,4 +27,6 @@ regexes = [
   '''^rt-0123456789xyz$''',
   '''^a0123456789bcdef==$''',
   '''^abcdefghijklmnop0123456789$''',
+  # The made-up id_token ("header.payload.sig" in base64) the ChatGPT sign-in test writes (crates/dine/tests/presets.rs).
+  '''^aGVhZGVy\.cGF5bG9hZA\.c2ln$''',
 ]
