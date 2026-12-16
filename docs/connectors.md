@@ -162,8 +162,14 @@ Connect ChatGPT to run `codex` on your own ChatGPT subscription instead of an Op
 
 dined keeps the refresh token on the host and renews the access token there; the sandbox only ever holds a placeholder. Codex reads `~/.codex/auth.json`, which dinery writes in ChatGPT mode (its `id_token` goes in with the signature replaced, so it carries the account and plan Codex reads but cannot be traded for an OpenAI API key; the account id goes in plain; the access token is a placeholder and the refresh token a dummy that names no grant). When Codex refreshes, dined answers with the placeholder; the real access token is swapped in only toward `chatgpt.com`, on Codex's own paths there unless the connection has the apps. A token exchange at OpenAI's token endpoint (how Codex's own login turns an id_token into an API key) is refused from a sandbox. A Codex sandbox that has a ChatGPT connection uses it; one that has only an OpenAI API key is unaffected.
 
-> [!WARNING]
-> This signs in as Codex's own client from your machine, which may break OpenAI's terms; OpenAI may restrict the account. A secondary account is safer. Tested with Codex 0.169.0 against a real account. It needs a ChatGPT subscription account (a plain API account has no `chatgpt_account_id`). Device-code sign-in must be enabled for the account.
+> [!NOTE]
+> What to know about OpenAI's terms:
+>
+> - **Codex's own sign-in.** dined signs in and renews the token as Codex's own OAuth client, with Codex's client id, which OpenAI has not registered for dinery. Everything else comes from the real `codex` program, on a plan OpenAI sells for Codex, and counts against the plan's usual limits. OpenAI could still object to the sign-in and restrict the account; other tools, such as OpenCode, sign in to ChatGPT plans the same way.
+> - **Your own sandboxes only.** OpenAI's terms say you may not make your account available to anyone else. Many sandboxes of your own are fine; granting the connection to sandboxes other people use (a shared fleet's members) is not.
+> - **Work accounts.** A ChatGPT Business or Enterprise seat is also under its organization's agreement and admin settings.
+>
+> It needs a ChatGPT plan account (a plain API account has no `chatgpt_account_id`) with device-code sign-in allowed. Tested with Codex 0.169.0 against a real account.
 
 ### A service of your own
 
