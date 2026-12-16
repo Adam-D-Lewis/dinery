@@ -30,7 +30,7 @@ impl Daemon {
         let (mut others, mut cpus) = (0, 0);
         let all = self.workspaces.lock().unwrap();
         for w in all.values() {
-            if crate::admission::holds_memory(w.state) && &w.id != except {
+            if self.holds(w) && &w.id != except {
                 others += 1;
                 cpus += w.policy.cpus;
             }

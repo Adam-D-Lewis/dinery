@@ -164,7 +164,7 @@ impl Daemon {
             let t = self.memory.lock().unwrap();
             let now = Instant::now();
             all.values()
-                .filter(|w| crate::admission::holds_memory(w.state))
+                .filter(|w| self.holds(w))
                 .map(|w| {
                     let name = w.id.sandbox_name();
                     let latest = t.latest(&name).unwrap_or(0);
@@ -205,7 +205,7 @@ impl Daemon {
             let t = self.memory.lock().unwrap();
             let now = Instant::now();
             all.values()
-                .filter(|w| crate::admission::holds_memory(w.state))
+                .filter(|w| self.holds(w))
                 .map(|w| self.memory_of(&t, w, now))
                 .collect()
         };
@@ -238,7 +238,7 @@ impl Daemon {
     fn memory_of(&self, t: &Tracker, w: &Workspace, now: Instant) -> SandboxMemory {
         let limit = crate::admission::Budget::cost(w.policy.memory_mib);
         let name = w.id.sandbox_name();
-        let live = crate::admission::holds_memory(w.state);
+        let live = self.holds(w);
         SandboxMemory {
             reserved_mib: match live {
                 true => reserved(limit, t.peak(&name, now)),
@@ -258,7 +258,7 @@ impl Daemon {
         let t = self.memory.lock().unwrap();
         let now = Instant::now();
         all.values()
-            .filter(|w| &w.id != except && crate::admission::holds_memory(w.state))
+            .filter(|w| &w.id != except && self.holds(w))
             .map(|w| {
                 let m = self.memory_of(&t, w, now);
                 Holder {

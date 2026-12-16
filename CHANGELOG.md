@@ -4,6 +4,7 @@ All notable changes to dine are listed here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+- **Fixed:** after dined restarted (an update, a crash), sandboxes whose VMs had gone down were refused for memory and left failed, although the machine had room: each counted every other down sandbox at its full size before any of them booted. A sandbox whose VM is down now holds no memory until admission takes its boot, and one that must come back but finds no room waits, shown restarting, and starts as soon as memory frees.
 - **Fixed:** a sandbox could show as failed while `dine logs` said it had not failed. Two ways of failing kept no failure log: a VM that went down too often in 30 minutes, and a sandbox the dined that came back after a restart or update could not start (such as no memory to back it). Both now keep the log with the reason, as every other failure does.
 - **Fixed:** a sandbox holding a GitHub credential failed to start again (after a pause, a restart or a grant) once something in it had run `gh auth setup-git`, with "Use a regexp, --add or --replace-all to change credential.https://github.com.helper". dine now replaces every helper for github.com with its own at each start, and git refusing to set it no longer fails the start.
 

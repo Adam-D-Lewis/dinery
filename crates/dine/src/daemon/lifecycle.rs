@@ -37,8 +37,21 @@ fn first_sentence(text: &str) -> &str {
 
 /// How long dined waits for a resumed agent to wait for input.
 const NUDGE_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
-/// How often a sandbox waiting for memory pressure to ease tries again.
-const PRESSURE_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+/// How often a sandbox waiting for memory (`wait_for_memory`) tries again.
+const MEMORY_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Admission's refusal of a sandbox that fits this machine on its own:
+/// what others hold, or memory pressure, keeps it out for now.
+#[derive(Debug)]
+pub(super) struct NoRoomNow(String);
+
+impl std::fmt::Display for NoRoomNow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoRoomNow {}
 
 /// Longest prompt dined accepts, so workspace lists stay small.
 const MAX_PROMPT: usize = 32 * 1024;
@@ -853,16 +866,56 @@ impl Daemon {
         let holders = self.holders(all, id);
         if self.pressure() == dine_proto::MemoryPressure::High {
             let used: u32 = holders.iter().filter_map(|h| h.used_mib).sum();
-            anyhow::bail!(
+            return Err(NoRoomNow(format!(
                 "{} is under memory pressure (its sandboxes use {} of the {} it gives them, or tasks wait for memory): no sandbox boots until it eases, which dine works on by pausing idle sandboxes. Try again in a minute, or stop a sandbox.",
                 self.name(),
                 crate::resize::size(used),
                 crate::resize::size(budget.available_mib())
-            );
+            ))
+            .into());
         }
         budget
             .admit(&self.name(), &holders, memory_mib)
-            .map_err(anyhow::Error::msg)
+            .map_err(|why| match budget.admit(&self.name(), &[], memory_mib) {
+                Ok(()) => NoRoomNow(why).into(),
+                Err(_) => anyhow::Error::msg(why),
+            })
+    }
+
+    /// Whether sandbox `w` holds memory now: it is live, and its VM runs or
+    /// admission took its boot.
+    pub(super) fn holds(&self, w: &Workspace) -> bool {
+        crate::admission::holds_memory(w.state) && !self.unadmitted.lock().unwrap().contains(&w.id)
+    }
+
+    /// Before dined starts any sandbox again: each one it had live whose VM
+    /// is down holds nothing until admission takes its boot, so the first
+    /// to boot are never refused over memory the rest only would hold.
+    pub(super) async fn note_down_vms(&self) {
+        let live: Vec<Workspace> = self
+            .workspaces
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|w| matches!(w.state, SandboxState::Running | SandboxState::Restarting))
+            .cloned()
+            .collect();
+        for w in live {
+            let Ok(msb) = self.msb_for(&w) else { continue };
+            // A VM whose state is not known counts as it did.
+            if matches!(msb.state(&w.id.sandbox_name()).await, Ok(s) if s != VmState::Running) {
+                self.unadmitted.lock().unwrap().insert(w.id.clone());
+            }
+        }
+    }
+
+    /// Sandbox `id`, which must come back, waits for memory instead of
+    /// failing: shown restarting, holding nothing, and tried again until
+    /// admission takes it.
+    fn wait_for_memory(self: &Arc<Self>, id: &WorkspaceId, why: Resume, detail: String) {
+        self.unadmitted.lock().unwrap().insert(id.clone());
+        self.set_state(id, SandboxState::Restarting, Some(detail));
+        self.resume_later(id.clone(), why, MEMORY_RETRY);
     }
 
     /// Marks sandbox `id` Restarting, saying `detail`, if the host can back
@@ -875,6 +928,7 @@ impl Daemon {
             anyhow::bail!("no workspace {id}");
         };
         self.admit(&all, id, memory)?;
+        self.unadmitted.lock().unwrap().remove(id);
         let w = all.get_mut(id).expect("checked above");
         w.state = SandboxState::Restarting;
         w.detail = Some(detail.to_owned());
@@ -895,6 +949,7 @@ impl Daemon {
     /// is finished so the snapshot is never used again over newer work.
     async fn adopt_running(self: Arc<Self>, w: &Workspace) {
         let id = &w.id;
+        self.unadmitted.lock().unwrap().remove(id);
         match self
             .msb
             .adopt(&id.sandbox_name(), w.policy.memory_mib)
@@ -1053,15 +1108,12 @@ impl Daemon {
         // or dined found it down) waits for it to ease instead of failing.
         let comes_back = matches!(why, Resume::Crash | Resume::Reconcile | Resume::NewRules);
         if comes_back && self.pressure() == dine_proto::MemoryPressure::High {
-            self.set_state(
+            self.wait_for_memory(
                 id,
-                SandboxState::Restarting,
-                Some(
-                    "waiting for this machine's memory pressure to ease before starting it again"
-                        .into(),
-                ),
+                why,
+                "waiting for this machine's memory pressure to ease before starting it again"
+                    .into(),
             );
-            self.resume_later(id.clone(), why, PRESSURE_RETRY);
             return Ok(None);
         }
         let detail = match why {
@@ -1069,8 +1121,15 @@ impl Daemon {
             Resume::NewRules => "restarting to pick up new rules",
             _ => "starting the sandbox",
         };
-        self.admit_boot(id, detail)?;
-        Ok(Some(w))
+        match self.admit_boot(id, detail) {
+            Ok(()) => Ok(Some(w)),
+            Err(e) if comes_back && e.is::<NoRoomNow>() => {
+                let detail = format!("waiting for memory to start it again: {e:#}");
+                self.wait_for_memory(id, why, detail);
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// The rest of `resume`, holding the sandbox's lock until it is up or

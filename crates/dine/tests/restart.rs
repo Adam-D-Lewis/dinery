@@ -292,3 +292,113 @@ async fn files_for_a_new_sandbox_are_placed_after_a_restart_mid_creation() {
         "the prompt names the file: {events:?}"
     );
 }
+
+/// What `dine ls` lists: each sandbox's state and detail, and what this
+/// machine's live sandboxes hold against what it gives them.
+async fn listed(w: &World) -> (Vec<dine_proto::WorkspaceInfo>, dine_proto::MachineMemory) {
+    match w.d.request(dine_proto::Request::List).await {
+        dine_proto::Response::Workspaces {
+            workspaces,
+            memory: Some(m),
+            ..
+        } => (workspaces, m),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Sandboxes whose VMs went down with dined, more of them than the dined
+/// that comes back can hold at their full size (none measured yet): the
+/// ones that fit start, the others wait instead of failing, nothing is
+/// ever held past the machine's limit, and the waiting ones start as
+/// soon as memory frees.
+#[tokio::test]
+async fn sandboxes_dined_cannot_all_start_after_its_restart_wait_for_memory_instead_of_failing() {
+    use dine_proto::SandboxState;
+    let mut w = World::start_with(vec![
+        ("DINE_SANDBOX_MEMORY".into(), "512M".into()),
+        ("DINE_MEMORY_RESERVE".into(), "0M".into()),
+        ("DINE_IDLE_PAUSE".into(), "off".into()),
+    ]);
+    w.add_credential();
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let id =
+            w.d.new_agent(&[WIDGET, PROMPT, "--agent", "claude", "--cred", "anthropic"]);
+        w.wait_running(&id).await;
+        ids.push(id);
+    }
+    // Room for two of the three at their full size (1 GiB each).
+    w.d.set_env("DINE_MEMORY_CAP", "2600M");
+    let vms: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            w.msb
+                .join("vms")
+                .join(id.workspace.sandbox_name())
+                .join("status")
+        })
+        .collect();
+    w.d.crash_and_restart_after(|_| {
+        for v in &vms {
+            std::fs::write(v, "stopped").unwrap();
+        }
+    });
+    let state = |ws: &[dine_proto::WorkspaceInfo], id: &dine_proto::AgentId| {
+        ws.iter().find(|x| x.id == id.workspace).unwrap().clone()
+    };
+    // Two start; the third waits. None fails, and what is held never
+    // passes what the machine gives.
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let waiting = loop {
+        let (ws, m) = listed(&w).await;
+        assert!(m.held_mib <= m.available_mib, "{m:?}\n{ws:#?}");
+        for id in &ids {
+            let x = state(&ws, id);
+            assert_ne!(x.state, SandboxState::Failed, "{x:?}\n{}", w.d.log());
+        }
+        let running: Vec<_> = ids
+            .iter()
+            .filter(|id| state(&ws, id).state == SandboxState::Running)
+            .collect();
+        if running.len() == 2 {
+            let rest = ids.iter().find(|id| !running.contains(id)).unwrap();
+            let x = state(&ws, rest);
+            if x.state == SandboxState::Restarting
+                && x.detail
+                    .as_deref()
+                    .is_some_and(|d| d.contains("waiting for memory"))
+            {
+                break rest.clone();
+            }
+        }
+        assert!(Instant::now() < deadline, "{ws:#?}\n{}", w.d.log());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    // Still waiting a while later, not failed.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let (ws, _) = listed(&w).await;
+    assert_eq!(
+        state(&ws, &waiting).state,
+        SandboxState::Restarting,
+        "{}",
+        w.d.log()
+    );
+    // Memory frees: the waiting one starts.
+    let other = ids.iter().find(|id| **id != waiting).unwrap();
+    let r =
+        w.d.request(dine_proto::Request::Stop {
+            workspace: other.workspace.clone(),
+        })
+        .await;
+    assert_eq!(r, dine_proto::Response::Ok);
+    let deadline = Instant::now() + Duration::from_secs(40);
+    loop {
+        let (ws, m) = listed(&w).await;
+        assert!(m.held_mib <= m.available_mib, "{m:?}");
+        if state(&ws, &waiting).state == SandboxState::Running {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{ws:#?}\n{}", w.d.log());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}

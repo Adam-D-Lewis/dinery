@@ -220,6 +220,9 @@ pub struct Daemon {
     calls: crate::calls::Store,
     /// Each sandbox's last failure, in full (`fail`).
     failures: crate::failure::Logs,
+    /// Sandboxes in a live state whose VM is down and whose boot admission
+    /// has not taken yet (`holds`): they hold no memory until it does.
+    unadmitted: Mutex<std::collections::HashSet<WorkspaceId>>,
     /// This machine's own settings (`crate::machine`), for new sandboxes.
     machine: Mutex<dine_proto::MachineSettings>,
     machine_path: PathBuf,
@@ -459,6 +462,7 @@ pub async fn run(
         artifacts: crate::artifacts::Store::new(paths.data.join("artifacts")),
         calls: crate::calls::Store::new(paths.data.join("calls")),
         failures: crate::failure::Logs::new(paths.data.join("failures")),
+        unadmitted: Mutex::default(),
         repo_lists: crate::github::RepoLists::open(paths.data.join("github-repos.json")),
         pulls: crate::pulls::Pulls::open(paths.data.join("github-pulls.json")),
         avatars: avatar::Cache::new(github.clone())?,
@@ -753,6 +757,7 @@ pub async fn run(
         d.identity.public(),
         paths.socket.display()
     );
+    d.note_down_vms().await;
     let ids: Vec<WorkspaceId> = d.workspaces.lock().unwrap().keys().cloned().collect();
     for id in ids {
         tokio::spawn(d.clone().reconcile(id));

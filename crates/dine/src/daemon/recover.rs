@@ -357,6 +357,8 @@ impl Daemon {
             self.fail(id, &anyhow::anyhow!(why)).await;
             return;
         }
+        // Its VM is down: it holds nothing until admission takes its boot.
+        self.unadmitted.lock().unwrap().insert(id.clone());
         self.set_state(
             id,
             SandboxState::Restarting,
