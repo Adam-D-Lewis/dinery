@@ -6,6 +6,8 @@ use crate::sandbox::{Arch, As, Backend};
 
 /// Bump the member name whenever the recipe changes.
 pub const BASE: &str = "dine-base:v11";
+/// uid and gid of `dine`, the user agents run as in a sandbox.
+pub const AGENT_ID: u32 = 1001;
 /// What starts the recipe's lines on how long each part took, which dined
 /// logs.
 const TOOK: &str = "dine-base: ";
@@ -465,7 +467,7 @@ fn script(arch: Arch) -> String {
 quiet() {{ \"$@\" >/tmp/build.log 2>&1 || {{ tail -40 /tmp/build.log >&2; exit 1; }}; }}
 t0=$(date +%s)
 took() {{ echo \"{TOOK}$1 $(( $(date +%s) - t0 )) s\"; t0=$(date +%s); }}
-useradd -m -u 1001 -s /bin/bash dine
+useradd -m -u {AGENT_ID} -s /bin/bash dine
 echo force-unsafe-io > /etc/dpkg/dpkg.cfg.d/dine-base-build
 quiet apt-get update
 took apt-lists

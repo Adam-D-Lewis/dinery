@@ -203,12 +203,13 @@ fn mounts_become_volume_flags_and_bad_paths_are_refused() {
     .unwrap();
     let a = restore_args(&p, &Reach::default());
     assert!(
-        a.windows(2).any(|w| w == ["-v", "/srv/data:/mnt/data:ro"]),
+        a.windows(2)
+            .any(|w| w == ["-v", "/srv/data:/mnt/data:ro,uid=1001,gid=1001"]),
         "{a:?}"
     );
     assert!(
         a.windows(2)
-            .any(|w| w == ["-v", "/srv/cache:/workspace/cache"]),
+            .any(|w| w == ["-v", "/srv/cache:/workspace/cache:uid=1001,gid=1001"]),
         "{a:?}"
     );
     let p = apply(
