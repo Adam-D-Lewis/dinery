@@ -542,6 +542,137 @@ fn the_antigravity_sign_in_writes_agys_token_file_with_only_the_placeholder() {
     assert_ne!(again["token"]["refresh_token"].as_str().unwrap(), rt);
 }
 
+/// A ChatGPT (Codex) connection's boot step writes `~/.codex/auth.json` from
+/// the placeholder, with the real id_token and account id in plain and a
+/// dummy refresh token, mode 0600, `auth_mode` chatgpt and no API key.
+#[test]
+fn the_chatgpt_sign_in_writes_codex_auth_json_from_the_placeholder() {
+    let k = CREDENTIALS
+        .iter()
+        .find(|k| k.env == "CODEX_CHATGPT_OAUTH_TOKEN")
+        .expect("a sign-in for ChatGPT (Codex) connections");
+    assert_eq!(k.headers, ["Authorization"]);
+    let home = std::env::temp_dir().join(format!("dine-codex-login-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let placeholder = "$MSB_DINE_SECRET_0123456789abcdef";
+    let id_token = "aGVhZGVy.cGF5bG9hZA.c2ln";
+    let run = || {
+        std::process::Command::new("sh")
+            .args(["-c", k.login.expect("a boot step")])
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", "/usr/bin:/bin")
+            .env("CODEX_CHATGPT_OAUTH_TOKEN", placeholder)
+            .env("CODEX_CHATGPT_ID_TOKEN", id_token)
+            .env("CODEX_CHATGPT_ACCOUNT_ID", "acct-123")
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(run());
+    let file = home.join(".codex/auth.json");
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(v["auth_mode"], "chatgpt");
+    assert!(v["OPENAI_API_KEY"].is_null(), "no API key in ChatGPT mode");
+    assert_eq!(
+        v["tokens"]["id_token"], id_token,
+        "the real id_token, parsed locally"
+    );
+    assert_eq!(v["tokens"]["access_token"], placeholder);
+    assert_eq!(v["tokens"]["account_id"], "acct-123");
+    assert_eq!(
+        v["tokens"]["oauth_provenance"]["issuer"],
+        "https://auth.openai.com"
+    );
+    assert_eq!(
+        v["tokens"]["oauth_provenance"]["client_id"],
+        "app_EMoamEEZ73f0CkXaXp7hrann"
+    );
+    let rt = v["tokens"]["refresh_token"].as_str().unwrap();
+    assert!(rt.starts_with("dine-holds-the-refresh-token-"), "{rt}");
+    assert!(v["last_refresh"].as_str().unwrap().ends_with('Z'));
+
+    // A sign-in made by hand (no dummy marker) is the owner's: left alone.
+    std::fs::write(&file, r#"{"OPENAI_API_KEY":"sk-by-hand"}"#).unwrap();
+    assert!(run());
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        r#"{"OPENAI_API_KEY":"sk-by-hand"}"#,
+        "a hand-made sign-in is not overwritten"
+    );
+}
+
+/// Codex is told to force ChatGPT login only when the sandbox holds a
+/// ChatGPT connection, so a sandbox with only an OpenAI API key is unaffected.
+#[test]
+fn codex_forces_chatgpt_login_only_with_a_chatgpt_connection() {
+    let codex = presets::find("codex").unwrap();
+    let cfg = codex
+        .files
+        .iter()
+        .find(|f| f.path == ".codex/config.toml")
+        .unwrap();
+    let m = dine_proto::MachineSettings::default();
+    let with = |envs: &[&str]| {
+        let facts = presets::Sandbox {
+            envs: envs.iter().map(|e| e.to_string()).collect(),
+            workspaces: vec!["/workspace".into()],
+        };
+        cfg.contents.render_for(&m, &facts).unwrap().into_owned()
+    };
+    assert!(with(&["CODEX_CHATGPT_OAUTH_TOKEN"]).contains(r#"forced_login_method = "chatgpt""#));
+    assert!(!with(&["OPENAI_API_KEY"]).contains("forced_login_method"));
+    assert!(!with(&[]).contains("forced_login_method"));
+    // The Chrome MCP server is always configured.
+    assert!(with(&[]).contains("mcp_servers.playwright"));
+}
+
+/// The OpenAI API-key boot step does not run `codex login` when a ChatGPT
+/// connection is also granted, so it never clobbers the ChatGPT `auth.json`.
+#[test]
+fn the_openai_login_is_skipped_when_a_chatgpt_connection_is_held() {
+    let k = CREDENTIALS
+        .iter()
+        .find(|k| k.env == "OPENAI_API_KEY")
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("dine-openai-login-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // A stub `codex` that records it was invoked.
+    let marker = dir.join("ran");
+    std::fs::write(
+        dir.join("codex"),
+        format!("#!/bin/sh\ncat >/dev/null\ntouch {}\n", marker.display()),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir.join("codex"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |chatgpt: Option<&str>| {
+        let _ = std::fs::remove_file(&marker);
+        let mut c = std::process::Command::new("sh");
+        c.args(["-c", k.login.unwrap()])
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+            .env("OPENAI_API_KEY", "sk-key");
+        if let Some(v) = chatgpt {
+            c.env("CODEX_CHATGPT_OAUTH_TOKEN", v);
+        }
+        assert!(c.status().unwrap().success());
+        marker.exists()
+    };
+    assert!(run(None), "with no ChatGPT connection, codex login runs");
+    assert!(
+        !run(Some("$MSB_DINE_SECRET_0123456789abcdef")),
+        "with a ChatGPT connection, codex login is skipped"
+    );
+}
+
 /// agy uses its Gemini API key only with `"modelProvider":"gemini"`, and
 /// with that setting it refuses to start without the key. So the setting
 /// is written only when the sandbox holds a Gemini key; with a Google
