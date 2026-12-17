@@ -178,11 +178,10 @@ fn a_title_cannot_add_headers_and_non_ascii_is_encoded() {
 #[test]
 fn html_shows_titles_as_text_never_markup() {
     let m = parse(&compose(
-        &[notice(
-            "n",
-            EventKind::Finished,
-            "<script>alert(1)</script>",
-        )],
+        &[
+            notice("n", EventKind::Finished, "<script>alert(1)</script>"),
+            notice("o", EventKind::Finished, "other"),
+        ],
         &env(),
     ));
     assert!(!m.html.contains("<script>"));
@@ -350,4 +349,22 @@ fn an_untrusted_markdown_message_keeps_its_notice_and_stays_inert() {
         "{}",
         m.html
     );
+}
+
+#[test]
+fn one_notice_does_not_repeat_its_subject_but_a_digest_or_own_subject_names_each() {
+    let m = parse(&compose(&[message("Body.")], &env()));
+    assert!(!m.html.contains("Nightly digest"), "{}", m.html);
+    assert!(m.html.contains("On lab."));
+    let mut e = env();
+    e.subject = Some("Weekly");
+    let m = parse(&compose(&[message("Body.")], &e));
+    assert!(m.html.contains("Nightly digest"), "{}", m.html);
+    let ns = [
+        message("One."),
+        notice("b", EventKind::RunFailed, "nightly"),
+    ];
+    let m = parse(&compose(&ns, &env()));
+    assert!(m.html.contains("Nightly digest") && m.html.contains("nightly failed"));
+    assert_eq!(m.html.matches(">Open in dine<").count(), 2, "{}", m.html);
 }

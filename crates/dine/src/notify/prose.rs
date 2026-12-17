@@ -15,8 +15,8 @@ pub const LINK: &str = "dl";
 pub const RULE: &str = "dr";
 
 pub const MONO: &str = "ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace";
-const ACCENT: &str = "#2d4fc0";
-const LINE: &str = "#e3e6ea";
+pub const ACCENT: &str = "#2d4fc0";
+pub const LINE: &str = "#e3e6ea";
 const CODE_BG: &str = "#f3f4f6";
 
 /// `md` as a run of HTML blocks.
@@ -45,9 +45,7 @@ pub fn html(md: &str) -> String {
                 out.push_str(&esc(&md[range]));
                 skip = 1;
             }
-            Event::Start(Tag::CodeBlock(_)) => out.push_str(&format!(
-                    "<pre class=\"{CODE}\" style=\"margin:0 0 16px;padding:12px 14px;background:{CODE_BG};border:1px solid {LINE};border-radius:8px;font-family:{MONO};font-size:13px;line-height:1.5;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere\">"
-            )),
+            Event::Start(Tag::CodeBlock(_)) => out.push_str(&pre()),
             Event::End(TagEnd::CodeBlock) => out.push_str("</pre>"),
             Event::Start(Tag::TableHead) => {
                 in_head = true;
@@ -58,7 +56,7 @@ pub fn html(md: &str) -> String {
                 out.push_str("</tr>");
             }
             Event::Start(Tag::TableCell) => out.push_str(&format!(
-                "<{} style=\"padding:6px 10px;border:1px solid {LINE};text-align:left;vertical-align:top{}\">",
+                "<{} class=\"{RULE}\" style=\"padding:6px 10px;border:1px solid {LINE};text-align:left;vertical-align:top{}\">",
                 cell(in_head),
                 if in_head { ";font-weight:600" } else { "" }
             )),
@@ -85,6 +83,17 @@ pub fn html(md: &str) -> String {
     out
 }
 
+/// Text shown as it is, in monospace: a code block.
+pub fn code_block(text: &str) -> String {
+    format!("{}{}</pre>", pre(), esc(text))
+}
+
+fn pre() -> String {
+    format!(
+        "<pre class=\"{CODE}\" style=\"margin:0 0 16px;padding:12px 14px;background:{CODE_BG};border:1px solid {LINE};border-radius:8px;font-family:{MONO};font-size:13px;line-height:1.5;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere\">"
+    )
+}
+
 fn cell(head: bool) -> &'static str {
     if head { "th" } else { "td" }
 }
@@ -103,7 +112,7 @@ fn open(t: Tag) -> String {
             )
         }
         Tag::BlockQuote(_) => format!(
-            "<blockquote class=\"{MUTED}\" style=\"margin:0 0 16px;padding:0 0 0 14px;border-left:3px solid {LINE};color:#5d6570\">"
+            "<blockquote class=\"{MUTED} {RULE}\" style=\"margin:0 0 16px;padding:0 0 0 14px;border-left:3px solid {LINE};color:#5d6570\">"
         ),
         Tag::List(Some(1)) => "<ol style=\"margin:0 0 16px;padding:0 0 0 24px\">".into(),
         Tag::List(Some(n)) => {
@@ -112,7 +121,7 @@ fn open(t: Tag) -> String {
         Tag::List(None) => "<ul style=\"margin:0 0 16px;padding:0 0 0 24px\">".into(),
         Tag::Item => "<li style=\"margin:0 0 6px\">".into(),
         Tag::Table(_) => format!(
-            "<table role=\"presentation\" cellpadding=\"0\" cellspacing=\"0\" style=\"border-collapse:collapse;margin:0 0 16px;font-size:14px;border:1px solid {LINE}\">"
+            "<table role=\"presentation\" class=\"{RULE}\" cellpadding=\"0\" cellspacing=\"0\" style=\"border-collapse:collapse;margin:0 0 16px;font-size:14px;border:1px solid {LINE}\">"
         ),
         Tag::TableRow => "<tr>".into(),
         Tag::Emphasis => "<em>".into(),
