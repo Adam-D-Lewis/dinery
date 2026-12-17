@@ -385,3 +385,29 @@ async fn dine_pull_no_session_does_not_read_the_session_folder() {
     );
     assert!(!root.join("home/.claude").exists());
 }
+
+/// `dine pull --save FILE` writes FILE whole or not at all: when dined
+/// cannot make the pack, no file is left, and a file already there stays.
+#[tokio::test]
+async fn dine_pull_save_leaves_no_file_when_the_pack_fails() {
+    let w = World::start_with(Vec::new());
+    let (id, _sid, root) = sandbox_with_appledouble(&w).await;
+    let file = root.join("pack.sh");
+    let out = dine_pull(&w, &id, &root, &["nope", "--save", file.to_str().unwrap()]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("no project nope"),
+        "{out:?}"
+    );
+    assert!(!file.exists(), "{out:?}");
+    assert_eq!(
+        std::fs::read_dir(&root).unwrap().count(),
+        1,
+        "only home/ is left"
+    );
+
+    std::fs::write(&file, "mine\n").unwrap();
+    let out = dine_pull(&w, &id, &root, &["--save", file.to_str().unwrap()]);
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine\n");
+}

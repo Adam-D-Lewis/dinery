@@ -42,11 +42,19 @@ pub async fn pull(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let fetched = fetch(paths, &workspace, project, no_session, haves, &file).await;
+    // Whole or not at all: the pack goes to a file beside `file` first.
+    anyhow::ensure!(
+        !file.exists(),
+        "{} already exists: name a new file",
+        file.display()
+    );
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let part = file.with_file_name(format!(".{name}.{}.partial", std::process::id()));
+    let fetched = fetch(paths, &workspace, project, no_session, haves, &part)
+        .await
+        .and_then(|()| Ok(std::fs::rename(&part, &file)?));
     if let Err(e) = fetched {
-        if save.is_none() {
-            let _ = std::fs::remove_file(&file);
-        }
+        let _ = std::fs::remove_file(&part);
         return Err(e);
     }
     if save.is_some() {
