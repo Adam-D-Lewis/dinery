@@ -28,7 +28,7 @@ The swap on microVMs is microsandbox's code, which dine already trusts with ever
 
 ### The others, for the record
 
-Checked on 2026-12-17, and not needed once microsandbox's own engine fits.
+Checked on 2026-12-17, and not needed once microsandbox's own engine fits. dine already has its gVisor backend; only the credential proxy was missing, so the measure was what fills that gap, not what replaces the backend.
 
 | Candidate | Licence, upkeep | Why not |
 | --- | --- | --- |
@@ -36,6 +36,11 @@ Checked on 2026-12-17, and not needed once microsandbox's own engine fits.
 | [mitmproxy](https://github.com/mitmproxy/mitmproxy) | MIT, Python, very active, 11 advisories in OSV (request smuggling among them). | Workable with a script, but a second swap implementation with different rules from msb's, plus a Python runtime as root on every gVisor host. |
 | [Envoy](https://www.envoyproxy.io/docs/envoy/latest/configuration/http/http_filters/credential_injector_filter) `credential_injector` | Apache-2.0, C++, very active. | Injects a configured value into `Authorization` whatever the request carried; does not replace a placeholder, covers one header. Needs certificates made in advance per host and per-sandbox listeners through xDS. |
 | Squid `ssl-bump` | GPL-2.0, C++, maintained; a long record of memory-safety bugs (43 Ubuntu 22.04 advisories in OSV; the 2023 audit that listed 35 issues). | Can add or remove a header, not replace part of one (needs ICAP or eCAP). |
+| [agvisor](https://github.com/cr-sbarbouche/agvisor) | MIT (on GitHub; PyPI lists none), Python, 0.3.0 of 2026-12-12, one author. | A whole gVisor wrapper over the `docker` CLI, which dine's own backend already is. Its allowlist and injection proxy runs under `runc`, outside gVisor, parsing the sandbox's bytes, with the credentials in that container's environment; the sandbox reaches it as `HTTPS_PROXY`, so code that ignores the variable simply has no network. |
+| mitmproxy placeholder swap, as in [discord-ai-agent PR 497](https://github.com/Slokh/discord-ai-agent/pull/497) (after paradigmxyz/centaur's iron-proxy) | Merged 2026-10-19. | The same pattern as here (swap only inside verified TLS to the matching host, private addresses refused, the sandbox's network allows only the proxy and DNS), built from Kubernetes NetworkPolicy and a shared mitmproxy. The PR itself lists DNS through kube-dns as unfiltered. dine has no Kubernetes on these machines, and the swap would be a second implementation beside msb's. |
+| [kubernetes-sigs/agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox) | Apache-2.0, Go, very active. | Its credential example (a model gateway) gives each run a short-lived **token of its own** to present to the gateway: a usable credential inside the sandbox, which dine's rule forbids. |
+| [OpenSandbox](https://github.com/opensandbox-group/OpenSandbox) (Alibaba) egress | Apache-2.0, Go, very active. | Its egress component (`components/egress`: nftables, a transparent mitmproxy, a credential vault) is part of its own sandbox platform and server; taking it means mitmproxy and Python plus a second policy system. |
+| [awesome-agent-runtime-security](https://github.com/bureado/awesome-agent-runtime-security) | A list. | Most entries with "secrets isolation" (matchlock, coop, shuru, agentcage, greyproxy, Cleanroom, SPACE) do the same placeholder swap at a host proxy, each inside its own runtime. microsandbox is the one dine already runs, and the only one whose engine takes a gVisor namespace's frames as they are. |
 | dine's own egress proxy (`egress/`), extended | In the tree. | It already takes a gVisor sandbox's traffic (redirect mode) and can end TLS. But it would be a second swap, written anew, to keep in step with msb's (Basic auth, HTTP/2, WebSockets, header rules). Started and dropped for microsandbox's. |
 
 ## How it fits together
@@ -53,7 +58,7 @@ flowchart LR
 
 For each gVisor sandbox, when the flag is on:
 
-1. **The namespace has no link to the host.** dined makes the sandbox's network namespace (as now) and one veth pair inside it: `eth0`, which gVisor's network stack takes over, and `dnet`, with no address. There is no veth to the host, no forwarding and no NAT for it. Checksum offload is off on both ends (frames the Linux stack sends on a veth otherwise carry checksums the engine cannot check).
+1. **The namespace has no link to the host.** dined makes the sandbox's network namespace (as now) and one veth pair inside it: `eth0`, which gVisor's network stack takes over, and `dnet`, with no address. There is no veth to the host, no forwarding and no NAT for it. runsc runs these sandboxes with `--gso=false`: with gVisor's segmentation offload on, its frames leave with checksums left for the device to fill in, which the engine drops (measured: every connection timed out until it was off).
 2. **dined opens the socket.** As root, from a thread that joins the sandbox's namespace, dined opens an `AF_PACKET` socket bound to `dnet`. The socket stays in that namespace after the thread leaves it.
 3. **dined starts `dine-net`** for that sandbox, as an unprivileged user (`nobody`), with that socket as its only inherited descriptor and its settings on stdin: the secrets (values included), the CA's certificate and key, and the sandbox's name. Nothing of it goes on disk or in arguments. `dine-net` hands the CA key to the engine through a memory-only file (`memfd`), installs the ring crypto provider, starts the engine, prints the guest's MAC, address and gateway as one JSON line, and then only moves frames between the socket and the engine.
 4. **dined sets `eth0`** to that MAC, address and default route, and the guest's `/etc/resolv.conf` to the gateway (the engine's DNS). Then it boots the gVisor container in the namespace, as now.
@@ -67,6 +72,7 @@ For each gVisor sandbox, when the flag is on:
 | Swapped only for the credential's hosts | msb's engine, by verified TLS server name | the same engine, the same rules |
 | Only in the credential's header (Basic auth included) | `header_fields` | the same |
 | A placeholder elsewhere | passes unchanged (`passthrough: *`), so an agent's conversation that quotes one still reaches its model | the same |
+| A placeholder elsewhere is logged | no: msb's passthrough is silent | no, the same. Logging it would mean blocking it (the engine logs only what it blocks), which breaks an agent whose conversation quotes a placeholder: the reason dine set `passthrough: *`. With the audit wired (below), the connection itself is logged. |
 | The upstream is the real host | the engine checks the host's certificate | the same |
 | No way around the proxy | the VM's only network device is the engine | the namespace's only way out is `dnet`, read by the engine; the host kernel has no address there; gVisor's own raw sockets reach only `eth0` |
 | Raw TCP and UDP, DNS to any server | through the engine's policy; DNS answered by the engine | the same |

@@ -396,6 +396,33 @@ fn staging_unpacks_both_binaries_into_their_own_directory() {
 }
 
 #[test]
+fn staging_also_unpacks_dine_net_when_the_build_has_it() {
+    let dir = scratch("stage-net");
+    let src = dir.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    for f in ["dine", "dine-guest", "dine-net"] {
+        std::fs::write(src.join(f), f.as_bytes()).unwrap();
+    }
+    let tarball = dir.join("in.tar.gz");
+    assert!(
+        Command::new("tar")
+            .arg("-C")
+            .arg(&src)
+            .args(["-czf"])
+            .arg(&tarball)
+            .args(["dine", "dine-guest", "dine-net"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let to = apply::stage(&dir.join("lib"), COMMIT, &tarball).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let m = std::fs::metadata(to.join("dine-net")).unwrap();
+    assert_eq!(m.permissions().mode() & 0o777, 0o755);
+    assert_eq!(std::fs::read(to.join("dine-net")).unwrap(), b"dine-net");
+}
+
+#[test]
 fn old_releases_are_pruned_but_never_the_running_or_previous_one() {
     let dir = scratch("prune");
     let lib = dir.join("lib");

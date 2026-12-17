@@ -1,0 +1,30 @@
+# dine-net: microsandbox's network engine for one gVisor sandbox
+# (docs/design/credential-proxy.md). Its own workspace and lockfile: the
+# engine turns on rustls with a second crypto back-end and brings
+# microsandbox's VMM crates, none of which may reach the `dine` binary.
+[workspace]
+
+[package]
+name = "dine-net"
+version = "0.2.1"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+# The same release as the msb dine installs (scripts/install.sh.in).
+microsandbox-network = "=0.7.15"
+microsandbox-types = "=0.7.15"
+# The crypto provider every TLS config of dine uses (X25519MLKEM768 first).
+dine-tls = { path = "../dine-tls" }
+tokio = { version = "=1.54.1", features = ["rt-multi-thread"] }
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.157"
+libc = "=0.2.191"
+tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.23", features = ["env-filter"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

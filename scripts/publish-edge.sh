@@ -2,7 +2,7 @@
 # Publishes one build of main to the `edge` release, which self-update
 # reads (docs/deploy.md). Run by CI's publish job:
 #   publish-edge.sh <stage dir> <commit> <serial>
-# <stage dir> holds release/dine, release/dine-guest and dist/ (the web
+# <stage dir> holds release/dine, release/dine-guest, release/dine-net and dist/ (the web
 # app). Uploads dine-<commit>-x86_64-linux.tar.gz and
 # dine-web-<commit>.tar.gz first and the signed dine-update.json that names
 # them last, so a machine never reads a description of files not there
@@ -18,8 +18,11 @@ trap 'rm -rf "$out"' EXIT
 
 bins=$out/dine-$commit-x86_64-linux.tar.gz
 web=$out/dine-web-$commit.tar.gz
-chmod 755 "$stage/release/dine" "$stage/release/dine-guest"
-tar -C "$stage/release" -czf "$bins" --owner=0 --group=0 --mtime=@0 dine dine-guest
+# dine-net: gVisor machines' network (docs/design/credential-proxy.md).
+files=(dine dine-guest)
+[ -f "$stage/release/dine-net" ] && files+=(dine-net)
+(cd "$stage/release" && chmod 755 "${files[@]}")
+tar -C "$stage/release" -czf "$bins" --owner=0 --group=0 --mtime=@0 "${files[@]}"
 tar -C "$stage/dist" -czf "$web" --owner=0 --group=0 --mtime=@0 .
 "$here/release-manifest.sh" edge "$commit" "$serial" "$version" "$bins" "$web" >"$out/dine-update.json"
 

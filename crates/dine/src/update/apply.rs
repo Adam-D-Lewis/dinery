@@ -68,6 +68,9 @@ pub fn apply(
     Outcome { ok: false, detail }
 }
 
+/// The gVisor sandboxes' network program, beside dine in a build.
+pub const NET_BIN: &str = "dine-net";
+
 /// Unpacks a build's tarball into `lib/dine-<commit>`, whole or not at all.
 pub fn stage(lib: &Path, commit: &str, tarball: &Path) -> Result<PathBuf, String> {
     use std::os::unix::fs::PermissionsExt;
@@ -94,7 +97,25 @@ pub fn stage(lib: &Path, commit: &str, tarball: &Path) -> Result<PathBuf, String
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
-    for f in ["dine", "dine-guest"] {
+    // dine-net (gVisor machines' network, docs/design/credential-proxy.md)
+    // is in builds from when it existed; a build without it stages as before.
+    let net = std::process::Command::new("tar")
+        .arg("-xzf")
+        .arg(tarball)
+        .arg("-C")
+        .arg(&tmp)
+        .args(["--no-same-owner", NET_BIN])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+        && std::fs::symlink_metadata(tmp.join(NET_BIN)).is_ok_and(|m| m.is_file());
+    if !net {
+        let _ = std::fs::remove_file(tmp.join(NET_BIN));
+    }
+    for f in ["dine", "dine-guest"]
+        .into_iter()
+        .chain(net.then_some(NET_BIN))
+    {
         std::fs::set_permissions(tmp.join(f), std::fs::Permissions::from_mode(0o755))
             .map_err(|e| e.to_string())?;
     }
