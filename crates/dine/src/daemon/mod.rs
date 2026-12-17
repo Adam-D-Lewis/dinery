@@ -88,6 +88,8 @@ pub struct Daemon {
     msb: Backend,
     /// The Sprites API client and the token it was made with.
     sprites: Mutex<Option<(String, Arc<crate::sprites::Sprites>)>>,
+    /// The CA gVisor sandboxes trust for dine-net, once read (`net_ca`).
+    net_ca: std::sync::OnceLock<crate::gvisor_net::Ca>,
     guest_bin: PathBuf,
     /// The build of `guest_bin` (`rollout`); None when it cannot be read.
     guest_build: Option<String>,
@@ -455,6 +457,7 @@ pub async fn run(
     let d = Arc::new(Daemon {
         msb: Backend::from_env(),
         sprites: Mutex::default(),
+        net_ca: std::sync::OnceLock::new(),
         guest_build: rollout::build_of(&guest_bin)
             .map_err(|e| tracing::error!("reading {}: {e}", guest_bin.display()))
             .ok(),
@@ -1139,12 +1142,37 @@ impl Daemon {
             // traffic never passes this machine's egress proxy.
             return self.backend_of(w);
         }
-        let (_, env) = crate::policy::secret_args(&w.policy, &self.held_credentials(w)?)?;
+        let held = self.held_credentials(w)?;
+        if self.msb.net_engine() {
+            // A gVisor sandbox: its network is dine-net, which holds the
+            // values; nothing goes to the backend's environment.
+            let plan = crate::gvisor_net::NetPlan::new(
+                crate::policy::net_secrets(&w.policy, &held)?,
+                &self.net_ca()?,
+            );
+            return Ok(self.msb.with_net(Arc::new(plan)));
+        }
+        let (_, env) = crate::policy::secret_args(&w.policy, &held)?;
         let msb = self.msb.with_secrets(env);
         Ok(match self.net_audit_of(w)? {
             Some(a) => msb.with_audit(&a),
             None => msb,
         })
+    }
+
+    /// The CA gVisor sandboxes trust for dine-net: made once, kept sealed
+    /// in the data directory, its key handed only to dine-net.
+    pub(super) fn net_ca(&self) -> anyhow::Result<crate::gvisor_net::Ca> {
+        if let Some(ca) = self.net_ca.get() {
+            return Ok(ca.clone());
+        }
+        let bytes = self
+            .sealed
+            .read_or_make(&self.data_dir.join("gvisor-net-ca"), || {
+                Ok(serde_json::to_vec(&crate::gvisor_net::Ca::make()?)?)
+            })?;
+        let ca: crate::gvisor_net::Ca = serde_json::from_slice(&bytes)?;
+        Ok(self.net_ca.get_or_init(|| ca).clone())
     }
 
     /// Only the owning uid may use the Unix socket.

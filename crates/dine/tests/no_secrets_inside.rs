@@ -308,3 +308,75 @@ cases! {
     plugin_redis_login: "plugin-redis";
     plugin_redis_python_login: "plugin-redis-py";
 }
+
+/// gVisor with dine-net (`DINE_GVISOR_CREDS=1`,
+/// docs/design/credential-proxy.md): for every kind, either the grant is
+/// refused on gVisor and says why, or what the sandbox is given (the
+/// variables of every command dined runs there, and the CA certificate it
+/// trusts) holds placeholders only: no value, no refresh token, no client
+/// secret, no part of a split value, and not the CA's key. The values go
+/// to dine-net on its stdin; `scripts/e2e-dine-net.sh` and
+/// `scripts/e2e-gvisor-net.sh` check a real gVisor sandbox.
+#[test]
+fn a_gvisor_sandbox_with_dine_net_is_given_only_placeholders() {
+    use dine_proto::PolicyChange;
+    let ca = dine::gvisor_net::Ca::make().unwrap();
+    let key_body: String = ca
+        .key_pem
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .collect();
+    let (mut served, mut refused) = (Vec::new(), Vec::new());
+    for kind in common::secrets::CASES {
+        let (c, secrets) = case(kind);
+        let p = dine::policy::apply(
+            &Default::default(),
+            &PolicyChange::Grant {
+                credential: c.name.clone(),
+            },
+        )
+        .unwrap();
+        let n = match dine::policy::net_secrets(&p, std::slice::from_ref(&c)) {
+            Ok(n) => n,
+            Err(e) => {
+                let e = e.to_string();
+                assert!(e.contains("gVisor"), "{kind}: {e}");
+                assert!(!dine::policy::net_serves(&c), "{kind} refused: {e}");
+                refused.push(*kind);
+                continue;
+            }
+        };
+        assert!(dine::policy::net_serves(&c), "{kind}");
+        let plan = dine::gvisor_net::NetPlan::new(n, &ca);
+        let given = format!("{}\n{}", plan.guest_env().join("\n"), plan.ca_cert);
+        for s in &secrets {
+            assert!(
+                !given.contains(s.as_str()),
+                "{kind}: the sandbox is given a real value"
+            );
+        }
+        assert!(
+            !given.contains(&key_body),
+            "{kind}: the sandbox is given the CA key"
+        );
+        assert!(
+            given.contains("$MSB_DINE_SECRET_"),
+            "{kind}: no placeholder:\n{given}"
+        );
+        served.push(*kind);
+    }
+    // The header credentials are served; the brokered ones are not.
+    for k in ["github", "claude", "openai", "custom", "wiki"] {
+        assert!(served.contains(&k), "{k} is not served: {refused:?}");
+    }
+    for k in [
+        "ssh",
+        "kubernetes",
+        "aws",
+        "postgres",
+        "plugin-redis",
+        "cloudflare",
+    ] {
+        assert!(refused.contains(&k), "{k} is served: {served:?}");
+    }
+}

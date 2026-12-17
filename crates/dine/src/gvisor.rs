@@ -11,9 +11,10 @@
 //! - **Guest.** Commands run with `runsc exec`, whose stdin and stdout are
 //!   plain pipes, so terminals, tunnels and port polling work as on msb.
 //!
-//! What it cannot do yet is refused by `policy::gvisor_check`: credentials
-//! (there is no host proxy that swaps placeholders), mounts and per-host
-//! network rules.
+//! What it cannot do yet is refused by `policy::gvisor_check`: mounts,
+//! per-host network rules, and credentials unless `DINE_GVISOR_CREDS=1`,
+//! which gives each sandbox's namespace no link to the host and dine-net
+//! as its only way out (`gvisor_net`, docs/design/credential-proxy.md).
 
 use crate::sandbox::{As, GUEST_HOME, GUEST_USER, VmState, os, run_capped};
 use dine_proto::Policy;
@@ -87,6 +88,13 @@ pub struct Gvisor {
     /// Where the sandbox processes `runsc run` forks live: each sandbox in
     /// its own unit (see `units`).
     units: crate::units::Units,
+    /// Whether sandboxes' only network is dine-net, microsandbox's engine,
+    /// so they can be granted credentials (`DINE_GVISOR_CREDS=1`,
+    /// docs/design/credential-proxy.md).
+    creds: bool,
+    /// With `creds`: the sandbox's dine-net settings and guest variables
+    /// (`with_net`); a backend without one boots no sandbox.
+    net_plan: Option<Arc<crate::gvisor_net::NetPlan>>,
 }
 
 impl Gvisor {
@@ -110,6 +118,7 @@ impl Gvisor {
             .unwrap_or_else(|| "runsc".into());
         Gvisor {
             units: crate::units::Units::from_env(),
+            creds: std::env::var("DINE_GVISOR_CREDS").is_ok_and(|v| v == "1"),
             ..Gvisor::new(runsc, store)
         }
     }
@@ -120,7 +129,23 @@ impl Gvisor {
             store: store.into(),
             net: Arc::default(),
             units: crate::units::Units::Inline,
+            creds: false,
+            net_plan: None,
         }
+    }
+
+    /// The same backend, for a sandbox whose network is `plan`.
+    pub fn with_net(&self, plan: Arc<crate::gvisor_net::NetPlan>) -> Gvisor {
+        Gvisor {
+            net_plan: Some(plan),
+            ..self.clone()
+        }
+    }
+
+    /// Whether its sandboxes can be granted credentials: their network is
+    /// dine-net (`DINE_GVISOR_CREDS=1`).
+    pub fn creds(&self) -> bool {
+        self.creds
     }
 
     /// Where base layers and sandbox disks live.
@@ -152,9 +177,15 @@ impl Gvisor {
         // to a scratch layer gVisor throws away when the sandbox stops.
         c.arg("--root")
             .arg(self.store.join("run"))
-            .args(["--network=sandbox", "--overlay2=none"])
-            .kill_on_drop(true)
-            .stdin(Stdio::null());
+            .args(["--network=sandbox", "--overlay2=none"]);
+        // dine-net takes frames whole: with segmentation offload, gVisor's
+        // leave with checksums for a device to fill in, which it drops.
+        if self.creds {
+            c.arg("--gso=false");
+        }
+        // Extra global flags for runsc (`DINE_RUNSC_ARGS`), such as a
+        // platform; `--ignore-cgroups` where cgroups cannot be made.
+        c.args(extra_args()).kill_on_drop(true).stdin(Stdio::null());
         c
     }
 
@@ -257,8 +288,17 @@ impl Gvisor {
             ],
         )
         .await?;
-        std::fs::write(dir.join("resolv.conf"), resolv_conf())?;
-        self.net_up(name).await?;
+        if self.creds {
+            // Its only way out is dine-net, whose engine answers its DNS.
+            let guest = self.engine_up(name).await?;
+            std::fs::write(
+                dir.join("resolv.conf"),
+                format!("nameserver {}\n", guest.gateway),
+            )?;
+        } else {
+            std::fs::write(dir.join("resolv.conf"), resolv_conf())?;
+            self.net_up(name).await?;
+        }
         // The sandbox process inherits runsc's output and keeps it open for
         // as long as it runs, so the output goes to a file, never a pipe.
         let log = dir.join("runsc.log");
@@ -303,6 +343,7 @@ impl Gvisor {
         let _ = self.runsc(&os(&["kill", name, "KILL"]), short).await;
         let _ = self.runsc(&os(&["delete", "--force", name]), short).await;
         let _ = host("umount", &[&path_str(&self.dir(name).join("rootfs"))]).await;
+        crate::gvisor_net::down(&self.dir(name));
         // Deleting the namespace deletes both ends of its link.
         let _ = host("ip", &["netns", "delete", name]).await;
     }
@@ -316,7 +357,7 @@ impl Gvisor {
         Ok(())
     }
 
-    fn exec_args(name: &str, who: As, cwd: Option<&str>, extra: &[&str]) -> Vec<OsString> {
+    fn exec_args(&self, name: &str, who: As, cwd: Option<&str>, extra: &[&str]) -> Vec<OsString> {
         let mut a = os(&["exec"]);
         a.extend(os(extra));
         let (user, home) = match who {
@@ -328,12 +369,16 @@ impl Gvisor {
             As::Root => "root",
             As::Agent => GUEST_USER,
         };
+        let net = self.net_plan.iter().flat_map(|p| p.guest_env());
         for e in [
             PATH.to_owned(),
             "LANG=C.UTF-8".into(),
             format!("HOME={home}"),
             format!("USER={user_name}"),
-        ] {
+        ]
+        .into_iter()
+        .chain(net)
+        {
             a.extend(["--env".into(), e.into()]);
         }
         a.push(name.into());
@@ -347,7 +392,7 @@ impl Gvisor {
         argv: &[&str],
         timeout: Option<Duration>,
     ) -> anyhow::Result<String> {
-        let mut a = Self::exec_args(name, who, None, &[]);
+        let mut a = self.exec_args(name, who, None, &[]);
         a.extend(os(argv));
         self.runsc(&a, timeout).await
     }
@@ -360,7 +405,7 @@ impl Gvisor {
         cwd: &str,
         argv: &[String],
     ) -> anyhow::Result<()> {
-        let mut a = Self::exec_args(name, who, Some(cwd), &["--detach"]);
+        let mut a = self.exec_args(name, who, Some(cwd), &["--detach"]);
         a.extend(argv.iter().map(OsString::from));
         // runsc leaves a process behind that waits for the job, holding
         // whatever stdout it was given: hand it nothing to hold.
@@ -380,7 +425,7 @@ impl Gvisor {
     }
 
     pub fn exec_stream(&self, name: &str, who: As, argv: &[&str]) -> std::io::Result<Child> {
-        let mut a = Self::exec_args(name, who, None, &[]);
+        let mut a = self.exec_args(name, who, None, &[]);
         a.extend(os(argv));
         self.cmd()
             .args(a)
@@ -441,6 +486,23 @@ impl Gvisor {
         Ok(())
     }
 
+    /// With `creds`: the sandbox's namespace, holding nothing but the
+    /// veth pair dine-net reads (`gvisor_net::up`). No link to the host.
+    async fn engine_up(&self, name: &str) -> anyhow::Result<crate::gvisor_net::Guest> {
+        let plan = self.net_plan.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("{name}: no network settings for dine-net; it cannot boot without them")
+        })?;
+        host("ip", &["netns", "add", name]).await?;
+        crate::gvisor_net::up(
+            name,
+            &Path::new("/run/netns").join(name),
+            &self.dir(name),
+            plan,
+            async |a: &[&str]| host("ip", a).await,
+        )
+        .await
+    }
+
     fn base_dir(&self) -> PathBuf {
         self.store
             .join("base")
@@ -468,11 +530,16 @@ impl Gvisor {
         let lowers: Vec<PathBuf> = (0..n).rev().map(|i| layers.join(i.to_string())).collect();
         self.new_disk(builder, &lowers)?;
         progress("installing the agents into the base image");
+        // With dine-net, the builder's network holds no credential.
+        let me = match self.creds {
+            true => self.with_net(Arc::new(crate::gvisor_net::NetPlan::empty())),
+            false => self.clone(),
+        };
         let built = async {
-            self.boot(builder, &Policy::default()).await?;
-            self.exec_limited(builder, As::Root, &["sh", "-c", script], None)
+            me.boot(builder, &Policy::default()).await?;
+            me.exec_limited(builder, As::Root, &["sh", "-c", script], None)
                 .await?;
-            self.stop(builder).await
+            me.stop(builder).await
         }
         .await;
         if let Err(e) = built {
@@ -732,6 +799,13 @@ async fn host(program: &str, args: &[&str]) -> anyhow::Result<String> {
     let mut c = Command::new(program);
     c.args(args).kill_on_drop(true).stdin(Stdio::null());
     run_capped(c, program, &os(args), Some(Duration::from_secs(30)), None).await
+}
+
+/// `DINE_RUNSC_ARGS`, split on spaces: global flags runsc gets on every call.
+fn extra_args() -> Vec<String> {
+    std::env::var("DINE_RUNSC_ARGS")
+        .map(|v| v.split_whitespace().map(str::to_owned).collect())
+        .unwrap_or_default()
 }
 
 fn path_str(p: &Path) -> String {

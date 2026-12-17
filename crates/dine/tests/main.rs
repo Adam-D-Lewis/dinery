@@ -109,6 +109,7 @@ mod guest_rollout;
 mod guest_services;
 mod gvisor;
 mod gvisor_e2e;
+mod gvisor_net_e2e;
 mod gws_import;
 mod handoff;
 mod handoff_http;

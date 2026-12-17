@@ -713,6 +713,23 @@ impl Daemon {
     /// Points the hosts dine's API guard stands in for (only those the
     /// sandbox holds a token of) at the guest's loopback, and has the guest
     /// trust the guard; with none, takes both away again.
+    /// A gVisor sandbox whose network is dine-net trusts dine-net's CA
+    /// (its certificate only), in the system bundle every tool reads.
+    pub(super) async fn trust_net_ca(&self, msb: &Backend, w: &Workspace) -> anyhow::Result<()> {
+        if !msb.net_engine() {
+            return Ok(());
+        }
+        let ca = self.net_ca()?;
+        msb.exec_input(
+            &w.id.sandbox_name(),
+            As::Root,
+            &crate::gvisor_net::TRUST_CA,
+            ca.cert_pem.as_bytes(),
+        )
+        .await?;
+        Ok(())
+    }
+
     pub(super) async fn write_guard_files(
         &self,
         msb: &Backend,

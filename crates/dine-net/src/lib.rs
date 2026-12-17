@@ -41,9 +41,13 @@ pub fn engine_config(
 ) -> Result<NetworkConfig, String> {
     use microsandbox_types::{HostPattern, SecretEntry, SecretSubstitution};
     let mut c = NetworkConfig::default();
-    c.tls.enabled = true;
-    c.tls.intercept_ca.cert_path = Some(ca_cert.to_path_buf());
-    c.tls.intercept_ca.key_path = Some(ca_key.to_path_buf());
+    // With no secret there is nothing to swap: TLS passes through unread,
+    // as for an msb sandbox with no credential.
+    if !s.secrets.is_empty() {
+        c.tls.enabled = true;
+        c.tls.intercept_ca.cert_path = Some(ca_cert.to_path_buf());
+        c.tls.intercept_ca.key_path = Some(ca_key.to_path_buf());
+    }
     for x in &s.secrets {
         // A value in every header could be echoed back to the sandbox by
         // a service that reflects one; a value for any host is no rule.
@@ -172,6 +176,13 @@ pub fn run(settings: Settings, packet: std::os::fd::RawFd) -> Result<(), String>
     println!("{}", serde_json::to_string(&guest).expect("plain data"));
     use std::io::Write;
     let _ = std::io::stdout().flush();
+    // dined reads that one line and lets go of the pipe: nothing more may
+    // be written to it.
+    if let Ok(null) = std::fs::File::options().write(true).open("/dev/null") {
+        use std::os::fd::AsRawFd;
+        // SAFETY: replaces descriptor 1 with /dev/null.
+        unsafe { libc::dup2(null.as_raw_fd(), 1) };
+    }
     let wake = backend.raw_socket_fd();
     let mut buf = vec![0u8; 65536 + HDR];
     loop {
@@ -304,5 +315,12 @@ mod tests {
         .err()
         .unwrap();
         assert!(err.contains("no host"), "{err}");
+    }
+
+    #[test]
+    fn with_no_secret_it_ends_no_tls_and_needs_no_ca() {
+        let c = engine_config(&settings(vec![]), Path::new("/c"), Path::new("/k")).unwrap();
+        assert!(!c.tls.enabled);
+        assert_eq!(c.tls.intercept_ca.cert_path, None);
     }
 }

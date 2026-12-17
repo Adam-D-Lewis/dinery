@@ -157,6 +157,34 @@ impl Backend {
         }
     }
 
+    /// The same backend, for a gVisor sandbox whose network is dine-net's
+    /// `plan` (`DINE_GVISOR_CREDS=1`). msb and Sprites take none.
+    pub fn with_net(&self, plan: std::sync::Arc<crate::gvisor_net::NetPlan>) -> Backend {
+        match self {
+            Backend::Gvisor(g) => Backend::Gvisor(g.with_net(plan)),
+            other => other.clone(),
+        }
+    }
+
+    /// Whether its sandboxes' network is dine-net (gVisor with
+    /// `DINE_GVISOR_CREDS=1`).
+    pub fn net_engine(&self) -> bool {
+        matches!(self, Backend::Gvisor(g) if g.creds())
+    }
+
+    /// Refuses credentials of policy `p` (from `vault`) this backend cannot
+    /// keep out of the sandbox; `check` refuses the rest.
+    pub fn check_credentials(
+        &self,
+        p: &Policy,
+        vault: &[crate::vault::Credential],
+    ) -> Result<(), PolicyError> {
+        match self.net_engine() {
+            true => crate::policy::net_secrets(p, vault).map(|_| ()),
+            false => Ok(()),
+        }
+    }
+
     /// The same backend, sending the sandbox's traffic through the egress
     /// proxy (`MsbCli::with_audit`).
     pub fn with_audit(&self, audit: &NetAudit) -> Backend {
@@ -180,7 +208,7 @@ impl Backend {
         crate::policy::fleet_check(p)?;
         match self {
             Backend::Msb(_) => Ok(()),
-            Backend::Gvisor(_) => crate::policy::gvisor_check(p),
+            Backend::Gvisor(g) => crate::policy::gvisor_check(p, g.creds()),
             Backend::Sprite(_) => crate::policy::sprite_check(p),
         }
     }
@@ -193,6 +221,15 @@ impl Backend {
     ) -> crate::policy::DefaultCredentials {
         match self {
             Backend::Msb(_) => crate::policy::default_credentials(vault, sign_ins),
+            // dine-net: those it can serve.
+            Backend::Gvisor(g) if g.creds() => {
+                let served: Vec<crate::vault::Credential> = vault
+                    .iter()
+                    .filter(|c| crate::policy::net_serves(c))
+                    .cloned()
+                    .collect();
+                crate::policy::default_credentials(&served, sign_ins)
+            }
             Backend::Gvisor(_) | Backend::Sprite(_) => crate::policy::DefaultCredentials {
                 granted: Vec::new(),
                 notes: Vec::new(),

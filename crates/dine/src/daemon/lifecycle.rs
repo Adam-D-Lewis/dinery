@@ -342,6 +342,7 @@ impl Daemon {
         // Fail now, not in the background, if a credential is missing or two
         // clash, or if this machine's backend cannot enforce the policy.
         secret_args(&policy, known)?;
+        backend.check_credentials(&policy, known)?;
         if let Err(e) = backend.check(&policy) {
             if chosen || policy.network == Default::default() {
                 return Err(e.into());
@@ -732,6 +733,7 @@ impl Daemon {
         msb.exec(&name, As::Root, &["sh", "-c", "chmod 755 /usr/local/bin/dine-guest && ln -sf dine-guest /usr/local/bin/dine && mkdir -p /run/dine && chown dine:dine /run/dine"]).await?;
         self.guest_dns(msb, w).await?;
         self.gvisor_net_audit(msb, w).await?;
+        self.trust_net_ca(msb, w).await?;
         self.apply_profile(msb, &name).await?;
         // How to delegate with `dine`, as a skill, only where it is allowed.
         self.write_guide(msb, w).await?;
@@ -1677,6 +1679,7 @@ impl Daemon {
             })
             .await?;
         secret_args(&policy, &granted)?;
+        self.msb.check_credentials(&policy, &granted)?;
         self.msb.check(&policy)?;
         check_mounts(&policy)?;
         if policy == w.policy {

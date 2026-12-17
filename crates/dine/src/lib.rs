@@ -45,6 +45,7 @@ pub mod github_api;
 pub mod github_app;
 pub mod grants;
 pub mod gvisor;
+pub mod gvisor_net;
 pub mod gws_import;
 pub mod handoff_auth;
 pub mod handoff_http;

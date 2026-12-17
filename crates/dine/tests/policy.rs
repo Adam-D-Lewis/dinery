@@ -824,10 +824,10 @@ fn gvisor_refuses_what_it_cannot_enforce_and_says_why() {
         },
     )
     .unwrap();
-    assert!(gvisor_check(&ok).is_ok(), "resources work on gVisor");
+    assert!(gvisor_check(&ok, false).is_ok(), "resources work on gVisor");
     let refused = |change: PolicyChange, words: &str| {
         let p = apply(&Policy::default(), &change).unwrap();
-        let err = gvisor_check(&p).unwrap_err().to_string();
+        let err = gvisor_check(&p, false).unwrap_err().to_string();
         assert!(err.contains(words) && err.contains("gVisor"), "{err}");
     };
     refused(
@@ -856,6 +856,104 @@ fn gvisor_refuses_what_it_cannot_enforce_and_says_why() {
         },
         "network rules",
     );
+}
+
+#[test]
+fn gvisor_with_its_credential_proxy_takes_credentials_and_still_refuses_the_rest() {
+    use dine::policy::gvisor_check;
+    let with = |change: PolicyChange| {
+        let p = apply(&Policy::default(), &change).unwrap();
+        gvisor_check(&p, true)
+    };
+    assert!(
+        with(PolicyChange::Grant {
+            credential: "github".into()
+        })
+        .is_ok()
+    );
+    let err = with(PolicyChange::Mount {
+        host: "/srv/data".into(),
+        guest: "/mnt/data".into(),
+        read_only: true,
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("host folders"), "{err}");
+    let err = with(PolicyChange::NetDeny {
+        host: "example.com".into(),
+    })
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("network rules"), "{err}");
+}
+
+#[test]
+fn a_gvisor_sandboxs_credentials_become_dine_nets_rules_and_the_guest_gets_placeholders() {
+    let vault = vec![Credential {
+        headers: s(&["Authorization"]),
+        ..cred("github", "GH_TOKEN", &["github.com", "api.github.com"])
+    }];
+    let p = apply(
+        &Policy::default(),
+        &PolicyChange::Grant {
+            credential: "github".into(),
+        },
+    )
+    .unwrap();
+    let n = dine::policy::net_secrets(&p, &vault).unwrap();
+    assert_eq!(n.secrets.len(), 1);
+    let x = &n.secrets[0];
+    assert_eq!(x.value, "value-of-github");
+    assert_eq!(x.hosts, s(&["github.com", "api.github.com"]));
+    assert_eq!(x.headers, s(&["Authorization"]));
+    assert_eq!(x.passthrough, s(&["*"]));
+    assert!(
+        x.placeholder.starts_with("$MSB_DINE_SECRET_"),
+        "{}",
+        x.placeholder
+    );
+    // The guest's variable holds the placeholder, and no variable a value.
+    assert!(
+        n.env
+            .contains(&("GH_TOKEN".to_string(), x.placeholder.clone()))
+    );
+    assert!(n.env.iter().all(|(_, v)| !v.contains("value-of-")));
+    assert!(
+        !format!("{n:?}").contains("value-of-"),
+        "no value in debug output"
+    );
+}
+
+#[test]
+fn credentials_dine_net_cannot_serve_are_refused_on_gvisor_and_say_why() {
+    let key = dine::ssh_key::PrivateKey::generate();
+    let vault = vec![
+        Credential {
+            name: "lab".into(),
+            env: dine::vault::SSH_ENV.into(),
+            value: key.to_value(),
+            ssh: Some(dine::vault::SshKey {
+                public: key.public_line(""),
+                hosts: s(&["lab.example.com"]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        cred("azure-mgmt", "AZURE_TOKEN", &["management.azure.com"]),
+    ];
+    for c in ["lab", "azure-mgmt"] {
+        let p = apply(
+            &Policy::default(),
+            &PolicyChange::Grant {
+                credential: c.into(),
+            },
+        )
+        .unwrap();
+        let err = dine::policy::net_secrets(&p, &vault)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(c) && err.contains("gVisor"), "{err}");
+    }
 }
 
 #[test]

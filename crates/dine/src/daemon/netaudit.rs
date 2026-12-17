@@ -44,7 +44,9 @@ impl Daemon {
         msb: &crate::sandbox::Backend,
         w: &Workspace,
     ) -> anyhow::Result<()> {
-        if !egress::enabled_on_gvisor() || self.msb.kind() != Kind::Gvisor {
+        // dine-net's sandboxes have no link to the host for it to log on.
+        if !egress::enabled_on_gvisor() || self.msb.kind() != Kind::Gvisor || self.msb.net_engine()
+        {
             return Ok(());
         }
         let Some(ip) = msb.link_addr(&w.id.sandbox_name()).await else {

@@ -30,19 +30,24 @@ pub enum PolicyError {
     Reserved(String),
     #[error("{0}")]
     BadNetwork(&'static str),
+    #[error(
+        "{0} cannot be granted on this machine: its sandboxes run with gVisor, where dine's credential proxy takes only credentials that go in a request header; SSH keys, clusters, databases, plug-ins, cloud accounts and Azure, Graph, Cloudflare and Antigravity tokens need a machine with KVM"
+    )]
+    NotOnGvisor(String),
 }
 
 /// What a backend cannot enforce yet, in its own words.
 struct Unenforceable {
-    credentials: &'static str,
+    /// None: credentials can be kept out of it.
+    credentials: Option<&'static str>,
     mounts: &'static str,
     network: &'static str,
 }
 
 fn refuse_unenforceable(p: &Policy, why: &Unenforceable) -> Result<(), PolicyError> {
     let n = &p.network;
-    if !p.credentials.is_empty() {
-        return Err(PolicyError::Unenforceable(why.credentials));
+    if let (false, Some(why)) = (p.credentials.is_empty(), why.credentials) {
+        return Err(PolicyError::Unenforceable(why));
     }
     if !p.mounts.is_empty() {
         return Err(PolicyError::Unenforceable(why.mounts));
@@ -53,15 +58,17 @@ fn refuse_unenforceable(p: &Policy, why: &Unenforceable) -> Result<(), PolicyErr
     Ok(())
 }
 
-/// What a gVisor sandbox cannot do yet. gVisor has no proxy that swaps a
-/// placeholder for the real value, so a credential would have to enter the
-/// sandbox, and dine never allows that. Host folders and per-host network
-/// rules are not built for it yet.
-pub fn gvisor_check(p: &Policy) -> Result<(), PolicyError> {
+/// What a gVisor sandbox cannot do yet. Without its credential proxy
+/// (`creds`, `DINE_GVISOR_CREDS=1`: dine-net, docs/design/credential-proxy.md)
+/// nothing swaps a placeholder for the real value, so a credential would
+/// have to enter the sandbox, and dine never allows that. Which kinds of
+/// credential the proxy takes is `net_secrets`'s to say. Host folders and
+/// per-host network rules are not built for it yet.
+pub fn gvisor_check(p: &Policy, creds: bool) -> Result<(), PolicyError> {
     refuse_unenforceable(
         p,
         &Unenforceable {
-            credentials: "this machine runs sandboxes with gVisor (it has no KVM), which cannot keep credentials out of the sandbox yet; start the agent with no credentials (`--no-creds`, or switch them off in the app)",
+            credentials: (!creds).then_some("this machine runs sandboxes with gVisor (it has no KVM), which cannot keep credentials out of the sandbox yet; start the agent with no credentials (`--no-creds`, or switch them off in the app)"),
             mounts: "this machine runs sandboxes with gVisor (it has no KVM), which cannot mount host folders yet",
             network: "this machine runs sandboxes with gVisor (it has no KVM), which has no per-host network rules yet: sandboxes reach the public internet and never the host or private networks",
         },
@@ -75,7 +82,9 @@ pub fn sprite_check(p: &Policy) -> Result<(), PolicyError> {
     refuse_unenforceable(
         p,
         &Unenforceable {
-            credentials: "Sprites run on Fly.io, where dine cannot keep credentials out of the sandbox yet; start the agent with no credentials (`--no-creds`, or switch them off in the app)",
+            credentials: Some(
+                "Sprites run on Fly.io, where dine cannot keep credentials out of the sandbox yet; start the agent with no credentials (`--no-creds`, or switch them off in the app)",
+            ),
             mounts: "Sprites run on Fly.io, on another computer, so they cannot mount host folders",
             network: "Sprites run on Fly.io and have no per-host network rules yet: they reach the public internet",
         },
@@ -621,6 +630,81 @@ pub fn credential_hosts(p: &Policy, vault: &[Credential]) -> Vec<String> {
         }
     }
     out
+}
+
+/// What dine-net (microsandbox's engine, run by dine for a gVisor sandbox:
+/// docs/design/credential-proxy.md) swaps in, and the guest's variables.
+pub struct NetSecrets {
+    pub secrets: Vec<NetSecret>,
+    /// (guest variable, placeholder or plain value), as msb's `--env`.
+    pub env: Vec<(String, String)>,
+}
+
+/// One secret rule as dine-net takes it (`dine_net::Secret`): msb's rule
+/// with its value.
+#[derive(Clone, serde::Serialize)]
+pub struct NetSecret {
+    pub name: String,
+    pub placeholder: String,
+    pub value: String,
+    pub hosts: Vec<String>,
+    pub headers: Vec<String>,
+    pub passthrough: Vec<String>,
+}
+
+// Hold real values, which are never printed.
+impl std::fmt::Debug for NetSecrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<&str> = self.secrets.iter().map(|s| s.name.as_str()).collect();
+        write!(f, "NetSecrets({names:?})")
+    }
+}
+
+/// Whether dine-net can serve credential `c`: a value in a header, for
+/// hosts dine's API guard does not stand in for.
+pub fn net_serves(c: &Credential) -> bool {
+    !c.brokered() && !c.hosts.iter().any(|h| crate::api_guard::guarded(h))
+}
+
+/// The rules msb would get for a sandbox with policy `p`, for dine-net
+/// instead, entry for entry. A credential dine-net cannot serve is refused:
+/// one used through dined's own proxies (SSH keys, clusters, databases,
+/// plug-ins, cloud accounts) or meant for a host dine's API guard stands in
+/// for, since gVisor sandboxes have no services pipe to them yet.
+pub fn net_secrets(p: &Policy, vault: &[Credential]) -> Result<NetSecrets, PolicyError> {
+    for name in &p.credentials {
+        let c = vault
+            .iter()
+            .find(|c| &c.name == name)
+            .ok_or_else(|| PolicyError::NoCredential(name.clone()))?;
+        if !net_serves(c) {
+            return Err(PolicyError::NotOnGvisor(plain_name(&c.name)));
+        }
+    }
+    let (rules, env) = generate_all(p, vault)?;
+    let secrets = rules
+        .secrets
+        .iter()
+        .map(|r| {
+            let value = env
+                .iter()
+                .find(|(n, _)| *n == r.name)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
+            NetSecret {
+                name: r.name.clone(),
+                placeholder: placeholder(&r.name),
+                value,
+                hosts: r.hosts.clone(),
+                headers: r.headers.clone(),
+                passthrough: r.passthrough.clone(),
+            }
+        })
+        .collect();
+    Ok(NetSecrets {
+        secrets,
+        env: rules.env,
+    })
 }
 
 /// Real credential values, as (variable, value), for msb's environment.
