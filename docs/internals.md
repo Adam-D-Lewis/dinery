@@ -22,7 +22,7 @@ Each choice below rests on a prototype run on a Linux x86_64 host with KVM and m
 | Can a sandbox reach the host? | No. Requests from the guest to the host LAN address, the gateway, the Docker bridge, the router and `169.254.169.254` all fail or get HTTP 403. The public internet works. |
 | Which sandbox changes apply live? | `msb modify` changes CPU, memory, environment and labels live. Published ports and secrets need a restart. Network rules and volumes are set at create time. |
 | Do terminals survive the client? | Yes. `msb exec -d -t` starts a runtime-owned job with a PTY that keeps running after the caller exits. |
-| How sandboxes share memory | Each sandbox runs in its own systemd scope with a `MemoryMax` of its size plus 512 MiB; `dined` never starts one past what the host backs (memory or cgroup limit, less a reserve), and promises up to four times the CPUs. Overcommitting memory once let one VM's OOM take `dined`'s unit and every VM down. [sandbox-units.md](notes/sandbox-units.md). |
+| How sandboxes share memory | Each sandbox runs in its own systemd scope with a `MemoryMax` of its size plus 512 MiB; `dined` never starts one past what the host backs (memory or cgroup limit, less a reserve), and promises up to four times the CPUs. Overcommitting memory once let one VM's OOM take `dined`'s unit and every VM down. Admission counts each sandbox at its measured working set: on Linux its unit's cgroup, on macOS (no cgroups) what `msb metrics` says its VM holds of the host. [sandbox-units.md](notes/sandbox-units.md). |
 | Memory on the dev host | The user's cgroup is capped at 3 GB. A sandbox above about 1.5 GB is killed by the OOM killer and shows `crashed`. |
 
 ## Components

@@ -284,6 +284,8 @@ pub struct Daemon {
     oauth_refreshing: tokio::sync::Mutex<()>,
     /// Each running sandbox's working set (`crate::memory`).
     memory: Mutex<crate::memory::Tracker>,
+    /// msb's latest reading of each running sandbox (`usage_loop`).
+    msb_samples: usage::Latest,
     /// How short the machine is of memory (`working_set_loop`).
     memory_pressure: Mutex<dine_proto::MemoryPressure>,
     /// The disk's biggest folders when it last was low, and whether the
@@ -565,6 +567,7 @@ pub async fn run(
         deliveries: Mutex::default(),
         oauth_refreshing: tokio::sync::Mutex::new(()),
         memory: Mutex::new(crate::memory::Tracker::from_env()),
+        msb_samples: Default::default(),
         memory_pressure: Mutex::default(),
         disk: Mutex::default(),
         presence: Default::default(),

@@ -124,6 +124,8 @@ pub struct Sample {
     /// What the guest reports it could still use (its `MemAvailable`).
     pub memory_available_mib: Option<u32>,
     pub cpu_milli: Option<u32>,
+    /// What the host holds for the VM (msb's `memory_host_resident_bytes`).
+    pub host_mib: Option<u32>,
 }
 
 impl Sample {
@@ -142,6 +144,13 @@ impl Sample {
             memory_limit_mib: Some(size_mib),
             ..self
         }
+    }
+
+    /// What this reading says the host holds for a VM of `size_mib`, for a
+    /// host with no cgroup per sandbox to read (macOS): what msb reports
+    /// the VM holds, else what its guest uses.
+    pub fn held_mib(self, size_mib: u32) -> Option<u32> {
+        self.host_mib.or(self.sized(size_mib).memory_mib)
     }
 }
 
@@ -177,6 +186,7 @@ pub fn msb_metric(line: &str) -> Option<(String, Sample)> {
                 .cpu_percent
                 .filter(|p| p.is_finite() && *p >= 0.0)
                 .map(|p| (p * 10.0).round() as u32),
+            host_mib: l.memory_host_resident_bytes.filter(|b| *b > 0).map(mib),
         },
     ))
 }

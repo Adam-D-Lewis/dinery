@@ -42,14 +42,15 @@ impl Daemon {
         let mut calm: Option<Instant> = None;
         loop {
             tick.tick().await;
-            let running: Vec<String> = self
+            let running: Vec<(String, u32)> = self
                 .workspaces
                 .lock()
                 .unwrap()
                 .values()
                 .filter(|w| w.state == SandboxState::Running)
-                .map(|w| w.id.sandbox_name())
+                .map(|w| (w.id.sandbox_name(), w.policy.memory_mib))
                 .collect();
+            let msb = self.msb_samples.clone();
             let gvisor = matches!(self.msb, crate::sandbox::Backend::Gvisor(_));
             let (read, psi) = tokio::task::spawn_blocking(move || {
                 let root = cgroup_root();
@@ -63,9 +64,10 @@ impl Daemon {
                     .and_then(crate::memory::manager_dir)
                     .and_then(|m| std::fs::read_to_string(m.join("memory.pressure")).ok())
                     .and_then(|t| Psi::parse(&t));
+                let at = Instant::now();
                 let read = running
                     .into_iter()
-                    .filter_map(|name| {
+                    .filter_map(|(name, size_mib)| {
                         let ws = match gvisor {
                             true => unit_working_set(&crate::gvisor::cgroup_dir(&name)).map(|b| {
                                 Sample {
@@ -73,7 +75,19 @@ impl Daemon {
                                     up: None,
                                 }
                             }),
-                            false => working_set(slice.as_deref()?, &name),
+                            // A host with no cgroup per sandbox (macOS):
+                            // what msb reports the VM holds.
+                            false => slice
+                                .as_deref()
+                                .and_then(|s| working_set(s, &name))
+                                .or_else(|| {
+                                    let held =
+                                        super::usage::fresh(&msb, &name, at)?.held_mib(size_mib)?;
+                                    Some(Sample {
+                                        mib: held,
+                                        up: None,
+                                    })
+                                }),
                         };
                         Some((name, ws?))
                     })

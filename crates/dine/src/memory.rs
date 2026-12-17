@@ -7,6 +7,8 @@
 //! (the unit's `memory.current` less the file cache the kernel can drop
 //! first) at its peak over the last half hour, plus headroom, never past
 //! its limit. A sandbox not measured long enough counts at its full limit.
+//! A host with no cgroup per sandbox (macOS) reads what msb says each VM
+//! holds of the host instead (`usage::Sample::held_mib`).
 //! Guests give freed memory back to the host on their own: microsandbox's
 //! VMs report free pages through their balloon device.
 

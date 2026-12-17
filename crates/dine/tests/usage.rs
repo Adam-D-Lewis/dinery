@@ -105,7 +105,8 @@ fn a_msb_metrics_line_gives_the_sandboxs_memory_in_use_and_cores() {
             memory_mib: Some(700),
             memory_limit_mib: Some(4096),
             memory_available_mib: Some(3242),
-            cpu_milli: Some(1375)
+            cpu_milli: Some(1375),
+            host_mib: Some(1024),
         }
     );
 }
@@ -147,6 +148,19 @@ fn unreported_guest_memory_falls_back_to_what_the_host_holds_for_it() {
     assert_eq!(msb_metric(&line).unwrap().1.memory_mib, Some(1024));
 }
 
+/// Where no cgroup per sandbox can be read (macOS), what msb says the VM
+/// holds of the host counts; without it, what its guest uses.
+#[test]
+fn what_the_host_holds_for_a_vm_is_msbs_resident_reading_else_the_guests_use() {
+    let (_, s) = msb_metric(MSB_LINE).unwrap();
+    assert_eq!(s.held_mib(4096), Some(1024));
+    let unreported = Sample {
+        host_mib: None,
+        ..s
+    };
+    assert_eq!(unreported.held_mib(4096), Some(4096 - 3242));
+}
+
 #[test]
 fn exited_sandboxes_and_other_lines_are_not_samples() {
     let line = MSB_LINE.replace(r#""state":"running""#, r#""state":"exited""#);
@@ -175,6 +189,7 @@ fn sandbox(id: &str, state: SandboxState, gb: u32, sample: Option<(u32, u32)>) -
             memory_limit_mib: None,
             memory_available_mib: None,
             cpu_milli: Some(cpu_milli),
+            host_mib: None,
         }),
     }
 }

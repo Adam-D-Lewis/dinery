@@ -19,7 +19,19 @@ pub const EVERY: Duration = Duration::from_secs(3);
 /// A sandbox msb has not reported on for this long has no sample.
 const STALE: Duration = Duration::from_secs(10);
 
-type Latest = Arc<Mutex<HashMap<String, (Sample, Instant)>>>;
+/// msb's latest reading of each running sandbox, by sandbox name, and when
+/// it came.
+pub(super) type Latest = Arc<Mutex<HashMap<String, (Sample, Instant)>>>;
+
+/// The reading of `latest` for sandbox `name` at `now`, unless stale.
+pub(super) fn fresh(latest: &Latest, name: &str, now: Instant) -> Option<Sample> {
+    latest
+        .lock()
+        .unwrap()
+        .get(name)
+        .filter(|(_, at)| now.duration_since(*at) < STALE)
+        .map(|(s, _)| *s)
+}
 
 impl Daemon {
     /// The latest sample, `None` until the first one.
@@ -104,7 +116,7 @@ impl Daemon {
     /// cgroups) read every `EVERY`.
     pub(super) async fn usage_loop(self: Arc<Self>) {
         let mut meter = CpuMeter::default();
-        let latest: Latest = Arc::default();
+        let latest = self.msb_samples.clone();
         let mut follow: Option<tokio::task::JoinHandle<()>> = None;
         let mut warned: Option<Instant> = None;
         let mut failed_sample: Option<Instant> = None;
@@ -298,6 +310,7 @@ fn gvisor_sample(m: &mut CpuMeter, name: &str, now: Instant) -> Option<Sample> {
         memory_mib: Some(memory_mib),
         memory_limit_mib: crate::usage::cgroup_limit_mib(&dir),
         memory_available_mib: None,
+        host_mib: None,
         cpu_milli: usec.and_then(|u| m.milli(name, u, now)),
     })
 }

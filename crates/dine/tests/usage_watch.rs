@@ -551,3 +551,58 @@ async fn a_live_resize_moves_the_limit_at_once_even_when_msb_reports_the_old_one
         "{events:?}"
     );
 }
+
+/// msb as on a Mac: the running sandbox's VM holds 1.5 GB of the host's
+/// memory (`memory_host_resident_bytes`), its guest says it uses 700 MB.
+fn stand_in_msb_on_a_mac(dir: &Path) -> PathBuf {
+    let line = format!(
+        r#"{{"name":"dine-{RUNNING}","state":"running","cpus":2,"timestamp":"2026-11-24T10:00:00+00:00","cpu_percent":1.0,"vcpu_time_ns":1,"memory_bytes":734003200,"memory_available_bytes":null,"memory_host_resident_bytes":1610612736,"memory_limit_bytes":4294967296,"disk_read_bytes":0,"disk_write_bytes":0,"net_rx_bytes":0,"net_tx_bytes":0,"upper_used_bytes":null,"upper_free_bytes":null,"upper_host_allocated_bytes":null,"uptime_secs":1.0}}"#
+    );
+    let script = format!(
+        "#!/bin/sh\ncase \"$1\" in\n  ls) echo '[{{\"name\":\"dine-{RUNNING}\",\"status\":\"running\"}}]' ;;\n  metrics) while :; do echo '{line}'; sleep 1; done ;;\n  *) exit 1 ;;\nesac\n"
+    );
+    let p = dir.join("msb");
+    std::fs::write(&p, script).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+/// A host with no cgroups (macOS) measures each sandbox from msb's own
+/// reading of what its VM holds, as Linux does from the sandbox's cgroup:
+/// `dine ls` says what sandboxes use, not 0 MB, and admission counts a
+/// measured sandbox at its use plus headroom, not its full size.
+#[tokio::test]
+async fn a_host_without_cgroups_measures_sandboxes_from_msb() {
+    let home = prepare();
+    let sock = home.join("dined.sock");
+    let no_cgroups = home.join("no-cgroups");
+    std::fs::create_dir_all(&no_cgroups).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_dine"))
+        .arg("daemon")
+        .env("DINE_HOME", &home)
+        .env("DINE_GUEST", home.join("no-guest"))
+        .env("DINE_BACKEND", "msb")
+        .env("DINE_MSB", stand_in_msb_on_a_mac(&home))
+        .env("MSB_HOME", &home)
+        .env("DINE_RELAY", "https://relay.example.net")
+        .env("DINE_CGROUP_ROOT", &no_cgroups)
+        .env("DINE_MEMORY_WARMUP", "0s")
+        .spawn()
+        .unwrap();
+    let _d = Dined(child, home.clone());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let m = loop {
+        let Response::Workspaces { memory, .. } = request(&sock, Request::List).await else {
+            panic!("not a list");
+        };
+        let m = memory.expect("this machine's memory");
+        if m.used_mib > 0 {
+            break m;
+        }
+        assert!(Instant::now() < deadline, "never measured: {m:?}");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    };
+    assert_eq!(m.used_mib, 1536, "what the VM holds of the host");
+    assert_eq!(m.held_mib, dine::memory::reserved(4096 + 512, Some(1536)));
+    assert!(m.held_mib < 4096 + 512, "{m:?}");
+}
