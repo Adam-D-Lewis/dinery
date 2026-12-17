@@ -40,9 +40,15 @@ dinery refuses to pause a sandbox, and says which agent and why, while:
 
 `dined` pauses a sandbox by itself after 2 hours with no activity: no status change, no typing, no terminal attached. A sandbox serving a port, or running something an agent left in the background, is not paused while that is work: while the sandbox uses more than a tenth of a CPU.
 
-Agents often leave things behind when their turn ends: a `python3 -m http.server`, a Chrome, a loop polling CI, a test service. Kept running, they hold the sandbox's memory for good. So once the whole sandbox has used under a tenth of a CPU for 15 minutes (`DINE_IDLE_STRAY`), what its idle agents left running counts as left over: the idle pause (and the pause for memory) goes ahead and ends it, and `dined`'s log names each process it ended. A build or a test run uses far more than a tenth of a CPU, so it keeps the sandbox running.
+Agents often leave things behind when their turn ends: a `python3 -m http.server`, a Chrome, a loop polling CI (`gh run watch`), a test service. Kept running, they hold the sandbox's memory for good. So once the whole sandbox has used under a tenth of a CPU for 15 minutes (`DINE_IDLE_STRAY`), what its idle agents left running counts as left over. A build or a test run uses far more than a tenth of a CPU, so it keeps the sandbox running.
+
+A sandbox whose agents' turns have all ended, and in which only left-over work runs, is paused as soon as it is left over and has had no activity for that long: after 15 minutes, not 2 hours, because that work would otherwise hold its memory for nothing. A sandbox whose idle agents left nothing running waits for the full idle time: it gives its page cache back after 10 minutes anyway (`DINE_IDLE_RECLAIM`), so it holds little more than its agents' own programs, and coming back from a pause costs a boot.
+
+What a pause ends is never lost from sight: `dined`'s log names each process, the pause keeps the list (`paused.ended` in `dine --json ls`), and each agent whose work was ended is told with the next message it gets through dine (`dine send`, the app's message box), before that message: what was stopped, so it can start again what it still needs. dine still never types into an agent on its own. Work an agent waits on in the foreground is never ended: a working agent keeps its sandbox running, whatever the CPU.
 
 The same rule decides every pause: `dine pause`, the idle pause, the pause for memory, the app's pause button, and the sandboxes a refusal for memory ("cannot back a sandbox of 8 GB ... dine pause X Y") offers. So a refusal only names sandboxes `dine pause` takes, and `dine pause` ends left-over work in a quiet sandbox, as the idle pause does; while that work still uses the CPU, it refuses and names it. `DINE_IDLE_STRAY=off` keeps every sandbox with left work or a port running.
+
+`dined` restarts with each update it installs. A restart does not start these clocks over: the idle time counts from the agents' last status change, which `dined` keeps, and the quiet time is read back from each sandbox's kept CPU readings ([vitals](usage.md)).
 
 Change the idle time with `DINE_IDLE_PAUSE` in `dined`'s environment (`90m`, `30s`; `off` turns it off), in a systemd drop-in:
 

@@ -41,6 +41,8 @@ pub(super) struct Presence {
     /// What its agents left running when their turns ended, as last seen
     /// (`Daemon::note_left`); `None`: not looked at since it started.
     pub(super) left: Option<Result<Vec<String>, String>>,
+    /// Its quiet stretch was read back from its vitals since dined started.
+    quiet_read: bool,
 }
 
 /// Why nothing is known yet of what a sandbox's agents left running.
@@ -118,6 +120,11 @@ impl Seen {
             .collect()
     }
 
+    /// Its agents left work running, as last seen.
+    fn has_left_work(&self, id: &WorkspaceId) -> bool {
+        matches!(self.left.get(id), Some(Ok(work)) if !work.is_empty())
+    }
+
     pub(super) fn check(&self, w: &Workspace, why: PauseReason) -> Result<(), String> {
         let (attached, busy) = self.presence.get(&w.id).cloned().unwrap_or_default();
         crate::pause::check(
@@ -158,16 +165,21 @@ impl Daemon {
         m.entry(id.clone()).or_default().active_ms = Some(super::now_ms());
     }
 
-    /// When sandbox `id` last had activity: dined's start at the earliest,
-    /// so a restart never pauses anything at once.
+    /// When sandbox `id` last had activity (`pause::last_active`): a dined
+    /// restart, which every installed update is, does not start its idle
+    /// time over.
     fn last_active(&self, id: &WorkspaceId) -> u64 {
-        let at = self
+        let seen = self
             .presence
             .lock()
             .unwrap()
             .get(id)
             .and_then(|p| p.active_ms);
-        at.unwrap_or(self.born_ms).max(self.born_ms)
+        let agents: Vec<Option<u64>> = self
+            .get(id)
+            .map(|w| w.agents.iter().map(|a| a.since).collect())
+            .unwrap_or_default();
+        crate::pause::last_active(seen, agents, self.born_ms)
     }
 
     /// A pause of `id` is under way.
@@ -236,11 +248,29 @@ impl Daemon {
         cpu_milli: Option<u32>,
         now_ms: u64,
     ) {
+        // The quiet stretch so far, read back from its kept vitals once
+        // after dined starts, so a restart does not start it over.
+        let unread = running
+            && cpu_milli.is_some()
+            && !self
+                .presence
+                .lock()
+                .unwrap()
+                .get(id)
+                .is_some_and(|p| p.quiet_read);
+        let history = match unread {
+            true => self.quiet_history(id, now_ms),
+            false => None,
+        };
         let mut m = self.presence.lock().unwrap();
         if !running && !m.contains_key(id) {
             return;
         }
         let p = m.entry(id.clone()).or_default();
+        if unread {
+            p.quiet_read = true;
+            p.quiet_ms = p.quiet_ms.or(history);
+        }
         p.quiet_ms = match running {
             true => crate::pause::quiet_since(p.quiet_ms, cpu_milli, now_ms),
             false => None,
@@ -249,6 +279,25 @@ impl Daemon {
         if !running {
             p.left = None;
         }
+    }
+
+    /// Since when sandbox `id` has been quiet by its kept vitals, looking
+    /// back over a little more than the stray time.
+    fn quiet_history(&self, id: &WorkspaceId, now_ms: u64) -> Option<u64> {
+        let back = self.idle_stray?.as_millis() as u64 + crate::pause::QUIET_GAP_MS;
+        let a = self
+            .vitals
+            .query(
+                id,
+                Some(now_ms.saturating_sub(back)),
+                Some(now_ms),
+                Some(5000),
+                now_ms,
+            )
+            .ok()?;
+        let readings: Vec<(u64, Option<u32>)> =
+            a.samples.iter().map(|v| (v.at_ms, v.cpu_milli)).collect();
+        crate::pause::quiet_since_history(&readings, now_ms)
     }
 
     /// Counts a terminal on `agent` (or another request, with `None`) in
@@ -392,7 +441,20 @@ impl Daemon {
         self.update(id, |w| {
             w.state = SandboxState::Stopped;
             w.detail = None;
-            w.paused = Some(Paused { at_ms, why });
+            let ws = w.id.clone();
+            for a in &mut w.agents {
+                let agent = AgentId {
+                    workspace: ws.clone(),
+                    index: a.index,
+                };
+                let of = crate::pause::ended_of(&ended, &agent.to_string());
+                a.ended_by_pause.extend(of);
+            }
+            w.paused = Some(Paused {
+                at_ms,
+                why,
+                ended: ended.clone(),
+            });
         });
         tracing::info!("{id}: paused ({why:?}); its disk is kept");
         Ok(())
@@ -456,12 +518,35 @@ impl Daemon {
                 .cloned()
                 .collect();
             for w in running {
-                let quiet = now.saturating_sub(self.last_active(&w.id)) >= after_ms;
-                if !quiet || seen.check(&w, PauseReason::Idle).is_err() {
+                // Not looked at since dined started: looked at now, rather
+                // than at the next watchdog pass.
+                let seen = match seen.left.contains_key(&w.id) {
+                    true => &seen,
+                    false => {
+                        self.look_at_left(&w).await;
+                        &self.seen()
+                    }
+                };
+                let still = now.saturating_sub(self.last_active(&w.id));
+                let quiet = still >= after_ms;
+                // Its agents' turns ended, and all that runs is what they
+                // left, quiet for the stray time: it holds memory for
+                // nothing, so it goes now rather than after the idle time.
+                let only_left_over = seen.left_over.contains(&w.id)
+                    && seen.has_left_work(&w.id)
+                    && self
+                        .idle_stray
+                        .is_some_and(|d| still >= d.as_millis() as u64);
+                if !(quiet || only_left_over) || seen.check(&w, PauseReason::Idle).is_err() {
                     continue;
                 }
                 match self.pause(&w.id, PauseReason::Idle).await {
-                    Ok(()) => tracing::info!("{}: no activity for {after:?}", w.id),
+                    Ok(()) if quiet => tracing::info!("{}: no activity for {after:?}", w.id),
+                    Ok(()) => tracing::info!(
+                        "{}: its agents idle, only what they left running in it, quiet for {:?}",
+                        w.id,
+                        self.idle_stray.unwrap_or_default()
+                    ),
                     Err(e) => tracing::debug!("{}: not paused: {e:#}", w.id),
                 }
             }

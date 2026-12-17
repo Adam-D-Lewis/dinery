@@ -358,3 +358,43 @@ fn work_is_left_over_after_the_stray_time_of_quiet() {
     assert!(!left_over(None, 61_000, stray));
     assert!(!left_over(Some(1_000), 10_000_000, None));
 }
+
+// A quiet stretch read back from a sandbox's kept vitals after a dined
+// restart: the run of quiet readings that ends now, cut by a busy reading,
+// an unmeasured one, or a gap longer than a restart leaves.
+#[test]
+fn a_quiet_stretch_is_read_back_from_history_up_to_a_busy_reading_or_a_long_gap() {
+    use dine::pause::{QUIET_GAP_MS, quiet_since_history};
+    let now = 1_000_000_000;
+    let quiet = [
+        (now - 9000, Some(10)),
+        (now - 6000, Some(20)),
+        (now - 3000, Some(5)),
+    ];
+    assert_eq!(quiet_since_history(&quiet, now), Some(now - 9000));
+    let busy_then = [
+        (now - 9000, Some(900)),
+        (now - 6000, Some(20)),
+        (now - 3000, Some(5)),
+    ];
+    assert_eq!(quiet_since_history(&busy_then, now), Some(now - 6000));
+    let gap = [(now - QUIET_GAP_MS - 9000, Some(10)), (now - 3000, Some(5))];
+    assert_eq!(quiet_since_history(&gap, now), Some(now - 3000));
+    assert_eq!(quiet_since_history(&[(now - 3000, None)], now), None);
+    assert_eq!(
+        quiet_since_history(&[(now - QUIET_GAP_MS - 1, Some(1))], now),
+        None
+    );
+    assert_eq!(quiet_since_history(&[], now), None);
+}
+
+// After a restart dined counts a sandbox's idle time from its agents' last
+// status change, which it keeps, not from its own start.
+#[test]
+fn the_last_activity_survives_a_restart_through_the_agents_status_changes() {
+    use dine::pause::last_active;
+    let born = 5000;
+    assert_eq!(last_active(None, [Some(1000), Some(2000)], born), 2000);
+    assert_eq!(last_active(Some(7000), [Some(2000)], born), 7000);
+    assert_eq!(last_active(None, [None], born), born);
+}

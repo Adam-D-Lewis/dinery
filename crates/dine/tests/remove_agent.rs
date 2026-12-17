@@ -24,6 +24,7 @@ fn agent(index: u32, harness: Harness, by: Option<&str>) -> Agent {
         instructions: None,
         effort: None,
         inbox: Vec::new(),
+        ended_by_pause: Vec::new(),
         turns: Default::default(),
     }
 }

@@ -133,6 +133,9 @@ impl Daemon {
                     .find(|m| m.id == id)
                     .map(|m| m.text.clone())
                     .unwrap_or_default();
+                // What a pause ended of its work, told with this message.
+                let told = a.ended_by_pause.clone();
+                let text = crate::pause::told_of_ended(&told, &text);
                 let (d, w) = (self.clone(), w.clone());
                 tokio::spawn(async move {
                     // A status after typing began is the agent taking it.
@@ -152,6 +155,7 @@ impl Daemon {
                                     m.delivered_ms = Some(at);
                                     m.answer_due = !answered;
                                 }
+                                b.ended_by_pause.retain(|e| !told.contains(e));
                             });
                             tracing::info!("{agent}: message {id} delivered");
                         }

@@ -39,6 +39,45 @@ pub fn quiet_since(since: Option<u64>, cpu_milli: Option<u32>, now_ms: u64) -> O
     }
 }
 
+/// A gap this long between two readings ends a quiet stretch read back
+/// from history (`quiet_since_history`): a dined restart leaves seconds,
+/// a stopped VM or dined down for long leaves more.
+pub const QUIET_GAP_MS: u64 = 2 * 60 * 1000;
+
+/// Since when a sandbox has been quiet by its kept readings `history`
+/// (Unix milliseconds and CPU, oldest first): the start of the run of
+/// quiet readings that ends with the newest, with no gap longer than
+/// `QUIET_GAP_MS` between them or after it, at `now_ms`. `None` when the
+/// newest reading is busy, unmeasured, or too old.
+pub fn quiet_since_history(history: &[(u64, Option<u32>)], now_ms: u64) -> Option<u64> {
+    let mut since = None;
+    let mut next = now_ms;
+    for &(at, cpu) in history.iter().rev() {
+        if next.saturating_sub(at) > QUIET_GAP_MS || !cpu.is_some_and(|c| c <= QUIET_CPU_MILLI) {
+            break;
+        }
+        since = Some(at);
+        next = at;
+    }
+    since
+}
+
+/// When a sandbox last had activity, as dined knows it after a restart:
+/// the latest of what it saw since (`seen_ms`) and its agents' last
+/// status changes (`agents_since`), which it keeps; dined's start
+/// (`born_ms`) only when it knows neither.
+pub fn last_active(
+    seen_ms: Option<u64>,
+    agents_since: impl IntoIterator<Item = Option<u64>>,
+    born_ms: u64,
+) -> u64 {
+    let kept = agents_since.into_iter().flatten().max();
+    match (seen_ms, kept) {
+        (None, None) => born_ms,
+        (a, b) => a.max(b).unwrap_or(born_ms),
+    }
+}
+
 /// Whether a sandbox quiet since `since` has been quiet for the stray time
 /// `stray` at `now_ms` (never when `stray` is off).
 pub fn left_over(since: Option<u64>, now_ms: u64, stray: Option<Duration>) -> bool {
@@ -175,6 +214,30 @@ pub fn check(f: &Facts, why: PauseReason) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// What agent `agent` (its id as text) had left running, of `ended`, the
+/// work a pause ended ("agent has work running: pid command line"), as
+/// "pid command line".
+pub fn ended_of(ended: &[String], agent: &str) -> Vec<String> {
+    let prefix = format!("{agent} has work running: ");
+    ended
+        .iter()
+        .filter_map(|e| e.strip_prefix(&prefix))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `text`, a message for an agent, after a note saying what of its work a
+/// pause of its sandbox ended (`ended`, as "pid command line"), when any.
+pub fn told_of_ended(ended: &[String], text: &str) -> String {
+    if ended.is_empty() {
+        return text.to_owned();
+    }
+    format!(
+        "[dine: while you were idle, this sandbox was paused to give its memory back, which stopped what you had left running in the background: {}. Start again whatever you still need.]\n\n{text}",
+        ended.join("; ")
+    )
 }
 
 /// The work an agent of `w` was in the middle of: a turn running, or a

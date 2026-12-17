@@ -741,6 +741,10 @@ pub struct Paused {
     /// Unix milliseconds.
     pub at_ms: u64,
     pub why: PauseReason,
+    /// What its agents had left running that the pause ended, as "agent
+    /// has work running: pid command line".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ended: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

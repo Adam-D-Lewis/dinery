@@ -265,14 +265,17 @@ async fn a_dined_restart_keeps_a_paused_sandbox_paused_and_does_not_boot_it() {
     assert_eq!(w.d.agent(&id).await.0.state, SandboxState::Running);
 }
 
+/// dined restarts on every update it installs, as often as every two
+/// minutes on a busy fleet: a restart must not start a sandbox's idle time
+/// over, or no sandbox would ever reach it. The idle time counts from its
+/// agents' last status change, which dined keeps.
 #[tokio::test]
-async fn a_sandbox_started_by_a_dined_restart_is_not_paused_at_once() {
-    let mut w = world("4s");
+async fn a_dined_restart_does_not_start_the_idle_time_over() {
+    let mut w = world("8s");
     let id = idle_agent(&w).await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
     w.d.crash_and_restart();
-    // Idle since before the restart, but dined counts from its own start.
-    stays_running(&w, &id, Duration::from_secs(2)).await;
+    let back = Instant::now();
     until(
         &w,
         "paused for idling",
@@ -280,6 +283,48 @@ async fn a_sandbox_started_by_a_dined_restart_is_not_paused_at_once() {
         async || paused(&w, &id).await == Some(PauseReason::Idle),
     )
     .await;
+    assert!(
+        back.elapsed() < Duration::from_secs(7),
+        "the idle time started over at the restart: {:?}",
+        back.elapsed()
+    );
+}
+
+/// The quiet stretch that makes left-over work left over survives a dined
+/// restart too: it is read back from the sandbox's kept vitals.
+#[tokio::test]
+async fn a_dined_restart_does_not_start_the_quiet_time_over() {
+    let mut w = World::start_with(vec![
+        ("DINE_IDLE_PAUSE".into(), "1h".into()),
+        ("DINE_IDLE_STRAY".into(), "10s".into()),
+        ("FAKE_MSB_METRICS".into(), "1".into()),
+        ("DINE_SANDBOX_MEMORY".into(), "512M".into()),
+        ("DINE_MEMORY_RESERVE".into(), "0M".into()),
+    ]);
+    w.add_credential();
+    let id = idle_agent(&w).await;
+    std::fs::write(w.guest(&id).parent().unwrap().join("cpu"), "1.0").unwrap();
+    std::fs::write(
+        session(&w, &id, ".busy"),
+        "4242 gh run watch 77 --exit-status\n",
+    )
+    .unwrap();
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    assert_eq!(paused(&w, &id).await, None, "{}", w.d.log());
+    w.d.crash_and_restart();
+    let back = Instant::now();
+    until(
+        &w,
+        "paused for left-over work",
+        Duration::from_secs(30),
+        async || paused(&w, &id).await == Some(PauseReason::Idle),
+    )
+    .await;
+    assert!(
+        back.elapsed() < Duration::from_secs(9),
+        "the quiet time started over at the restart: {:?}",
+        back.elapsed()
+    );
 }
 
 #[tokio::test]
@@ -1240,4 +1285,77 @@ async fn a_memory_refusal_offers_to_pause_only_sandboxes_dine_pause_takes() {
         "the ended work is named\n{}",
         w.d.log()
     );
+}
+
+/// The live case: an agent's turn ended and it left a loop watching CI
+/// running, which keeps the sandbox's memory for good. Once the sandbox has
+/// been quiet for the stray time it is paused, long before the idle time,
+/// the pause records what it stopped, and the agent hears of it with the
+/// next message it gets, so it can start again what it still needs.
+#[tokio::test]
+async fn an_idle_agent_with_only_left_over_work_gives_its_memory_back_and_is_told() {
+    let w = World::start_with(vec![
+        ("DINE_IDLE_PAUSE".into(), "1h".into()),
+        ("DINE_IDLE_STRAY".into(), "3s".into()),
+        ("DINE_WATCHDOG_MS".into(), "500".into()),
+        ("FAKE_MSB_METRICS".into(), "1".into()),
+        ("DINE_SANDBOX_MEMORY".into(), "512M".into()),
+        ("DINE_MEMORY_RESERVE".into(), "0M".into()),
+    ]);
+    w.add_credential();
+    let id = idle_agent(&w).await;
+    std::fs::write(w.guest(&id).parent().unwrap().join("cpu"), "1.0").unwrap();
+    let busy = session(&w, &id, ".busy");
+    std::fs::write(&busy, "4242 gh run watch 77 --exit-status\n").unwrap();
+    until(
+        &w,
+        "paused well before the idle time",
+        Duration::from_secs(30),
+        async || paused(&w, &id).await == Some(PauseReason::Idle),
+    )
+    .await;
+    let (ws, _) = w.d.agent(&id).await;
+    let ended = ws.paused.unwrap().ended;
+    assert!(
+        ended.iter().any(|e| e.contains("gh run watch 77")),
+        "{ended:?}"
+    );
+    // The VM's processes are gone with it.
+    let _ = std::fs::remove_file(&busy);
+    let out =
+        w.d.run(&["send", &id.to_string(), "what next?", "--no-wait"], "");
+    assert!(out.status.success(), "{out:?}\n{}", w.d.log());
+    let typed = || {
+        String::from_utf8_lossy(&std::fs::read(session(&w, &id, ".typed")).unwrap_or_default())
+            .into_owned()
+    };
+    until(
+        &w,
+        "the message typed",
+        Duration::from_secs(30),
+        async || typed().contains("what next?"),
+    )
+    .await;
+    let t = typed();
+    assert!(
+        t.contains("gh run watch 77") && t.find("gh run watch") < t.find("what next?"),
+        "told before the message: {t:?}"
+    );
+    // Told once.
+    w.d.run(&["send", &id.to_string(), "and then?", "--no-wait"], "");
+    // The agent answers the first: a turn, then idle again.
+    std::fs::write(session(&w, &id, ".status"), "working").unwrap();
+    until(&w, "working", Duration::from_secs(30), async || {
+        w.d.agent(&id).await.1.status == AgentStatus::Working
+    })
+    .await;
+    std::fs::write(session(&w, &id, ".status"), "idle").unwrap();
+    until(
+        &w,
+        "the next one typed",
+        Duration::from_secs(30),
+        async || typed().contains("and then?"),
+    )
+    .await;
+    assert_eq!(typed().matches("gh run watch 77").count(), 1, "{}", typed());
 }

@@ -408,6 +408,7 @@ impl Daemon {
             instructions,
             effort,
             inbox,
+            ended_by_pause: Vec::new(),
             turns: Default::default(),
         };
         let unprepared = projects_names(&projects);
@@ -1572,6 +1573,7 @@ impl Daemon {
             instructions: None,
             effort: None,
             inbox: Vec::new(),
+            ended_by_pause: Vec::new(),
             turns: Default::default(),
         };
         let agent_id = w.agent_id(&agent);

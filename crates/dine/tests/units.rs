@@ -500,6 +500,7 @@ async fn sized_sandbox(h: &Host, state: SandboxState, memory_mib: u32) -> (Works
             instructions: None,
             effort: None,
             inbox: Vec::new(),
+            ended_by_pause: Vec::new(),
             turns: Default::default(),
         }],
         policy: Policy {

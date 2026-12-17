@@ -225,6 +225,10 @@ pub struct Agent {
     /// delivered, and the last few delivered (`daemon::messages`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inbox: Vec<dine_proto::AgentMessage>,
+    /// What it left running that a pause of its sandbox ended, as "pid
+    /// command line": it is told with the next message it gets.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ended_by_pause: Vec<String>,
     /// How its turns ended, for continuing one an error cut short.
     #[serde(default, skip_serializing_if = "Turns::is_empty")]
     pub turns: Turns,
