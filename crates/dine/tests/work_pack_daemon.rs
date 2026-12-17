@@ -435,3 +435,40 @@ async fn dine_pull_leaves_out_files_in_the_session_folder_that_are_no_sessions()
     assert!(subagents.join("agent-a1.jsonl").is_file());
     assert!(!subagents.join("._agent-a1.jsonl").exists());
 }
+
+/// `dine pull --no-session --save FILE` saves a pack of the code only:
+/// the conversation is not in it, and running it brings the code.
+#[tokio::test]
+async fn dine_pull_no_session_save_saves_the_code_only() {
+    let w = World::start_with(Vec::new());
+    let (id, _sid, root) = sandbox_with_appledouble(&w).await;
+    let file = root.join("pack.sh");
+    let out = dine_pull(&w, &id, &root, &["--no-session", "--save", file.to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+    let listed = Command::new("sh")
+        .arg("-c")
+        .arg(r#"skip=$(sed -n 's/^skip=//p' "$1"); tail -n +"$skip" "$1" | tar -tzf -"#)
+        .arg("sh")
+        .arg(&file)
+        .output()
+        .unwrap();
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert!(listed.contains("repo.bundle"), "{listed}");
+    assert!(!listed.contains("claude"), "{listed}");
+
+    let into = root.join("widget");
+    let ran = Command::new("sh")
+        .arg(&file)
+        .args(["--into", into.to_str().unwrap()])
+        .current_dir(&root)
+        .env("HOME", root.join("home"))
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(
+        std::fs::read_to_string(into.join("work.txt")).unwrap(),
+        "half done\n"
+    );
+    assert!(!root.join("home/.claude").exists());
+}

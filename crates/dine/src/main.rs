@@ -251,7 +251,7 @@ enum Cmd {
         /// Set uncommitted changes aside with git stash first.
         #[arg(long)]
         stash: bool,
-        /// The code only, not the conversation.
+        /// The code only, not the conversation: dined does not read it.
         #[arg(long)]
         no_session: bool,
         /// Also take changes to files that run commands by themselves
@@ -259,7 +259,8 @@ enum Cmd {
         #[arg(long)]
         trust_config: bool,
         /// Save the pack to FILE instead of running it (sh FILE runs it).
-        #[arg(long, value_name = "FILE", conflicts_with_all = ["into", "stash", "no_session", "trust_config"])]
+        /// With --no-session, a pack of the code only.
+        #[arg(long, value_name = "FILE", conflicts_with_all = ["into", "stash", "trust_config"])]
         save: Option<std::path::PathBuf>,
     },
     /// Every request dine made for the sandbox with a credential it never

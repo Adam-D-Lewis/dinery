@@ -33,7 +33,7 @@ dine pull k3x9ab2q            # the sandbox's id; add the project when it has se
 dine --on machine-b pull k3x9ab2q   # a sandbox on another machine of the fleet
 ```
 
-`dine pull` takes the same options as the script and passes them on; `--save FILE` keeps the pack instead of running it.
+`dine pull` takes the same options as the script and passes them on; `--save FILE` keeps the pack instead of running it (with `--no-session`, a pack of the code only), and writes FILE only once the whole pack has come.
 
 It fetches the sandbox's branches into `refs/remotes/dine-<sandbox id>/`, checks out the agent's branch and puts the agent's working tree back, its changes uncommitted as they were. Your own branches never move: when you have a branch of that name at another commit (behind or ahead), the work goes on `<branch>-<sandbox id>`, which a later pull moves on. No git hook of the clone runs meanwhile (`core.hooksPath=/dev/null`). Then it prints the `claude --resume <session>` command that continues the conversation in that folder.
 
