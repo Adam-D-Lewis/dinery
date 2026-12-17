@@ -10,7 +10,7 @@
 //! the CA. dine-net prints where the guest is (its MAC, address and
 //! gateway), and dined sets `eth0` to it.
 
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -225,9 +225,17 @@ pub fn down(dir: &Path) {
 
 use std::os::unix::ffi::OsStrExt;
 
+/// gVisor runs on Linux only.
+#[cfg(not(target_os = "linux"))]
+fn packet_socket(_: &Path, _: &str) -> anyhow::Result<OwnedFd> {
+    anyhow::bail!("dine-net runs on Linux only")
+}
+
 /// An `AF_PACKET` socket on link `link` of namespace `netns`, made from a
 /// thread that joins the namespace; the socket stays in it.
+#[cfg(target_os = "linux")]
 fn packet_socket(netns: &Path, link: &str) -> anyhow::Result<OwnedFd> {
+    use std::os::fd::FromRawFd;
     let ns = std::fs::File::open(netns)?;
     let link = std::ffi::CString::new(link)?;
     #[allow(unsafe_code)]
