@@ -178,6 +178,7 @@ mod scope;
 mod sealed_data;
 mod secret_rules;
 mod service_tls;
+mod sprites;
 mod ssh_agent;
 mod ssh_broker;
 mod ssh_key;

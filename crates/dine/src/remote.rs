@@ -23,6 +23,41 @@ pub struct Remote {
 
 static REMOTE: OnceLock<Remote> = OnceLock::new();
 
+/// Set when the target was `fly`: a new sandbox goes to a Sprite.
+static PLACE: OnceLock<dine_proto::Place> = OnceLock::new();
+
+/// Where `dine new` puts its sandbox: on a Sprite after `--on fly`.
+pub fn place() -> dine_proto::Place {
+    PLACE.get().copied().unwrap_or_default()
+}
+
+/// The machine `target` names (an id or a name) and where a new sandbox
+/// goes there. `fly`, when no machine is called that, is the control
+/// plane, which runs the fleet's Fly.io Sprites (docs/design/sprites.md).
+pub fn resolve(
+    target: &str,
+    machines: &[MachineInfo],
+    control_plane: Option<&str>,
+) -> anyhow::Result<(MachineInfo, dine_proto::Place)> {
+    let named = |t: &str| {
+        machines
+            .iter()
+            .find(|m| m.id == t)
+            .or_else(|| machines.iter().find(|m| m.name == t))
+            .cloned()
+    };
+    if let Some(m) = named(target) {
+        return Ok((m, dine_proto::Place::Here));
+    }
+    if target == "fly" {
+        let m = control_plane.and_then(named).ok_or_else(|| {
+            anyhow::anyhow!("Sprites are run by the fleet's control plane, and this machine does not know which it is (see dine fleet)")
+        })?;
+        return Ok((m, dine_proto::Place::Sprite));
+    }
+    anyhow::bail!("no machine {target} in this fleet (see dine fleet)")
+}
+
 /// The machine requests go to, when `aim` chose one.
 pub fn get() -> Option<&'static Remote> {
     REMOTE.get()
@@ -46,12 +81,8 @@ pub async fn aim(paths: &Paths, target: &str) -> anyhow::Result<()> {
         other => anyhow::bail!("unexpected reply {other:?}"),
     };
     let here = machines.first().map(|m| m.id.clone());
-    let machine = machines
-        .iter()
-        .find(|m| m.id == target)
-        .or_else(|| machines.iter().find(|m| m.name == target))
-        .cloned()
-        .ok_or_else(|| anyhow::anyhow!("no machine {target} in this fleet (see dine fleet)"))?;
+    let (machine, place) = resolve(target, &machines, control_plane.as_deref())?;
+    let _ = PLACE.set(place);
     if Some(&machine.id) == here.as_ref() {
         return Ok(());
     }
@@ -113,5 +144,34 @@ impl Remote {
         let s = crate::net::open_stream(&c).await?;
         *conn = Some(c);
         Ok(Box::new(s))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dine_proto::Place;
+
+    fn m(id: &str, name: &str) -> MachineInfo {
+        MachineInfo {
+            id: id.into(),
+            name: name.into(),
+            relay: String::new(),
+        }
+    }
+
+    #[test]
+    fn fly_names_the_control_plane_with_its_sprites_unless_a_machine_is_called_fly() {
+        let fleet = vec![m("a1", "laptop"), m("b2", "server")];
+        let (machine, place) = resolve("fly", &fleet, Some("b2")).unwrap();
+        assert_eq!((machine.id.as_str(), place), ("b2", Place::Sprite));
+        let (machine, place) = resolve("laptop", &fleet, Some("b2")).unwrap();
+        assert_eq!((machine.id.as_str(), place), ("a1", Place::Here));
+        let named_fly = vec![m("a1", "laptop"), m("c3", "fly")];
+        let (machine, place) = resolve("fly", &named_fly, Some("a1")).unwrap();
+        assert_eq!((machine.id.as_str(), place), ("c3", Place::Here));
+        let e = resolve("fly", &fleet, None).unwrap_err().to_string();
+        assert!(e.contains("control plane"), "{e}");
+        assert!(resolve("nowhere", &fleet, Some("b2")).is_err());
     }
 }

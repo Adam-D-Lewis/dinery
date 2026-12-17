@@ -74,7 +74,8 @@ impl Daemon {
     /// address (given now if it has none), listed for the proxy, and the
     /// proxy running. Called before every boot that sets msb's flags.
     pub(super) fn net_audit(&self, w: &Workspace) -> anyhow::Result<Option<NetAudit>> {
-        if !self.net_audit_on() {
+        // A Sprite's traffic leaves from Fly.io, never through this machine.
+        if !self.net_audit_on() || !w.place.is_here() {
             // A VM made now has no proxy: its record says so, so no later
             // boot sends its DNS to a proxy it does not have.
             if w.net_addr.is_some() {

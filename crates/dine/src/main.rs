@@ -968,7 +968,13 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     .then_some(dine_proto::schedule::Size { cpus, memory_mib }),
                 resume: None,
                 sign_in: false,
+                place: dine::remote::place(),
             };
+            if tune.place == dine_proto::Place::Sprite {
+                eprintln!(
+                    "This agent runs on a Fly.io Sprite. Anything you sign in to inside it is kept by Fly.io."
+                );
+            }
             let credentials = match (no_creds, credentials.is_empty()) {
                 (true, _) => Some(Vec::new()),
                 (false, true) => None,

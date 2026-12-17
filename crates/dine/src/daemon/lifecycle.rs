@@ -108,7 +108,14 @@ pub(super) struct Extras {
     /// With chosen credentials: the agent's model sign-in too
     /// (`StartTune::sign_in`).
     pub sign_in: bool,
+    /// Here, or on a Fly.io Sprite.
+    pub place: dine_proto::Place,
 }
+
+/// A new Sprite's memory unless the asker chose one, and the most it may
+/// ask: a Sprite bills for what it uses while awake (docs/design/sprites.md).
+const SPRITE_MEMORY_MIB: u32 = 4096;
+const SPRITE_MEMORY_MAX_MIB: u32 = 8192;
 
 impl Daemon {
     /// Where `policy`'s granted credentials go, for its boot flags (see
@@ -156,7 +163,21 @@ impl Daemon {
             proof,
             resume,
             sign_in,
+            place,
         } = extras;
+        // The backend it will run on: a Sprite only when Sprites are on
+        // here, and never for an agent's own child (each Sprite made uses
+        // up the Fly token's allowance for good).
+        if !place.is_here() {
+            anyhow::ensure!(
+                parent.is_none(),
+                "an agent cannot start another agent on a Sprite; only you can, with dine new --on fly"
+            );
+        }
+        let backend = match place {
+            dine_proto::Place::Here => self.msb.clone(),
+            dine_proto::Place::Sprite => self.sprite_backend()?,
+        };
         // A bare sandbox starts strict: what is not chosen is not given.
         if bare.is_some() && (delegate > 0 || parent.is_some()) {
             anyhow::bail!(dine_proto::bare::NO_DELEGATE);
@@ -219,7 +240,7 @@ impl Daemon {
             projects.push(new_project(&projects, source)?);
         }
         let mut policy = dine_proto::Policy::default();
-        if self.msb.kind() == crate::sandbox::Kind::Msb {
+        if backend.kind() == crate::sandbox::Kind::Msb {
             policy.disk_mib = Some(NEW_DISK_MIB);
         }
         // A signed-in person's agents get that person's credentials, never
@@ -248,7 +269,7 @@ impl Daemon {
                     anyhow::bail!("no credential named {c}");
                 }
                 // As the defaults give it: a gVisor sandbox holds none.
-                if sign_in && self.msb.kind() == crate::sandbox::Kind::Msb {
+                if sign_in && backend.kind() == crate::sandbox::Kind::Msb {
                     for c in crate::policy::sign_in_credentials(&mine, &sign_ins) {
                         if !chosen.contains(&c) {
                             chosen.push(c);
@@ -258,7 +279,7 @@ impl Daemon {
                 chosen
             }
             None => {
-                let d = self.msb.default_credentials(&mine, &sign_ins);
+                let d = backend.default_credentials(&mine, &sign_ins);
                 notes = d.notes;
                 d.granted
             }
@@ -321,7 +342,7 @@ impl Daemon {
         // Fail now, not in the background, if a credential is missing or two
         // clash, or if this machine's backend cannot enforce the policy.
         secret_args(&policy, known)?;
-        if let Err(e) = self.msb.check(&policy) {
+        if let Err(e) = backend.check(&policy) {
             if chosen || policy.network == Default::default() {
                 return Err(e.into());
             }
@@ -366,6 +387,22 @@ impl Daemon {
                 &PolicyChange::Resources {
                     cpus: size.cpus,
                     memory_mib: size.memory_mib,
+                },
+            )?;
+        }
+        if !place.is_here() {
+            // This machine's room says nothing of a Sprite's.
+            let memory_mib = size.and_then(|s| s.memory_mib).unwrap_or(SPRITE_MEMORY_MIB);
+            anyhow::ensure!(
+                memory_mib <= SPRITE_MEMORY_MAX_MIB,
+                "a Sprite has at most {} GiB of memory in dine",
+                SPRITE_MEMORY_MAX_MIB / 1024
+            );
+            policy = apply(
+                &policy,
+                &PolicyChange::Resources {
+                    cpus: Some(crate::sprites::backend::CPUS),
+                    memory_mib: Some(memory_mib),
                 },
             )?;
         }
@@ -423,7 +460,7 @@ impl Daemon {
             projects,
             agents: vec![agent],
             policy,
-            place: Default::default(),
+            place,
             pending_policy: false,
             recovery: None,
             browser: !chrome.is_empty() || signin.is_some(),
@@ -455,8 +492,11 @@ impl Daemon {
             // both take the last room.
             let disk = self.machine_disk();
             let mut all = self.workspaces.lock().unwrap();
-            self.admit(&all, &id, w.policy.memory_mib)?;
-            self.admit_disk(disk.as_ref(), &all)?;
+            // A Sprite takes neither from this machine.
+            if w.place.is_here() {
+                self.admit(&all, &id, w.policy.memory_mib)?;
+                self.admit_disk(disk.as_ref(), &all)?;
+            }
             self.store.save(&w)?;
             all.insert(id.clone(), w);
         }
@@ -494,7 +534,8 @@ impl Daemon {
     /// and an agent that never launched launches with its prompt.
     async fn try_create(self: &Arc<Self>, id: &WorkspaceId) -> anyhow::Result<()> {
         let progress = |s: &str| self.set_state(id, SandboxState::Creating, Some(s.to_owned()));
-        base::ensure(&self.msb, progress).await?;
+        let w = self.require(id)?;
+        base::ensure(&self.backend_of(&w)?, progress).await?;
         self.accepting()?;
         let w = self.require(id)?;
         self.fresh_tokens(&w).await;
@@ -860,6 +901,10 @@ impl Daemon {
         id: &WorkspaceId,
         memory_mib: u32,
     ) -> anyhow::Result<()> {
+        // A Sprite's memory is Fly.io's, not this machine's.
+        if all.get(id).is_some_and(|w| !w.place.is_here()) {
+            return Ok(());
+        }
         if let Some(why) =
             crate::resize::over_guest_max(crate::sandbox::Host::here(), &self.name(), memory_mib)
         {
@@ -885,10 +930,13 @@ impl Daemon {
             })
     }
 
-    /// Whether sandbox `w` holds memory now: it is live, and its VM runs or
-    /// admission took its boot.
+    /// Whether sandbox `w` holds this machine's memory now: it runs here
+    /// (not on a Sprite), it is live, and its VM runs or admission took its
+    /// boot.
     pub(super) fn holds(&self, w: &Workspace) -> bool {
-        crate::admission::holds_memory(w.state) && !self.unadmitted.lock().unwrap().contains(&w.id)
+        w.place.is_here()
+            && crate::admission::holds_memory(w.state)
+            && !self.unadmitted.lock().unwrap().contains(&w.id)
     }
 
     /// Before dined starts any sandbox again: each one it had live whose VM

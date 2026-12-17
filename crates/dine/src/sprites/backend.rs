@@ -19,7 +19,7 @@ pub struct SpriteBackend {
 }
 
 /// The CPUs every Sprite gets (docs/design/sprites.md, Cost limits).
-const CPUS: u32 = 4;
+pub const CPUS: u32 = 4;
 /// Commands with no time limit of their own still end: an hour.
 const LONGEST: Duration = Duration::from_secs(3600);
 

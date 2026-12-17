@@ -1204,6 +1204,7 @@ impl Daemon {
                         size: tune.size,
                         resume: tune.resume,
                         sign_in: tune.sign_in,
+                        place: tune.place,
                         proof: grants::current_proof(),
                         ..Default::default()
                     },

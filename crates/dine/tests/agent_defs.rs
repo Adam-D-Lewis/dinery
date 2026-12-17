@@ -632,6 +632,7 @@ async fn a_plain_start_takes_a_workflows_model_instructions_and_size() {
                 resume: None,
                 sign_in: false,
                 effort: None,
+                place: Default::default(),
             },
         })
         .await;

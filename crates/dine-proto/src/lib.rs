@@ -1188,6 +1188,10 @@ pub struct StartTune {
     /// grants the list alone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sign_in: bool,
+    /// Where it runs: here, or on a Fly.io Sprite (`dine new --on fly`).
+    /// A machine from before Sprites starts it here.
+    #[serde(default, skip_serializing_if = "Place::is_here")]
+    pub place: Place,
 }
 
 /// Work brought into a new sandbox: a pack (`dine::work_pack`, sent with
