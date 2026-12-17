@@ -369,6 +369,9 @@ impl Daemon {
             .collect();
         handles.push(tokio::spawn(self.clone().poll_ports(id.clone())).abort_handle());
         handles.push(tokio::spawn(self.clone().poll_branches(id.clone())).abort_handle());
+        if !w.place.is_here() {
+            handles.push(tokio::spawn(self.clone().sprite_watchdog(id.clone())).abort_handle());
+        }
         self.ensure_uplink(id);
         self.ensure_ssh_relay(id);
         self.ensure_services(id);
@@ -391,10 +394,17 @@ impl Daemon {
     /// drops the stream cannot skip its interval.
     async fn monitor(self: Arc<Self>, agent: AgentId) {
         let mut feed = Feed::new(ACTIVITY_EVERY);
-        while self.running(&agent.workspace).is_ok() {
+        // On a Sprite: when the watch last let go (`sprite_may_sleep`).
+        let mut detached_ms: Option<u64> = None;
+        while let Ok(w) = self.running(&agent.workspace) {
+            if detached_ms.is_some_and(|t| self.sprite_may_sleep(&agent, t)) {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
             if let Err(e) = self.watch_once(&agent, &mut feed).await {
                 tracing::debug!("watching {agent}: {e:#}");
             }
+            detached_ms = (!w.place.is_here()).then(super::now_ms);
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
@@ -454,6 +464,12 @@ impl Daemon {
                     _ => continue,
                 };
                 self.set_agent_status(agent, status);
+                // A Sprite sleeps once nothing holds it open: the watch lets
+                // go when the turn is over and no one looks on.
+                if !w.place.is_here() && !super::sprites::in_turn(status) && !self.attached(agent) {
+                    let _ = child.kill().await;
+                    return Ok(());
+                }
             }
         }
     }
@@ -615,6 +631,10 @@ impl Daemon {
     /// sandbox runs, and tells clients when one changes.
     async fn poll_branches(self: Arc<Self>, id: WorkspaceId) {
         while let Ok(w) = self.running(&id) {
+            if !w.place.is_here() && !self.sprite_in_use(&w) {
+                tokio::time::sleep(Duration::from_secs(4)).await;
+                continue;
+            }
             let Ok(msb) = self.msb_for(&w) else { return };
             let found = msb
                 .exec_limited(
@@ -641,6 +661,10 @@ impl Daemon {
     /// the VM stopped underneath dined, the workspace is marked stopped.
     async fn poll_ports(self: Arc<Self>, id: WorkspaceId) {
         while let Ok(w) = self.running(&id) {
+            if !w.place.is_here() && !self.sprite_in_use(&w) {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
             let Ok(msb) = self.msb_for(&w) else { return };
             let found = msb
                 .exec_limited(

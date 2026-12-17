@@ -249,3 +249,17 @@ fn sprites_are_used_only_when_switched_on_on_the_control_plane_with_a_fly_token(
     let none = token_from(true, true, &[mine]).unwrap_err().to_string();
     assert!(none.contains("dine cred add fly"), "{none}");
 }
+
+#[test]
+fn a_sprite_awake_past_its_daily_hours_is_flagged_and_a_new_day_starts_over() {
+    let mut a = Awake::default();
+    let day = 20_000 * 86_400; // a UTC midnight
+    assert!(!a.add(day + 60, Duration::from_secs(7 * 3600)));
+    assert!(!a.add(day + 7 * 3600, Duration::from_secs(3599)));
+    assert!(
+        a.add(day + 8 * 3600, Duration::from_secs(2)),
+        "past 8 hours"
+    );
+    // The next UTC day counts from nothing.
+    assert!(!a.add(day + 86_400 + 5, Duration::from_secs(60)));
+}

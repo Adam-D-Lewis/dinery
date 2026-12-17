@@ -168,7 +168,7 @@ impl Daemon {
     /// When sandbox `id` last had activity (`pause::last_active`): a dined
     /// restart, which every installed update is, does not start its idle
     /// time over.
-    fn last_active(&self, id: &WorkspaceId) -> u64 {
+    pub(super) fn last_active(&self, id: &WorkspaceId) -> u64 {
         let seen = self
             .presence
             .lock()
@@ -578,6 +578,9 @@ impl Daemon {
                 .unwrap()
                 .values()
                 .filter(|w| w.state == SandboxState::Running)
+                // A Sprite's memory is Fly.io's: nothing to take back here,
+                // and looking in would wake it.
+                .filter(|w| w.place.is_here())
                 // An agent starting is not quiet either: its first status,
                 // which may come long after the sandbox runs, is activity.
                 .filter(|w| {

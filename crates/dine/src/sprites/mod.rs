@@ -51,6 +51,30 @@ pub fn token_from(
         })
 }
 
+/// The most a Sprite may be awake in one UTC day before dined stops it
+/// (docs/design/sprites.md, Awake mid-turn).
+pub const AWAKE_PER_DAY: Duration = Duration::from_secs(8 * 3600);
+
+/// How long one Sprite has been seen awake today.
+#[derive(Default)]
+pub struct Awake {
+    day: u64,
+    secs: u64,
+}
+
+impl Awake {
+    /// Adds `awake` seen at `now_secs` (Unix seconds); true once today's
+    /// total is past `AWAKE_PER_DAY`.
+    pub fn add(&mut self, now_secs: u64, awake: Duration) -> bool {
+        let day = now_secs / 86_400;
+        if day != self.day {
+            (self.day, self.secs) = (day, 0);
+        }
+        self.secs = self.secs.saturating_add(awake.as_secs());
+        self.secs > AWAKE_PER_DAY.as_secs()
+    }
+}
+
 /// What `dine sprite-pipe` is told on the first line of its stdin: where
 /// to connect, with what token, and what to run. On stdin, so the token is
 /// in no argument and no environment another process could read.

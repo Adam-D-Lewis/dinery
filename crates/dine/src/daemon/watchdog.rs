@@ -143,6 +143,10 @@ impl Daemon {
         let Some(w) = self.get(id).filter(|w| w.state == SandboxState::Running) else {
             return (problems, repairs);
         };
+        // Looking into a Sprite no one uses would keep it awake for good.
+        if !w.place.is_here() && !self.sprite_in_use(&w) {
+            return (problems, repairs);
+        }
         let Ok(msb) = self.msb_for(&w) else {
             return (problems, repairs);
         };

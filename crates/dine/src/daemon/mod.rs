@@ -50,6 +50,7 @@ mod rollout;
 mod rules;
 mod schedule;
 mod services;
+mod sprites;
 mod ssh;
 mod streams;
 mod update;
