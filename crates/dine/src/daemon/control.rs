@@ -999,6 +999,12 @@ fn of_fleet_state(r: &Request) -> bool {
                 | CpChromeProfilePut { .. }
                 | CpAwsCallback { .. }
                 | CpCallbackRegister { .. }
+                // The control plane's database or credentials, though
+                // not passed on by a worker.
+                | GcpConnectBegin { .. }
+                | GcpConnectStatus { .. }
+                | SshUsesRecord { .. }
+                | DbTest { .. }
         )
 }
 

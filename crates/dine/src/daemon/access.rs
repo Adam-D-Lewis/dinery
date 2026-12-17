@@ -51,18 +51,15 @@ impl Daemon {
         // One save at a time: two would share the temporary file, and an
         // older log could land after a newer one.
         let _saving = self.fleet_saving.lock().unwrap();
-        let saved = (|| -> anyhow::Result<()> {
-            let json = serde_json::to_vec_pretty(&*self.fleet.lock().unwrap())?;
-            write_private(&self.fleet_path, &json)?;
-            self.fleet_changes.send_modify(|v| *v += 1);
-            Ok(())
-        })();
+        let json = serde_json::to_vec_pretty(&*self.fleet.lock().unwrap())?;
+        write_private(&self.fleet_path, &json)?;
+        self.fleet_changes.send_modify(|v| *v += 1);
         // Any change of the log can move the control plane (a join, a
-        // claim, a merge, a revoke): dined then restarts in its new role,
-        // never serving the fleet's state from a role it no longer has.
-        // The role is the log's in memory, saved or not.
+        // claim, a merge, a revoke): dined then restarts in its new role.
+        // Only once the log is on disk, where the restart reads its role:
+        // until then `refuse_while_role_moves` answers nothing of either role.
         self.check_role();
-        saved
+        Ok(())
     }
 
     /// Records this machine's current relay in the log when it moved, so

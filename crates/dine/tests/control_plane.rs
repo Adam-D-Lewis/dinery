@@ -2428,3 +2428,58 @@ async fn a_machine_with_its_own_credentials_that_joins_a_fleet_uses_the_control_
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
+
+/// A join whose log cannot be saved (a full or read-only disk): restarted,
+/// dined would read the old log back and be its own control plane again.
+/// It stays up instead, and answers nothing of the role it left: neither
+/// its own credentials nor any other fleet state.
+#[tokio::test]
+async fn a_join_that_cannot_save_its_log_serves_nothing_from_its_own_credentials() {
+    let (mut f, cp_key) = not_joined_yet();
+    let o = run(
+        &f.worker.d,
+        &[
+            "cred",
+            "add",
+            "alice-local",
+            "--env",
+            "API_TOKEN",
+            "--host",
+            "api.example.com",
+        ],
+        "alice-local-value-d4\n",
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    f.cp.d.crash();
+    let token = invite_as(&f, cp_key).await;
+    let data = f.worker.d.home.join("data");
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let home = f.worker.d.home.clone();
+    let joined = tokio::task::spawn_blocking(move || {
+        Command::new(common::BIN)
+            .args(["join", &token])
+            .env("DINE_HOME", home)
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let still_up = f
+        .worker
+        .d
+        .wait_exit_status(Duration::from_secs(5))
+        .is_none();
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!joined.status.success(), "the join says it failed");
+    assert!(
+        still_up,
+        "a restart would read the old log back\n{}",
+        f.worker.d.log()
+    );
+    let list = f.worker.d.request(Request::CredList).await;
+    assert!(
+        matches!(&list, Response::Error { message } if message.contains("restarting")),
+        "{list:?}"
+    );
+}

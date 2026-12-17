@@ -70,17 +70,17 @@ pub async fn serve(
         };
         req = *request;
     }
-    // After the role the fleet log gave this machine moved, nothing is
-    // answered from the old one while dined restarts.
-    if let Err(e) = d.refuse_while_role_moves(&req) {
-        let message = format!("{e:#}");
-        return write_frame(&mut s, &Response::Error { message }).await;
-    }
     if !authorize(&p, &req, crate::daemon::now()) {
         let message = "not allowed".to_owned();
         return write_frame(&mut s, &Response::Error { message }).await;
     }
     if let Err(message) = d.member_scope(&p, &req) {
+        return write_frame(&mut s, &Response::Error { message }).await;
+    }
+    // Once the role the fleet log gives this machine moved, nothing is
+    // answered from the old one until dined restarts in the new one.
+    if let Err(e) = d.refuse_while_role_moves(&req) {
+        let message = format!("{e:#}");
         return write_frame(&mut s, &Response::Error { message }).await;
     }
     // A paused sandbox starts again for whatever needs it, and is not
