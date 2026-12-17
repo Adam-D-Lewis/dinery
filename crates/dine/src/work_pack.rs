@@ -384,7 +384,8 @@ pub fn claude_project_dir(abs: &str) -> anyhow::Result<String> {
 /// checkpoint is made (`checkpoint::SAVE`). HEAD, the index and the files
 /// are not touched, and the ref is gone again after. What the other side
 /// already has is left out (`Haves`): with `remotes`, what this repository's
-/// remote-tracking branches hold; with `commits`, those of the commits named
+/// remote-tracking branches hold (not those a pack brought in,
+/// `refs/remotes/dine-<label>/`); with `commits`, those of the commits named
 /// that are here (anything but a commit id is ignored). None of them here
 /// makes the whole bundle.
 pub const SNAPSHOT: &str = r#"set -e
@@ -421,8 +422,10 @@ ref=refs/dine/work/detached
 if [ -n "$branch" ]; then ref="refs/dine/work/heads/$branch"; fi
 git update-ref "$ref" "$commit"
 trap 'git update-ref -d "$ref"' EXIT
-# --not ends at the next --not-less option, so the haves go last.
-if [ "$not" = --remotes ]; then not="--not --remotes"; fi
+# --not ends at the next --not-less option, so the haves go last. The
+# branches a pack brought in (refs/remotes/dine-<label>/) are no remote's.
+if [ "$not" = --remotes ]; then not="--not --exclude=dine-* --remotes"; fi
+set -f
 if [ "$mode" = all ]; then
   git bundle create -q - --branches "$ref" $not
 elif [ -n "$branch" ]; then

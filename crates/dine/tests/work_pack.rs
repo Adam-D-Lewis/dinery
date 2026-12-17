@@ -1166,3 +1166,43 @@ fn appledouble_files_in_a_pack_do_not_reach_the_session_folder() {
     }
     assert!(found.is_empty(), "{found:?}");
 }
+
+/// The remote-tracking branches a pack put in a sandbox
+/// (`refs/remotes/dine-<label>/`, as after `dine handoff`) are no
+/// remote's: a pack of that sandbox for a new folder still carries their
+/// commits, which may be ones the person never pushed.
+#[test]
+fn branches_a_pack_brought_in_are_not_taken_for_a_remotes() {
+    let root = tmp("handedoff");
+    let sandbox = root.join("sandbox");
+    std::fs::create_dir_all(&sandbox).unwrap();
+    git(&sandbox, &["init", "-q", "-b", "main"]);
+    write(&sandbox, "README.md", "# shop\n");
+    git(&sandbox, &["add", "-A"]);
+    git(&sandbox, &["commit", "-q", "-m", "never pushed"]);
+    git(
+        &sandbox,
+        &["update-ref", "refs/remotes/dine-handoff/main", "HEAD"],
+    );
+    write(&sandbox, "draft.txt", "started here\n");
+    let nowhere = root.join("no-such-remote.git");
+    let (script, _) = pack_with(
+        &root,
+        &sandbox,
+        &work_pack::Haves::Remotes,
+        nowhere.to_str().unwrap(),
+    );
+    let into = root.join("new");
+    let (ok, out) = resume(
+        &script,
+        &root,
+        &root.join("home"),
+        &["--into", into.to_str().unwrap()],
+    );
+    assert!(ok, "{out}");
+    assert_eq!(read(&into, "draft.txt").as_deref(), Some("started here\n"));
+    assert_eq!(
+        git(&into, &["log", "-1", "--format=%s"]).trim(),
+        "never pushed"
+    );
+}
