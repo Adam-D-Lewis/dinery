@@ -477,3 +477,113 @@ async fn dine_pull_no_session_save_saves_the_code_only() {
     );
     assert!(!root.join("home/.claude").exists());
 }
+
+/// A handoff from a Mac whose tar packs an AppleDouble `._<name>` beside
+/// every file (as bsdtar does for files with extended attributes, such as
+/// `com.apple.provenance`) leaves none in the sandbox, and the work pulls
+/// back into a new folder. (The stand-in msb puts the session under the
+/// VM folder's own path, not `/workspace/shop`, so it is not pulled here.)
+#[tokio::test]
+async fn a_handoff_packed_by_a_macs_tar_pulls_back() {
+    let w = World::start_with(Vec::new());
+    let root = w.msb.join("laptop");
+    let clone = root.join("shop");
+    std::fs::create_dir_all(&clone).unwrap();
+    git(&clone, &["init", "-q", "-b", "main"]);
+    std::fs::write(clone.join("README.md"), "# shop\n").unwrap();
+    git(&clone, &["add", "-A"]);
+    git(&clone, &["commit", "-q", "-m", "first"]);
+    // Its remote, which a new folder fetches what the pack builds on from.
+    let up = root.join("upstream.git");
+    git(&root, &["init", "-q", "--bare", up.to_str().unwrap()]);
+    git(&clone, &["remote", "add", "origin", up.to_str().unwrap()]);
+    git(&clone, &["push", "-q", "origin", "main"]);
+    std::fs::write(clone.join("draft.txt"), "started here\n").unwrap();
+    let home = root.join("home");
+    let abs = clone.canonicalize().unwrap().display().to_string();
+    let local = home
+        .join(".claude/projects")
+        .join(dine::work_pack::claude_project_dir(&abs).unwrap());
+    const SID: &str = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
+    std::fs::create_dir_all(local.join(format!("{SID}/subagents"))).unwrap();
+    std::fs::write(
+        local.join(format!("{SID}.jsonl")),
+        format!("{{\"type\":\"user\",\"uuid\":\"u-1\",\"cwd\":\"{abs}\",\"message\":{{\"content\":\"hi\"}}}}\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        local.join(format!("{SID}/subagents/agent-a1.jsonl")),
+        format!("{{\"cwd\":\"{abs}\"}}\n"),
+    )
+    .unwrap();
+    // The Mac's tar, ahead of the real one on PATH.
+    let real = Command::new("sh")
+        .args(["-c", "command -v tar"])
+        .output()
+        .unwrap();
+    let real = String::from_utf8(real.stdout).unwrap().trim().to_owned();
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(
+        bin.join("tar"),
+        format!(
+            r#"#!/bin/sh
+if [ "$1" = -czf ] && [ "$3" = -C ]; then
+  find "$4" -type f ! -name '._*' | while IFS= read -r f; do
+    printf '\000\005\026\007\000\002\000\000Mac OS X        ' >"$(dirname "$f")/._$(basename "$f")"
+  done
+fi
+exec {real} "$@"
+"#
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(bin.join("tar"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+
+    let out = Command::new(common::BIN)
+        .args(["handoff", "--no-attach", "--no-creds", "--yes"])
+        .current_dir(&clone)
+        .env("DINE_HOME", &w.d.home)
+        .env("HOME", &home)
+        .env("PATH", &path)
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}\n{}", w.d.log());
+    let id: AgentId = String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .find_map(|t| t.parse().ok())
+        .unwrap_or_else(|| panic!("no agent id in {out:?}"));
+    w.wait_running(&id).await;
+    let guest = w.guest(&id);
+    let there = guest
+        .join("workspace/shop")
+        .canonicalize()
+        .unwrap()
+        .display()
+        .to_string();
+    let sessions = guest
+        .join("home/dine/.claude/projects")
+        .join(dine::work_pack::claude_project_dir(&there).unwrap());
+    assert!(
+        sessions
+            .join(format!("{SID}/subagents/agent-a1.jsonl"))
+            .is_file()
+    );
+    assert!(
+        !sessions
+            .join(format!("{SID}/subagents/._agent-a1.jsonl"))
+            .exists()
+    );
+    assert!(!sessions.join(format!("._{SID}.jsonl")).exists());
+
+    let into = root.join("back");
+    let out = dine_pull(&w, &id, &root, &["--into", into.to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        std::fs::read_to_string(into.join("draft.txt")).unwrap(),
+        "started here\n"
+    );
+}
