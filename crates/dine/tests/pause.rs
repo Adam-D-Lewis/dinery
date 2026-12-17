@@ -271,9 +271,9 @@ async fn a_dined_restart_keeps_a_paused_sandbox_paused_and_does_not_boot_it() {
 /// agents' last status change, which dined keeps.
 #[tokio::test]
 async fn a_dined_restart_does_not_start_the_idle_time_over() {
-    let mut w = world("8s");
+    let mut w = world("20s");
     let id = idle_agent(&w).await;
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    tokio::time::sleep(Duration::from_secs(14)).await;
     w.d.crash_and_restart();
     let back = Instant::now();
     until(
@@ -284,7 +284,7 @@ async fn a_dined_restart_does_not_start_the_idle_time_over() {
     )
     .await;
     assert!(
-        back.elapsed() < Duration::from_secs(7),
+        back.elapsed() < Duration::from_secs(16),
         "the idle time started over at the restart: {:?}",
         back.elapsed()
     );
@@ -296,7 +296,7 @@ async fn a_dined_restart_does_not_start_the_idle_time_over() {
 async fn a_dined_restart_does_not_start_the_quiet_time_over() {
     let mut w = World::start_with(vec![
         ("DINE_IDLE_PAUSE".into(), "1h".into()),
-        ("DINE_IDLE_STRAY".into(), "10s".into()),
+        ("DINE_IDLE_STRAY".into(), "24s".into()),
         ("FAKE_MSB_METRICS".into(), "1".into()),
         ("DINE_SANDBOX_MEMORY".into(), "512M".into()),
         ("DINE_MEMORY_RESERVE".into(), "0M".into()),
@@ -309,7 +309,8 @@ async fn a_dined_restart_does_not_start_the_quiet_time_over() {
         "4242 gh run watch 77 --exit-status\n",
     )
     .unwrap();
-    tokio::time::sleep(Duration::from_secs(7)).await;
+    // Quiet for most of the stray time (readings come every 3 seconds).
+    tokio::time::sleep(Duration::from_secs(18)).await;
     assert_eq!(paused(&w, &id).await, None, "{}", w.d.log());
     w.d.crash_and_restart();
     let back = Instant::now();
@@ -321,7 +322,7 @@ async fn a_dined_restart_does_not_start_the_quiet_time_over() {
     )
     .await;
     assert!(
-        back.elapsed() < Duration::from_secs(9),
+        back.elapsed() < Duration::from_secs(20),
         "the quiet time started over at the restart: {:?}",
         back.elapsed()
     );
