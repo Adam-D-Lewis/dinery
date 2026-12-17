@@ -48,7 +48,7 @@ The list cannot name every way a tool runs code (a build script, a test). Treat 
 
 Outside any clone (or with `--into DIR` naming a new or empty folder) it makes a new clone in `./<project>`, with the project's remote as `origin`.
 
-`--no-session` takes the code only. `-h` lists the options.
+`--no-session` takes the code only. `dine pull --no-session` also asks dined to leave the conversation out of the pack: it is not read from the sandbox at all. `-h` lists the options.
 
 ## Where the conversation goes
 

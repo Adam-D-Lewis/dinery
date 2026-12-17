@@ -322,6 +322,7 @@ impl Daemon {
             workspace,
             project: link.project.clone(),
             haves,
+            no_session: false,
         };
         write_frame(&mut ours, &req).await?;
         match read_frame(&mut ours).await? {

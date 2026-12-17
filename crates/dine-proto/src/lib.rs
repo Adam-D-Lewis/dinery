@@ -2417,13 +2417,16 @@ pub enum Request {
     /// The pack `WorkPack` makes, in one go: replies `PackStream { size }`,
     /// then exactly `size` raw bytes of it on the same stream. `haves` as
     /// `WorkPack`'s (empty: what the sandbox's remote-tracking branches
-    /// hold is left out).
+    /// hold is left out). With `no_session`, the code only: the project's
+    /// Claude Code sessions are not read.
     WorkPackStream {
         workspace: WorkspaceId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project: Option<String>,
         #[serde(default)]
         haves: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_session: bool,
     },
     /// A one-time address (`/handoff/<code>` on the app's origin) that brings
     /// project `project` of sandbox `workspace` on machine `machine` to a

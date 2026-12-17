@@ -316,3 +316,72 @@ async fn dine_handoff_starts_a_sandbox_that_resumes_the_local_conversation() {
         "the pack is left in the sandbox"
     );
 }
+
+/// A running Claude Code sandbox whose session folder holds, next to a
+/// subagent's file, the AppleDouble file a Mac's tar packs for a file with
+/// extended attributes (`._agent-a1.jsonl`), and an uncommitted file. Its
+/// agent, its session, and the person's computer: an empty folder.
+async fn sandbox_with_appledouble(w: &World) -> (AgentId, String, std::path::PathBuf) {
+    let id =
+        w.d.new_agent(&[WIDGET, PROMPT, "--agent", "claude", "--no-creds"]);
+    w.wait_running(&id).await;
+    let guest = w.guest(&id);
+    std::fs::write(guest.join("workspace/widget/work.txt"), "half done\n").unwrap();
+    let sid = session_id(w, &id);
+    let sessions = guest.join("home/dine/.claude/projects/-workspace-widget");
+    let subagents = sessions.join(&sid).join("subagents");
+    std::fs::create_dir_all(&subagents).unwrap();
+    std::fs::write(
+        sessions.join(format!("{sid}.jsonl")),
+        "{\"type\":\"user\",\"uuid\":\"u-1\",\"cwd\":\"/workspace/widget\",\"message\":{\"content\":\"hi\"}}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        subagents.join("agent-a1.jsonl"),
+        "{\"cwd\":\"/workspace/widget\"}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        subagents.join("._agent-a1.jsonl"),
+        b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        ",
+    )
+    .unwrap();
+    let root = w.msb.join("laptop");
+    std::fs::create_dir_all(root.join("home")).unwrap();
+    (id, sid, root)
+}
+
+/// `dine pull` run in `root`, with `args`.
+fn dine_pull(w: &World, id: &AgentId, root: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(common::BIN)
+        .arg("pull")
+        .arg(id.workspace.to_string())
+        .args(args)
+        .current_dir(root)
+        .env("DINE_HOME", &w.d.home)
+        .env("HOME", root.join("home"))
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .output()
+        .unwrap()
+}
+
+/// `dine pull --no-session` brings the code without reading the
+/// conversation, so a session folder dined could not pack stops nothing.
+#[tokio::test]
+async fn dine_pull_no_session_does_not_read_the_session_folder() {
+    let w = World::start_with(Vec::new());
+    let (id, _sid, root) = sandbox_with_appledouble(&w).await;
+    let into = root.join("widget");
+    let out = dine_pull(
+        &w,
+        &id,
+        &root,
+        &["--no-session", "--into", into.to_str().unwrap()],
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        std::fs::read_to_string(into.join("work.txt")).unwrap(),
+        "half done\n"
+    );
+    assert!(!root.join("home/.claude").exists());
+}

@@ -53,7 +53,7 @@ impl Daemon {
         let _turn = turn.lock().await;
         let out = self.checkpoints.pack(id);
         if offset == 0 {
-            self.build_pack(id, project, haves, &out).await?;
+            self.build_pack(id, project, haves, true, &out).await?;
         }
         let size = std::fs::metadata(&out)
             .map_err(|_| {
@@ -78,6 +78,7 @@ impl Daemon {
 
     /// `WorkPackStream`: the pack, built and then sent in one go after a
     /// `PackStream` frame giving its size. Nothing of it stays on the host.
+    /// Without `with_sessions`, its Claude Code sessions are not read.
     pub(crate) async fn work_pack_stream(
         &self,
         mut s: impl crate::client::Stream,
@@ -85,6 +86,7 @@ impl Daemon {
         id: &WorkspaceId,
         project: Option<&str>,
         haves: Vec<String>,
+        with_sessions: bool,
     ) -> anyhow::Result<()> {
         let haves = match haves.is_empty() {
             true => work_pack::Haves::Remotes,
@@ -100,7 +102,8 @@ impl Daemon {
         let built = async {
             let _turn = turn.lock().await;
             let out = Scratch(self.checkpoints.scratch(id, "pack-stream")?);
-            self.build_pack(id, project, &haves, &out.0).await?;
+            self.build_pack(id, project, &haves, with_sessions, &out.0)
+                .await?;
             anyhow::Ok(out)
         }
         .await;
@@ -128,11 +131,14 @@ impl Daemon {
         Ok(())
     }
 
+    /// The pack of `project`, with its Claude Code sessions when
+    /// `with_sessions`.
     async fn build_pack(
         &self,
         id: &WorkspaceId,
         project: Option<&str>,
         haves: &work_pack::Haves,
+        with_sessions: bool,
         out: &std::path::Path,
     ) -> anyhow::Result<()> {
         self.accepting()?;
@@ -163,7 +169,7 @@ impl Daemon {
         let ids: Vec<String> = w
             .agents
             .iter()
-            .filter(|a| a.harness == Harness::Claude && a.cwd == dir)
+            .filter(|a| with_sessions && a.harness == Harness::Claude && a.cwd == dir)
             .map(|a| a.session_id.clone())
             .filter(|s| work_pack::session_id(s))
             .collect();

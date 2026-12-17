@@ -1173,7 +1173,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     args.push(flag.into());
                 }
             }
-            let code = cli_pull::pull(&paths, workspace, project, args, save).await?;
+            let code = cli_pull::pull(&paths, workspace, project, no_session, args, save).await?;
             if code != 0 {
                 return Ok(ExitCode::from(code));
             }

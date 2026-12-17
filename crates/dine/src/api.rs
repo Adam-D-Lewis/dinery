@@ -117,9 +117,10 @@ pub async fn serve(
             workspace,
             project,
             haves,
+            no_session,
         } => {
             let who = p.describe();
-            let f = d.work_pack_stream(s, &who, &workspace, project.as_deref(), haves);
+            let f = d.work_pack_stream(s, &who, &workspace, project.as_deref(), haves, !no_session);
             return until_revoked(&d, &p, Some(&workspace), f).await;
         }
         // Steps of the answer as they happen, then the answer.

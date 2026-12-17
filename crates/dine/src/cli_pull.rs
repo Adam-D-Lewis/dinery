@@ -11,11 +11,13 @@ use std::io::Write;
 use std::path::PathBuf;
 
 /// Fetches the pack and runs it with `args`, or saves it to `save`.
-/// The exit code of the pack.
+/// With `no_session`, the pack holds the code only: dined does not read
+/// the sandbox's conversation. The exit code of the pack.
 pub async fn pull(
     paths: &Paths,
     workspace: WorkspaceId,
     project: Option<String>,
+    no_session: bool,
     args: Vec<OsString>,
     save: Option<PathBuf>,
 ) -> anyhow::Result<u8> {
@@ -40,7 +42,7 @@ pub async fn pull(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    let fetched = fetch(paths, &workspace, project, haves, &file).await;
+    let fetched = fetch(paths, &workspace, project, no_session, haves, &file).await;
     if let Err(e) = fetched {
         if save.is_none() {
             let _ = std::fs::remove_file(&file);
@@ -66,6 +68,7 @@ async fn fetch(
     paths: &Paths,
     workspace: &WorkspaceId,
     project: Option<String>,
+    no_session: bool,
     haves: Vec<String>,
     file: &std::path::Path,
 ) -> anyhow::Result<()> {
@@ -79,6 +82,7 @@ async fn fetch(
         workspace: workspace.clone(),
         project: project.clone(),
         haves: haves.clone(),
+        no_session,
     };
     match Client::connect(&paths.socket)
         .await?
