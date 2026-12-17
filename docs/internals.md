@@ -287,7 +287,8 @@ What gVisor needs from dinery, because microsandbox gave it:
 | Copying dine-guest in | Streamed through `runsc exec` into a new file that is then renamed over the old one, so a running copy is never overwritten. |
 | CPU and memory | cgroup limits in the container spec, from the policy. A change reboots the same disk. |
 | Network | See below. |
-| Credentials, mounts, per-host rules | Refused (`policy::gvisor_check`), with an error that says why. See below. |
+| Credentials | Refused (`policy::gvisor_check`), unless `DINE_GVISOR_CREDS=1`: then dine-net, below. |
+| Mounts, per-host rules | Refused (`policy::gvisor_check`), with an error that says why. See below. |
 
 ### Network
 
@@ -304,7 +305,9 @@ How this differs from msb's default policy: the rules are fixed IP ranges, not m
 
 ### What the gVisor backend refuses, for now
 
-- **Credentials.** msb swaps a placeholder for the real value in its TLS-intercepting proxy, so the real value never enters the guest. gVisor has nothing like it, and dinery will not put a real credential in a sandbox. So a gVisor sandbox cannot be created, started or changed with a credential granted: `dine new` and the app get "this machine runs sandboxes with gVisor (it has no KVM), which cannot keep credentials out of the sandbox yet". A new sandbox gets no credentials by default on these machines. A dine-run intercepting proxy is the planned replacement.
+- **Credentials**, unless `DINE_GVISOR_CREDS=1`. msb swaps a placeholder for the real value in its TLS-intercepting proxy, so the real value never enters the guest, and dinery will not put a real credential in a sandbox. Without the flag a gVisor sandbox cannot be created, started or changed with a credential granted: `dine new` and the app get "this machine runs sandboxes with gVisor (it has no KVM), which cannot keep credentials out of the sandbox yet", and a new sandbox gets no credentials by default.
+
+  With the flag (experimental), the guest's network namespace holds only `eth0`, paired with `dnet` in the sandbox's usual namespace (the one with the link to the host, behind the firewall below). There `dine-net`, a program shipped beside `dine`, runs microsandbox's own network engine (`microsandbox-network`, the code that swaps placeholders for msb's VMs) on `dnet`'s frames, as `nobody`. dined opens the `AF_PACKET` socket and hands it over with the sandbox's secret rules and a per-machine CA on stdin; the guest trusts the CA's certificate. The engine is the guest's only way out, with msb's own rules (the value only in the credential's header on its hosts, private and metadata addresses refused), and its own connections still pass the host's firewall. Credentials used through dined's own proxies (SSH keys, clusters, databases, plug-ins, cloud accounts, the API guard's hosts) and OAuth sign-ins are still refused. [design/credential-proxy.md](design/credential-proxy.md) has the design, the measurements and the review; `scripts/e2e-dine-net.sh` and `scripts/e2e-gvisor-net.sh` test it against a real runsc.
 - **Host folder mounts** and **per-host network rules** (`dine net allow|deny|only`): refused with the same kind of error. The default network policy above always applies.
 
 ### Tested how

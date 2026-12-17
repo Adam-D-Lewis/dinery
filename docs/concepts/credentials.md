@@ -35,7 +35,7 @@ Some services go through dinery's own proxies instead, so they can refuse calls 
 
 An agent can still **use** a credential through its placeholder, against that credential's hosts. A GitHub token for all your repositories lets the agent push to all of them. Grant narrow credentials: fine-grained tokens for the repositories the agent needs, with an expiry.
 
-On Linux machines without KVM (gVisor sandboxes), dinery refuses to grant credentials at all, because it cannot yet keep them out of such a sandbox.
+On Linux machines without KVM (gVisor sandboxes), dinery refuses to grant credentials unless the machine runs with `DINE_GVISOR_CREDS=1` (experimental). Then each gVisor sandbox's only way out is microsandbox's own proxy, run by dinery, and it takes credentials that go in a request header (GitHub, the agents' keys, `dine cred add ... --host`); SSH keys, clusters, databases, plug-ins and cloud accounts still need a machine with KVM ([design](../design/credential-proxy.md)).
 
 ## Read more
 

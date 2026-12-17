@@ -1,9 +1,8 @@
-//! A real gVisor sandbox whose network is dine-net (`DINE_GVISOR_CREDS=1`,
-//! docs/design/credential-proxy.md), made by dined's own gVisor backend,
-//! granted a GitHub token: `gh api user` works inside, and the token is
-//! nowhere the sandbox can read. Run by `scripts/e2e-gvisor-net.sh`, which
-//! gives it a user namespace (or real root), runsc, dine-net, a root
-//! filesystem with `gh` for the base, and the token in `E2E_GH_TOKEN`.
+//! Real gVisor sandboxes whose network is dine-net (`DINE_GVISOR_CREDS=1`,
+//! docs/design/credential-proxy.md), made by dined's own gVisor backend.
+//! Run by `scripts/e2e-gvisor-net.sh`, which gives them root or a user
+//! namespace, runsc, dine-net and a root filesystem for the base
+//! (`E2E_LOWER`).
 
 use dine::sandbox::{As, Backend};
 use std::path::{Path, PathBuf};
@@ -56,20 +55,27 @@ for pid in [p for p in os.listdir("/proc") if p.isdigit()]:
 print("dumped")
 "#;
 
-#[tokio::test]
-#[ignore = "needs runsc, dine-net and a user namespace or root: run scripts/e2e-gvisor-net.sh"]
-async fn a_gvisor_sandbox_uses_its_github_token_without_holding_it() {
-    let token = std::env::var("E2E_GH_TOKEN").expect("E2E_GH_TOKEN");
+/// The store (`DINE_GVISOR_DIR`), with a base of `E2E_LOWER` as its one
+/// layer, as `ensure_base` would leave it.
+fn store_with_base() -> PathBuf {
     let lower = std::env::var("E2E_LOWER").expect("E2E_LOWER");
     let store = PathBuf::from(std::env::var("DINE_GVISOR_DIR").expect("DINE_GVISOR_DIR"));
-    // A base of `lower` as its one layer, as `ensure_base` would leave it.
     let base = store.join("base").join(dine::base::BASE.replace(':', "-"));
     std::fs::create_dir_all(base.join("layers")).unwrap();
     std::fs::create_dir_all(base.join("build")).unwrap();
     let _ = std::fs::remove_file(base.join("layers/0"));
     std::os::unix::fs::symlink(&lower, base.join("layers/0")).unwrap();
     std::fs::write(base.join("ready"), "e2e").unwrap();
+    store
+}
 
+/// Granted a GitHub token (`E2E_GH_TOKEN`), `gh api user` works inside, and
+/// the token is nowhere the sandbox can read. Needs the internet.
+#[tokio::test]
+#[ignore = "needs runsc, dine-net, root and the internet: run scripts/e2e-gvisor-net.sh"]
+async fn a_gvisor_sandbox_uses_its_github_token_without_holding_it() {
+    let token = std::env::var("E2E_GH_TOKEN").expect("E2E_GH_TOKEN");
+    let store = store_with_base();
     let gv = dine::gvisor::Gvisor::from_env();
     assert!(gv.creds(), "DINE_GVISOR_CREDS=1");
     // `GITHUB_TOKEN`, which gh also reads: where this test runs inside a
@@ -174,4 +180,61 @@ async fn a_gvisor_sandbox_uses_its_github_token_without_holding_it() {
     .await;
     let _ = backend.remove(name).await;
     result.unwrap();
+}
+
+/// The way out is dine-net's, behind the host's firewall: a public server
+/// answers (`E2E_PUBLIC`), but no address of the host itself does
+/// (`E2E_HOST_ADDRS`, where a server listens on `E2E_HOST_PORT`), nor a
+/// private or metadata address. Needs no internet: the script makes a
+/// stand-in host and server in network namespaces of their own.
+#[tokio::test]
+#[ignore = "needs runsc, dine-net and a stand-in host: run scripts/e2e-gvisor-net.sh"]
+async fn a_gvisor_sandbox_reaches_the_public_but_never_the_host() {
+    let public = std::env::var("E2E_PUBLIC").expect("E2E_PUBLIC");
+    let host_addrs = std::env::var("E2E_HOST_ADDRS").expect("E2E_HOST_ADDRS");
+    let host_port = std::env::var("E2E_HOST_PORT").expect("E2E_HOST_PORT");
+    store_with_base();
+    let gv = dine::gvisor::Gvisor::from_env();
+    assert!(gv.creds(), "DINE_GVISOR_CREDS=1");
+    let plan = dine::gvisor_net::NetPlan::new(
+        dine::policy::net_secrets(&Default::default(), &[]).unwrap(),
+        &dine::gvisor_net::Ca::make().unwrap(),
+    );
+    let backend = Backend::Gvisor(gv).with_net(std::sync::Arc::new(plan));
+    let name = "dine-gvnetoff";
+    let _ = backend.remove(name).await;
+    backend
+        .create_from_base(name, &Default::default(), Vec::new(), &[], None)
+        .await
+        .unwrap();
+    let mut seen = Vec::new();
+    let mut urls = vec![(format!("http://{public}/"), true)];
+    urls.extend(
+        host_addrs
+            .split(',')
+            .map(|a| (format!("http://{a}:{host_port}/"), false)),
+    );
+    for a in ["169.254.169.254", "10.0.0.1", "192.168.1.1", "172.16.0.1"] {
+        urls.push((format!("http://{a}/"), false));
+    }
+    for (url, answers) in urls {
+        let got = backend
+            .exec(
+                name,
+                As::Agent,
+                &[
+                    "sh",
+                    "-c",
+                    &format!("curl -s --max-time 8 -o /dev/null -w '%{{http_code}}' {url} || true"),
+                ],
+            )
+            .await
+            .unwrap_or_default();
+        println!("{url}: {got}");
+        if (got == "200") != answers {
+            seen.push(format!("{url} answered {got}"));
+        }
+    }
+    let _ = backend.remove(name).await;
+    assert!(seen.is_empty(), "{seen:#?}");
 }

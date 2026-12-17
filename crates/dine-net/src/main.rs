@@ -14,9 +14,19 @@ fn main() {
         )
         .with_writer(std::io::stderr)
         .init();
-    // Nothing it starts may gain privileges.
-    // SAFETY: a plain prctl.
-    unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) };
+    // Nothing it starts may gain privileges; no other process of its user
+    // (other sandboxes' dine-nets run as the same one) may read its memory
+    // or descriptors, and no crash writes its memory to a core file.
+    // SAFETY: plain prctl and setrlimit calls.
+    unsafe {
+        libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+        libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
+        let none = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        libc::setrlimit(libc::RLIMIT_CORE, &none);
+    }
     let args: Vec<String> = std::env::args().collect();
     let fd = match args.as_slice() {
         [_, flag, n] if flag == "--fd" => n.parse::<i32>().ok(),

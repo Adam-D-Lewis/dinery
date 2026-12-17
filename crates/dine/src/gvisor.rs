@@ -245,10 +245,15 @@ impl Gvisor {
     /// Writes the sandbox's container spec from `policy` and starts it.
     async fn boot(&self, name: &str, policy: &Policy) -> anyhow::Result<()> {
         let dir = self.dir(name);
+        // With dine-net, the guest's network is a namespace of its own.
+        let netns = match self.creds {
+            true => crate::gvisor_net::guest_ns(name),
+            false => name.to_owned(),
+        };
         let s = spec(
             name,
             policy,
-            &Path::new("/run/netns").join(name),
+            &Path::new("/run/netns").join(netns),
             &dir.join("resolv.conf"),
         );
         std::fs::write(dir.join("config.json"), serde_json::to_vec_pretty(&s)?)?;
@@ -343,9 +348,14 @@ impl Gvisor {
         let _ = self.runsc(&os(&["kill", name, "KILL"]), short).await;
         let _ = self.runsc(&os(&["delete", "--force", name]), short).await;
         let _ = host("umount", &[&path_str(&self.dir(name).join("rootfs"))]).await;
-        crate::gvisor_net::down(&self.dir(name));
-        // Deleting the namespace deletes both ends of its link.
+        crate::gvisor_net::down(&self.dir(name), &Path::new("/run/netns").join(name));
+        // Deleting a namespace deletes both ends of its links.
         let _ = host("ip", &["netns", "delete", name]).await;
+        let _ = host(
+            "ip",
+            &["netns", "delete", &crate::gvisor_net::guest_ns(name)],
+        )
+        .await;
     }
 
     pub async fn remove(&self, name: &str) -> anyhow::Result<()> {
@@ -486,18 +496,20 @@ impl Gvisor {
         Ok(())
     }
 
-    /// With `creds`: the sandbox's namespace, holding nothing but the
-    /// veth pair dine-net reads (`gvisor_net::up`). No link to the host.
+    /// With `creds`: the sandbox's link to the host as without (`net_up`,
+    /// behind the host's firewall), where dine-net runs, and the guest's
+    /// own namespace, whose only way out is dine-net (`gvisor_net::up`).
     async fn engine_up(&self, name: &str) -> anyhow::Result<crate::gvisor_net::Guest> {
         let plan = self.net_plan.as_ref().ok_or_else(|| {
             anyhow::anyhow!("{name}: no network settings for dine-net; it cannot boot without them")
         })?;
-        host("ip", &["netns", "add", name]).await?;
+        self.net_up(name).await?;
         crate::gvisor_net::up(
             name,
-            &Path::new("/run/netns").join(name),
+            &crate::gvisor_net::guest_ns(name),
             &self.dir(name),
             plan,
+            &public_nameservers(),
             async |a: &[&str]| host("ip", a).await,
         )
         .await
@@ -782,16 +794,22 @@ pub fn nameservers(resolv: &str) -> Vec<Ipv4Addr> {
     }
 }
 
-/// systemd-resolved keeps the real upstream servers here.
+/// The guest's resolv.conf without dine-net: the public servers.
 fn resolv_conf() -> String {
+    public_nameservers()
+        .iter()
+        .map(|ip| format!("nameserver {ip}\n"))
+        .collect()
+}
+
+/// The host's public upstream name servers (systemd-resolved keeps the
+/// real ones in its own file), else two public ones.
+fn public_nameservers() -> Vec<Ipv4Addr> {
     let text = ["/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"]
         .iter()
         .find_map(|p| std::fs::read_to_string(p).ok())
         .unwrap_or_default();
     nameservers(&text)
-        .iter()
-        .map(|ip| format!("nameserver {ip}\n"))
-        .collect()
 }
 
 /// Runs a host networking or mount tool and returns its stdout.

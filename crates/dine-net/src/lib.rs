@@ -15,6 +15,10 @@ pub struct Settings {
     /// The CA the sandbox trusts, PEM: the engine signs with it.
     pub ca_cert: String,
     pub ca_key: String,
+    /// Where the guest's DNS questions go: public servers, never the
+    /// host's own resolver (none if empty: the engine's default).
+    #[serde(default)]
+    pub nameservers: Vec<std::net::IpAddr>,
 }
 
 /// One secret rule: as `dine::policy::SecretRule`, with its value.
@@ -87,8 +91,25 @@ pub fn engine_config(
             require_tls_identity: true,
         });
     }
-    Ok(c)
+    // The guest's DNS to public servers only (a host's own resolver can
+    // answer names of its private networks), and bounds on what one guest
+    // can make its engine hold open (msb's own multi-tenant caps).
+    let mut b = microsandbox_network::builder::NetworkBuilder::from_config(c)
+        .max_tcp_connections(MAX_CONNECTIONS)
+        .max_udp_connections(MAX_CONNECTIONS);
+    if !s.nameservers.is_empty() {
+        let servers: Vec<std::net::SocketAddr> = s
+            .nameservers
+            .iter()
+            .map(|ip| std::net::SocketAddr::new(*ip, 53))
+            .collect();
+        b = b.dns(|d| d.nameservers(servers));
+    }
+    b.build().map_err(|e| format!("settings: {e}"))
 }
+
+/// The most TCP connections, and UDP flows, one guest keeps open at once.
+const MAX_CONNECTIONS: usize = 1024;
 
 /// Where the sandbox's side is, as dined configures `eth0` from it.
 #[derive(serde::Serialize, Debug)]
@@ -255,6 +276,7 @@ mod tests {
             secrets,
             ca_cert: String::new(),
             ca_key: String::new(),
+            nameservers: Vec::new(),
         }
     }
 
@@ -322,5 +344,17 @@ mod tests {
         let c = engine_config(&settings(vec![]), Path::new("/c"), Path::new("/k")).unwrap();
         assert!(!c.tls.enabled);
         assert_eq!(c.tls.intercept_ca.cert_path, None);
+    }
+
+    #[test]
+    fn dns_goes_to_the_given_servers_and_connections_are_capped() {
+        let s = Settings {
+            nameservers: vec!["192.0.2.53".parse().unwrap()],
+            ..settings(vec![github()])
+        };
+        let c = engine_config(&s, Path::new("/c"), Path::new("/k")).unwrap();
+        assert_eq!(c.dns.nameservers.len(), 1);
+        assert!(format!("{:?}", c.dns.nameservers).contains("192.0.2.53"));
+        assert!(c.max_tcp_connections.is_some() && c.max_udp_connections.is_some());
     }
 }

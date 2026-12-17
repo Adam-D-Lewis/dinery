@@ -45,22 +45,35 @@ def outer(dine_net, runsc, work):
     _, fds, _, _ = socket.recv_fds(a, 16, 1)
     pkt = fds[0]
     net = subprocess.Popen([dine_net, "--fd", str(pkt)], pass_fds=[pkt], stdin=subprocess.PIPE,
-                           stdout=subprocess.PIPE, text=True)
+                           stdout=subprocess.PIPE, text=True, env={})
     os.close(pkt)
     net.stdin.write(json.dumps({"secrets": [SECRET], "ca_cert": cert, "ca_key": key}))
     net.stdin.close()
     guest = net.stdout.readline()
     if not guest:
         sys.exit("dine-net printed no guest addresses")
-    # What dine-net was given on its command line and in its environment.
-    seen = open(f"/proc/{net.pid}/cmdline", "rb").read() + open(f"/proc/{net.pid}/environ", "rb").read()
+    # What dine-net was given on its command line; its memory, variables
+    # and descriptors are closed even to its own user (not dumpable).
+    seen = open(f"/proc/{net.pid}/cmdline", "rb").read()
+    closed = True
+    for f in ("environ", "mem"):
+        try:
+            open(f"/proc/{net.pid}/{f}", "rb").read(1)
+            closed = False
+        except PermissionError:
+            pass
     a.sendall(guest.encode())
     code = inner.wait()
     net.kill()
     failed = code != 0
     if REAL.encode() in seen or b"PRIVATE KEY" in seen:
-        print("FAIL: dine-net's command line or environment holds a secret")
+        print("FAIL: dine-net's command line holds a secret")
         failed = True
+    if not closed:
+        print("FAIL: dine-net's variables or memory can be read by its own user")
+        failed = True
+    else:
+        print("ok: dine-net's variables and memory are closed to its own user")
     sys.exit(1 if failed else 0)
 
 
@@ -70,6 +83,7 @@ def ip(*args):
 
 def inner(runsc, work, fd):
     s = socket.socket(fileno=int(fd))
+    s.settimeout(60)
     ip("link", "add", "eth0", "type", "veth", "peer", "name", "dnet")
     ip("link", "set", "dnet", "up")
     ip("link", "set", "lo", "up")

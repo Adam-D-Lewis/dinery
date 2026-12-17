@@ -12,7 +12,6 @@
 
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 /// The CA a machine's gVisor sandboxes trust for dine-net, PEM. Made once
 /// by dined and kept sealed; its key goes only to dine-net, on its stdin.
@@ -60,11 +59,11 @@ fn pem(label: &str, der: &[u8]) -> String {
     out
 }
 
-/// What one sandbox's network is made from: dine-net's settings (real
-/// values among them) and what the guest is given.
+/// What one sandbox's network is made from: dine-net's secret rules (real
+/// values among them) and CA, and what the guest is given.
 pub struct NetPlan {
-    /// dine-net's stdin (`dine_net::Settings`), JSON.
-    settings: Vec<u8>,
+    secrets: Vec<crate::policy::NetSecret>,
+    ca: Option<Ca>,
     /// The guest's variables: placeholders and plain values.
     pub env: Vec<(String, String)>,
     /// The CA's certificate, which the guest trusts.
@@ -80,20 +79,9 @@ impl std::fmt::Debug for NetPlan {
 
 impl NetPlan {
     pub fn new(secrets: crate::policy::NetSecrets, ca: &Ca) -> NetPlan {
-        #[derive(serde::Serialize)]
-        struct Settings<'a> {
-            secrets: &'a [crate::policy::NetSecret],
-            ca_cert: &'a str,
-            ca_key: &'a str,
-        }
-        let settings = serde_json::to_vec(&Settings {
-            secrets: &secrets.secrets,
-            ca_cert: &ca.cert_pem,
-            ca_key: &ca.key_pem,
-        })
-        .expect("plain data");
         NetPlan {
-            settings,
+            secrets: secrets.secrets,
+            ca: Some(ca.clone()),
             env: secrets.env,
             ca_cert: ca.cert_pem.clone(),
         }
@@ -102,10 +90,34 @@ impl NetPlan {
     /// A network with no credential: what the base image is built with.
     pub fn empty() -> NetPlan {
         NetPlan {
-            settings: br#"{"secrets":[],"ca_cert":"","ca_key":""}"#.to_vec(),
+            secrets: Vec::new(),
+            ca: None,
             env: Vec::new(),
             ca_cert: String::new(),
         }
+    }
+
+    /// dine-net's stdin (`dine_net::Settings`), JSON, its DNS going to
+    /// `nameservers`.
+    fn settings(&self, nameservers: &[std::net::Ipv4Addr]) -> Vec<u8> {
+        #[derive(serde::Serialize)]
+        struct Settings<'a> {
+            secrets: &'a [crate::policy::NetSecret],
+            ca_cert: &'a str,
+            ca_key: &'a str,
+            nameservers: &'a [std::net::Ipv4Addr],
+        }
+        let (cert, key) = self
+            .ca
+            .as_ref()
+            .map_or(("", ""), |c| (c.cert_pem.as_str(), c.key_pem.as_str()));
+        serde_json::to_vec(&Settings {
+            secrets: &self.secrets,
+            ca_cert: cert,
+            ca_key: key,
+            nameservers,
+        })
+        .expect("plain data")
     }
 
     /// Every variable a command in the sandbox gets beside its own: the
@@ -164,25 +176,40 @@ fn user() -> (u32, u32) {
 
 const PID_FILE: &str = "dine-net.pid";
 
-/// Gives sandbox `name` its network: the veth pair inside its namespace
-/// (`netns`, made already), dine-net on `dnet`, and `eth0` set where
-/// dine-net says. `dir` is the sandbox's directory (pid file and log).
+/// The namespace the guest's own network lives in, beside `sandbox`'s
+/// (where dine-net runs, with the sandbox's link to the host).
+pub fn guest_ns(sandbox: &str) -> String {
+    format!("{sandbox}-g")
+}
+
+/// Gives a sandbox its network. `engine_ns` is the namespace with its link
+/// to the host, made already (`Gvisor::net_up`: the host's firewall drops
+/// what it sends to the host itself and to private ranges). This makes
+/// `guest_ns`, whose only link is `eth0`, paired with `dnet` in
+/// `engine_ns`; starts dine-net in `engine_ns` on `dnet`'s frames, its DNS
+/// to `nameservers`; and sets `eth0` where dine-net says. `dir` is the
+/// sandbox's directory (pid file and log).
 pub async fn up(
-    name: &str,
-    netns: &Path,
+    engine_ns: &str,
+    guest_ns: &str,
     dir: &Path,
     plan: &NetPlan,
+    nameservers: &[std::net::Ipv4Addr],
     ip: impl AsyncFn(&[&str]) -> anyhow::Result<String>,
 ) -> anyhow::Result<Guest> {
-    down(dir);
+    let engine_path = Path::new("/run/netns").join(engine_ns);
+    down(dir, &engine_path);
+    let _ = ip(&["netns", "delete", guest_ns]).await;
+    ip(&["netns", "add", guest_ns]).await?;
     ip(&[
-        "-n", name, "link", "add", "eth0", "type", "veth", "peer", "name", "dnet",
+        "-n", engine_ns, "link", "add", "dnet", "type", "veth", "peer", "name", "eth0", "netns",
+        guest_ns,
     ])
     .await?;
-    ip(&["-n", name, "link", "set", "dnet", "up"]).await?;
-    ip(&["-n", name, "link", "set", "lo", "up"]).await?;
-    let sock = packet_socket(netns, "dnet")?;
-    let guest = start(dir, plan, sock).await?;
+    ip(&["-n", engine_ns, "link", "set", "dnet", "up"]).await?;
+    ip(&["-n", guest_ns, "link", "set", "lo", "up"]).await?;
+    let sock = packet_socket(&engine_path, "dnet")?;
+    let guest = start(dir, plan, sock, nameservers, &engine_path).await?;
     let (cidr, gateway) = (
         format!("{}/{}", guest.address, guest.prefix),
         guest.gateway.to_string(),
@@ -193,30 +220,40 @@ pub async fn up(
         &["link", "set", "eth0", "up"],
         &["route", "add", "default", "via", &gateway],
     ] {
-        let mut a = vec!["-n", name];
+        let mut a = vec!["-n", guest_ns];
         a.extend_from_slice(args);
-        ip(&a).await?;
+        if let Err(e) = ip(&a).await {
+            down(dir, &engine_path);
+            return Err(e);
+        }
     }
     Ok(guest)
 }
 
-/// Ends sandbox `dir`'s dine-net, if it runs. Deleting the namespace ends
-/// it too: its socket's link is gone.
-pub fn down(dir: &Path) {
+/// Ends sandbox `dir`'s dine-net, if it runs: the process its pid file
+/// names, only if it is in network namespace `engine_ns` (a pid can be
+/// another process's by now), or, with that namespace gone, only if it is
+/// a dine-net.
+pub fn down(dir: &Path, engine_ns: &Path) {
+    use std::os::unix::fs::MetadataExt;
     let Some(pid) = std::fs::read_to_string(dir.join(PID_FILE))
         .ok()
         .and_then(|p| p.trim().parse::<i32>().ok())
     else {
         return;
     };
-    // Only a dine-net: a pid can be another process's by now.
-    let ours = std::fs::read(format!("/proc/{pid}/cmdline"))
-        .ok()
-        .and_then(|c| {
-            let prog = c.split(|b| *b == 0).next()?.to_vec();
-            Some(Path::new(std::ffi::OsStr::from_bytes(&prog)).file_name()? == "dine-net")
-        })
-        .unwrap_or(false);
+    let its_ns = std::fs::metadata(format!("/proc/{pid}/ns/net")).map(|m| (m.dev(), m.ino()));
+    let ours = match (std::fs::metadata(engine_ns), its_ns) {
+        (Ok(ns), Ok(its)) => (ns.dev(), ns.ino()) == its,
+        (Err(_), Ok(_)) => std::fs::read(format!("/proc/{pid}/cmdline"))
+            .ok()
+            .and_then(|c| {
+                let prog = c.split(|b| *b == 0).next()?.to_vec();
+                Some(Path::new(std::ffi::OsStr::from_bytes(&prog)).file_name()? == "dine-net")
+            })
+            .unwrap_or(false),
+        (_, Err(_)) => false,
+    };
     if ours && let Some(pid) = rustix::process::Pid::from_raw(pid) {
         let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
     }
@@ -282,15 +319,78 @@ fn packet_socket(netns: &Path, link: &str) -> anyhow::Result<OwnedFd> {
 /// The descriptor dine-net finds its socket on.
 const NET_FD: i32 = 3;
 
-/// Starts dine-net on `sock` for `plan`, in its own session so it outlives
-/// dined, and reads where the guest is.
-async fn start(dir: &Path, plan: &NetPlan, sock: OwnedFd) -> anyhow::Result<Guest> {
-    use std::os::unix::process::CommandExt;
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+/// Starts dine-net on `sock` for `plan`, inside network namespace
+/// `engine_ns` (its own connections leave from there, through the host's
+/// firewall), in its own session so it outlives dined, and reads where the
+/// guest is.
+async fn start(
+    dir: &Path,
+    plan: &NetPlan,
+    sock: OwnedFd,
+    nameservers: &[std::net::Ipv4Addr],
+    engine_ns: &Path,
+) -> anyhow::Result<Guest> {
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(dir.join("dine-net.log"))?;
+    let settings = plan.settings(nameservers);
+    let ns = std::fs::File::open(engine_ns)?;
+    let pid_file = dir.join(PID_FILE);
+    // A thread of its own joins the namespace and starts dine-net from
+    // there, so the child is born in it; the thread then ends.
+    let started = tokio::task::spawn_blocking(move || {
+        std::thread::spawn(move || spawn_in(&ns, sock, log, &settings, &pid_file))
+            .join()
+            .map_err(|_| anyhow::anyhow!("the thread starting dine-net panicked"))?
+    })
+    .await?;
+    let line = match started {
+        Ok(line) => line,
+        Err(e) => {
+            down(dir, engine_ns);
+            let tail = std::fs::read_to_string(dir.join("dine-net.log")).unwrap_or_default();
+            let tail: String = tail.lines().rev().take(5).collect::<Vec<_>>().join(" | ");
+            anyhow::bail!("dine-net did not start: {e:#}: {tail}");
+        }
+    };
+    serde_json::from_str(line.trim()).map_err(|e| {
+        down(dir, engine_ns);
+        anyhow::anyhow!("dine-net said {line:?}: {e}")
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn spawn_in(
+    _: &std::fs::File,
+    _: OwnedFd,
+    _: std::fs::File,
+    _: &[u8],
+    _: &Path,
+) -> anyhow::Result<String> {
+    anyhow::bail!("dine-net runs on Linux only")
+}
+
+/// On a thread of its own: joins `ns`, starts dine-net there with `sock` as
+/// `NET_FD` and `settings` on its stdin, and returns the line it prints.
+#[cfg(target_os = "linux")]
+fn spawn_in(
+    ns: &std::fs::File,
+    sock: OwnedFd,
+    log: std::fs::File,
+    settings: &[u8],
+    pid_file: &Path,
+) -> anyhow::Result<String> {
+    use std::io::{BufRead, Write};
+    use std::os::unix::process::CommandExt;
+    #[allow(unsafe_code)]
+    // SAFETY: setns on this thread only, which ends after the spawn.
+    if unsafe { libc::setns(ns.as_raw_fd(), libc::CLONE_NEWNET) } != 0 {
+        anyhow::bail!(
+            "joining dine-net's network: {}",
+            std::io::Error::last_os_error()
+        );
+    }
     let (uid, gid) = user();
     let raw = sock.as_raw_fd();
     let mut cmd = std::process::Command::new(bin());
@@ -317,34 +417,35 @@ async fn start(dir: &Path, plan: &NetPlan, sock: OwnedFd) -> anyhow::Result<Gues
             Ok(())
         });
     }
-    let mut child = tokio::process::Command::from(cmd)
-        .kill_on_drop(false)
+    let mut child = cmd
         .spawn()
         .map_err(|e| anyhow::anyhow!("starting {}: {e}", bin().display()))?;
     drop(sock);
-    if let Some(pid) = child.id() {
-        crate::fsutil::write_private(&dir.join(PID_FILE), pid.to_string().as_bytes())?;
-    }
+    crate::fsutil::write_private(pid_file, child.id().to_string().as_bytes())?;
     let mut stdin = child.stdin.take().expect("piped");
-    stdin.write_all(&plan.settings).await?;
+    stdin.write_all(settings)?;
     drop(stdin);
     let stdout = child.stdout.take().expect("piped");
+    let mut fds = [libc::pollfd {
+        fd: stdout.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    }];
+    #[allow(unsafe_code)]
+    // SAFETY: one valid pollfd.
+    let ready = unsafe { libc::poll(fds.as_mut_ptr(), 1, 20_000) };
     let mut line = String::new();
-    let read = tokio::time::timeout(
-        Duration::from_secs(20),
-        tokio::io::BufReader::new(stdout).read_line(&mut line),
-    )
-    .await;
-    if !matches!(read, Ok(Ok(n)) if n > 0) {
-        let _ = child.start_kill();
-        down(dir);
-        let tail = std::fs::read_to_string(dir.join("dine-net.log")).unwrap_or_default();
-        let tail: String = tail.lines().rev().take(5).collect::<Vec<_>>().join(" | ");
-        anyhow::bail!("dine-net did not start: {tail}");
+    if ready > 0 {
+        let _ = std::io::BufReader::new(stdout).read_line(&mut line);
+    }
+    if line.is_empty() {
+        let _ = child.kill();
+        let _ = child.wait();
+        anyhow::bail!("it printed nothing within 20 s");
     }
     // Reaped when it ends, so it never lingers as a zombie of dined.
-    tokio::spawn(async move {
-        let _ = child.wait().await;
+    std::thread::spawn(move || {
+        let _ = child.wait();
     });
-    serde_json::from_str(line.trim()).map_err(|e| anyhow::anyhow!("dine-net said {line:?}: {e}"))
+    Ok(line)
 }

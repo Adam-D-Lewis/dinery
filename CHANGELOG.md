@@ -4,6 +4,10 @@ All notable changes to dine are listed here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+### Added
+
+- Experimental, behind `DINE_GVISOR_CREDS=1`: gVisor sandboxes (Linux machines without KVM) can be granted header credentials (GitHub, the agents' keys, `dine cred add ... --host`). Each sandbox's only way out is microsandbox's own proxy, run by dine in a new program beside it, `dine-net`, so the sandbox holds only placeholders, as on a microVM.
+
 ### Fixed
 
 - A machine that joins a fleet with `dine join` restarts as a worker at once. Before, a machine used on its own first kept serving its own credentials (`dine cred ls`, grants, new agents) until its next restart, and its old credentials never reached the control plane.

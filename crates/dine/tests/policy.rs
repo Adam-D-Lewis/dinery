@@ -940,8 +940,22 @@ fn credentials_dine_net_cannot_serve_are_refused_on_gvisor_and_say_why() {
             ..Default::default()
         },
         cred("azure-mgmt", "AZURE_TOKEN", &["management.azure.com"]),
+        // Its access token is refreshed into running sandboxes, which only
+        // msb takes live yet.
+        Credential {
+            oauth: Some(dine::oauth::Refresh {
+                token_url: "https://oauth2.example.com/token".into(),
+                client_id: "c-1".into(),
+                client_secret: "s-1".into(),
+                refresh_token: "r-1".into(),
+                scopes: vec![],
+                expires: 4_000_000_000,
+                ..Default::default()
+            }),
+            ..cred("mail", "MAIL_TOKEN", &["mail.example.com"])
+        },
     ];
-    for c in ["lab", "azure-mgmt"] {
+    for c in ["lab", "azure-mgmt", "mail"] {
         let p = apply(
             &Policy::default(),
             &PolicyChange::Grant {

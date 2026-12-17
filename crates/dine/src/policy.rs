@@ -31,7 +31,7 @@ pub enum PolicyError {
     #[error("{0}")]
     BadNetwork(&'static str),
     #[error(
-        "{0} cannot be granted on this machine: its sandboxes run with gVisor, where dine's credential proxy takes only credentials that go in a request header; SSH keys, clusters, databases, plug-ins, cloud accounts and Azure, Graph, Cloudflare and Antigravity tokens need a machine with KVM"
+        "{0} cannot be granted on this machine: its sandboxes run with gVisor, where dine's credential proxy takes only fixed credentials that go in a request header; SSH keys, clusters, databases, plug-ins, cloud accounts, OAuth sign-ins and Azure, Graph, Cloudflare and Antigravity tokens need a machine with KVM"
     )]
     NotOnGvisor(String),
 }
@@ -661,9 +661,11 @@ impl std::fmt::Debug for NetSecrets {
 }
 
 /// Whether dine-net can serve credential `c`: a value in a header, for
-/// hosts dine's API guard does not stand in for.
+/// hosts dine's API guard does not stand in for, that does not change
+/// while the sandbox runs (an OAuth access token is refreshed into running
+/// sandboxes, which only msb takes live yet).
 pub fn net_serves(c: &Credential) -> bool {
-    !c.brokered() && !c.hosts.iter().any(|h| crate::api_guard::guarded(h))
+    !c.brokered() && c.oauth.is_none() && !c.hosts.iter().any(|h| crate::api_guard::guarded(h))
 }
 
 /// The rules msb would get for a sandbox with policy `p`, for dine-net
