@@ -1093,3 +1093,73 @@ fn an_upload_with_a_strange_part_is_refused() {
         assert!(work_pack::read_upload(&file, &root.join("parts")).is_err());
     }
 }
+
+/// What a Mac's tar packs for files with extended attributes (such as
+/// `com.apple.provenance`): an AppleDouble `._<name>` entry beside each
+/// file. Rewrites the payload of pack `script` to hold one for every file.
+fn add_appledouble(script: &Path) {
+    let ok = Command::new("sh")
+        .arg("-c")
+        .arg(
+            r#"set -e
+skip=$(sed -n 's/^skip=//p' "$1")
+d=$(mktemp -d)
+head -n $((skip - 1)) "$1" >"$1.new"
+tail -n +"$skip" "$1" | tar -xzf - -C "$d"
+find "$d" -type f | while IFS= read -r f; do
+  printf '\000\005\026\007\000\002\000\000Mac OS X        ' >"$(dirname "$f")/._$(basename "$f")"
+done
+tar -czf - -C "$d" . >>"$1.new"
+mv "$1.new" "$1"
+rm -rf "$d""#,
+        )
+        .arg("sh")
+        .arg(script)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+}
+
+/// A pack made by a Mac's tar, with AppleDouble `._` files in it, puts
+/// only the session's own files in the session folder.
+#[test]
+fn appledouble_files_in_a_pack_do_not_reach_the_session_folder() {
+    let root = tmp("appledouble");
+    let (up, sandbox) = sandbox_work(&root);
+    let script = pack(
+        &root,
+        &sandbox,
+        vec![
+            (format!("{SID}.jsonl"), b"{\"type\":\"user\"}\n".to_vec()),
+            (
+                format!("{SID}/subagents/agent-a1.jsonl"),
+                b"{\"type\":\"user\"}\n".to_vec(),
+            ),
+        ],
+    );
+    add_appledouble(&script);
+    let laptop = clone(&root, &up, "laptop");
+    let home = root.join("home");
+    let (ok, out) = resume(&script, &laptop, &home, &[]);
+    assert!(ok, "{out}");
+    let abs = laptop.canonicalize().unwrap().display().to_string();
+    let dir = home
+        .join(".claude/projects")
+        .join(work_pack::claude_project_dir(&abs).unwrap());
+    assert!(dir.join(format!("{SID}.jsonl")).is_file());
+    assert!(dir.join(format!("{SID}/subagents/agent-a1.jsonl")).is_file());
+    let mut found = Vec::new();
+    let mut dirs = vec![dir.clone()];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            if e.file_type().unwrap().is_dir() {
+                dirs.push(e.path());
+            }
+            if e.file_name().to_string_lossy().starts_with('.') {
+                found.push(e.path());
+            }
+        }
+    }
+    assert!(found.is_empty(), "{found:?}");
+}

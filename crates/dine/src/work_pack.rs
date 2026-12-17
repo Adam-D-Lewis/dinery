@@ -669,7 +669,9 @@ if [ -n "$session" ] && [ -d "$tmp/claude" ]; then
     else
       dest=${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$pdir
       mkdir -p "$dest"
-      (cd "$tmp/claude" && find . -type f) | while IFS= read -r f; do
+      # No hidden name is a session's: an AppleDouble ._<name> that a
+      # Mac's tar packed stays out.
+      (cd "$tmp/claude" && find . -name '.?*' -prune -o -type f -print) | while IFS= read -r f; do
         f=${f#./}
         mkdir -p "$dest/$(dirname "$f")"
         [ ! -f "$dest/$f" ] || cp "$dest/$f" "$dest/$f.before-dine"
