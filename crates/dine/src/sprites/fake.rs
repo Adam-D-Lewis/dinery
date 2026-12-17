@@ -24,6 +24,11 @@ pub struct State {
     pub files: BTreeMap<(String, String), (String, Vec<u8>)>,
     /// Keep-awake lease end per Sprite, in ms from the request.
     pub leases: BTreeMap<String, u64>,
+    /// Service grants that reach every Sprite (`service-grants`, `discovery`).
+    pub grants: Vec<Value>,
+    /// What `curl http://sprite.internal/v1/gateway/list` prints inside a
+    /// Sprite; None: the default, no connector.
+    pub gateway: Option<String>,
 }
 
 pub struct Fake {
@@ -114,11 +119,20 @@ async fn websocket(c: tokio::net::TcpStream, st: &Mutex<State>) {
         ),
     )
     .await;
+    let gateway = st
+        .lock()
+        .unwrap()
+        .gateway
+        .clone()
+        .unwrap_or_else(|| r#"{"connections":[],"restricted":[],"available":[]}"#.into());
     let args: Vec<&str> = cmd.iter().map(String::as_str).collect();
     let done = match args.as_slice() {
         ["exit", n] => Some((n.parse::<u8>().unwrap(), Vec::new(), Vec::new())),
         ["echo", rest @ ..] => Some((0, format!("{}\n", rest.join(" ")).into_bytes(), Vec::new())),
         ["fail"] => Some((1, Vec::new(), b"boom\n".to_vec())),
+        ["curl", .., url] if url.contains("sprite.internal/v1/gateway/list") => {
+            Some((0, gateway.into_bytes(), Vec::new()))
+        }
         ["cat"] => None,
         _ => Some((0, Vec::new(), Vec::new())),
     };
@@ -294,6 +308,18 @@ async fn answer(req: Request<Incoming>, st: &Mutex<State>, exec: &ExecFn) -> Res
                     s.leases.insert(name, ms);
                     json_reply(StatusCode::OK, json!({"keep_awake_until_ms": ms}))
                 }
+                ("GET", ["keep-awake"]) => json_reply(
+                    StatusCode::OK,
+                    json!({"keep_awake_until_ms": s.leases.get(&name), "auto_idle": true, "idle_timeout_ms": 300000, "max_keep_awake_ms": 3600000}),
+                ),
+                ("GET", ["service-grants"]) => json_reply(
+                    StatusCode::OK,
+                    json!({"data": {"source": s.grants, "target": []}}),
+                ),
+                ("GET", ["discovery"]) => json_reply(
+                    StatusCode::OK,
+                    json!({"data": {"sprite": {"name": name}, "service_grants": s.grants}}),
+                ),
                 ("DELETE", ["keep-awake"]) => {
                     s.leases.remove(&name);
                     json_reply(StatusCode::OK, json!({"keep_awake_until_ms": null}))

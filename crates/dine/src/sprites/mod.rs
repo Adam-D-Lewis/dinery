@@ -538,6 +538,48 @@ impl Sprites {
         events(resp).await.map(drop)
     }
 
+    /// The ids of the service grants that reach Sprite `name`: through
+    /// which it may call other Sprites, or they it, as its own list and its
+    /// discovery view both say.
+    pub async fn grants(&self, name: &str) -> anyhow::Result<Vec<String>> {
+        let name = dine_name(name)?;
+        let own = self
+            .get_json(&format!("/v1/sprites/{name}/service-grants"))
+            .await?;
+        let seen = self
+            .get_json(&format!("/v1/sprites/{name}/discovery"))
+            .await?;
+        let mut ids: Vec<String> = [
+            &own["data"]["source"],
+            &own["data"]["target"],
+            &seen["data"]["service_grants"],
+        ]
+        .into_iter()
+        .flat_map(|v| v.as_array().cloned().unwrap_or_default())
+        .map(|g| g["id"].as_str().unwrap_or("(no id)").to_owned())
+        .collect();
+        ids.sort();
+        ids.dedup();
+        Ok(ids)
+    }
+
+    /// When the keep-awake lease on `name` ends, in Unix milliseconds; None
+    /// when none is held.
+    pub async fn lease(&self, name: &str) -> anyhow::Result<Option<u64>> {
+        let name = dine_name(name)?;
+        let v = self
+            .get_json(&format!("/v1/sprites/{name}/keep-awake"))
+            .await?;
+        Ok(v["keep_awake_until_ms"].as_u64())
+    }
+
+    async fn get_json(&self, path: &str) -> anyhow::Result<serde_json::Value> {
+        self.send(reqwest::Method::GET, path, None, SHORT)
+            .await?
+            .json_value()
+            .await
+    }
+
     /// The names of every `dine-` Sprite, in any state.
     pub async fn list(&self) -> anyhow::Result<Vec<String>> {
         let mut names = Vec::new();

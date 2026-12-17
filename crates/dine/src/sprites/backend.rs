@@ -79,13 +79,78 @@ impl SpriteBackend {
             memory_mib,
         };
         self.api.create(name, size, Some(image)).await?;
+        self.reached_by_dine_alone(name).await?;
         self.exec_limited(name, As::Root, &["sh", "-c", recipe], Some(LONGEST))
             .await
             .map(drop)
     }
 
+    /// Starts it, then checks that nothing outside dine reaches it
+    /// (`check_reach`): if anything does, stops it again and says what.
     pub async fn start(&self, name: &str) -> anyhow::Result<()> {
-        self.api.start(name).await
+        self.api.start(name).await?;
+        self.reached_by_dine_alone(name).await
+    }
+
+    /// `check_reach`, stopping the Sprite when it fails.
+    async fn reached_by_dine_alone(&self, name: &str) -> anyhow::Result<()> {
+        if let Err(e) = self.check_reach(name).await {
+            if let Err(stop) = self.api.stop(name).await {
+                tracing::error!("{name}: stopping it after its reach check: {stop:#}");
+            }
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Fly.io can give a Sprite access dine never granted, by its name or
+    /// labels: connectors (credentials Fly holds, called at
+    /// `sprite.internal`) and service grants (calls to and from other
+    /// Sprites). Refuses a Sprite any of them reaches, or whose reach
+    /// cannot be read (docs/design/sprites.md).
+    pub async fn check_reach(&self, name: &str) -> anyhow::Result<()> {
+        let grants = self.api.grants(name).await?;
+        anyhow::ensure!(
+            grants.is_empty(),
+            "the Fly.io organization gives Sprite {name} a service grant ({}), which dine did not grant; remove it or narrow it so it reaches no dine- Sprite",
+            grants.join(", ")
+        );
+        let listed = self
+            .exec_limited(
+                name,
+                As::Root,
+                &[
+                    "curl",
+                    "-sS",
+                    "-m",
+                    "10",
+                    "http://sprite.internal/v1/gateway/list",
+                ],
+                Some(Duration::from_secs(30)),
+            )
+            .await?;
+        let v: serde_json::Value = serde_json::from_str(&listed).map_err(|e| {
+            anyhow::anyhow!("reading which Fly.io connectors Sprite {name} may use: {e}")
+        })?;
+        let usable: Vec<String> = v["connections"]
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("Sprite {name}'s connector list has no connections"))?
+            .iter()
+            .map(|c| {
+                c["name"]
+                    .as_str()
+                    .or(c["provider"].as_str())
+                    .or(c["id"].as_str())
+                    .unwrap_or("unnamed")
+                    .to_owned()
+            })
+            .collect();
+        anyhow::ensure!(
+            usable.is_empty(),
+            "Sprite {name} may use the Fly.io connector {}, which holds a credential dine did not grant; change its access policy so it reaches no dine- Sprite",
+            usable.join(", ")
+        );
+        Ok(())
     }
 
     pub async fn stop(&self, name: &str) -> anyhow::Result<()> {
@@ -334,5 +399,39 @@ mod tests {
         assert_eq!(b.state("dine-s").await.unwrap(), VmState::Running);
         assert_eq!(b.state("dine-e").await.unwrap(), VmState::Stopped);
         assert_eq!(b.state("dine-gone").await.unwrap(), VmState::Missing);
+    }
+
+    #[tokio::test]
+    async fn a_sprite_nothing_else_reaches_starts_and_one_reached_from_outside_dine_is_stopped() {
+        let (f, b) = backend().await;
+        f.add("dine-x", "warm");
+        b.start("dine-x").await.unwrap();
+        assert_eq!(f.state.lock().unwrap().sprites["dine-x"], "running");
+
+        // A connector the organization's policy lets dine- Sprites use.
+        f.state.lock().unwrap().gateway =
+            Some(r#"{"connections":[{"name":"github"}],"restricted":[],"available":[]}"#.into());
+        let e = b.start("dine-x").await.unwrap_err().to_string();
+        assert!(e.contains("connector") && e.contains("github"), "{e}");
+        assert_eq!(
+            f.state.lock().unwrap().sprites["dine-x"],
+            "warm",
+            "stopped again"
+        );
+
+        // A service grant that lets it call (or be called by) other Sprites.
+        f.state.lock().unwrap().gateway = None;
+        f.state.lock().unwrap().grants =
+            vec![serde_json::json!({"id": "g-1", "service_name": "db"})];
+        let e = b.start("dine-x").await.unwrap_err().to_string();
+        assert!(e.contains("service grant") && e.contains("g-1"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn a_sprite_whose_reach_cannot_be_read_is_not_started() {
+        let (f, b) = backend().await;
+        f.state.lock().unwrap().gateway = Some("not json".into());
+        assert!(b.start("dine-x").await.is_err());
+        assert_eq!(f.state.lock().unwrap().sprites["dine-x"], "warm");
     }
 }
