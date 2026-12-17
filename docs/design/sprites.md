@@ -4,7 +4,7 @@ Status: design, partly built (see [Slices](#slices)). Nothing here is on unless 
 
 ## Goal
 
-`dine new ... --on fly` starts an agent in a [Fly.io Sprite](https://docs.fly.io/sprites) when the fleet's own machines are full. Everything else (`screen`, `send`, `attach`, `stop`, `start`, `rm`, the app) works on it as on any sandbox.
+`dine new ... --on fly` starts an agent in a [Fly.io Sprite](https://docs.fly.io/sprites), for when the fleet's own machines are full. Only the owner's explicit choice puts an agent there: nothing overflows to Fly on its own, and an agent cannot start one (see [Who may create a Sprite](#who-may-create-a-sprite)). Everything else (`screen`, `send`, `attach`, `stop`, `start`, `rm`, the app) works on it as on any sandbox.
 
 ## Facts this rests on
 
@@ -21,7 +21,10 @@ Checked against the Sprites docs and the OpenAPI descriptions on 2026-12-17. Not
 | WebSocket `wss://api.sprites.dev/v1/sprites/{name}/exec?cmd=...` gives a live stream. Without a TTY, each binary message starts with a stream byte: 0 stdin and 4 end of stdin from the client, 1 stdout, 2 stderr, 3 then the exit status from the server. A command keeps running 30 s after its last socket closes, then it is ended. | `websockets/open-an-exec-session.md` |
 | Services (`PUT /services/{name}`) are processes the Sprite itself keeps running. | `ServiceDefinition` |
 | `POST /checkpoint`, `POST /checkpoints/{id}/restore`, and `POST /fork` copy the disk only. | Checkpoint endpoints |
-| `POST /policy/network` sets egress rules: domain rules (with methods and paths), address rules, presets. With rules, only what they allow resolves and connects. Adding the first rules cold-restarts the Sprite. | `NetworkPolicy` |
+| `POST /policy/network` sets egress rules: domain rules (with methods and paths), address rules, presets. With rules, only what they allow resolves and connects "over DNS, HTTP, and HTTPS". Adding the first rules cold-restarts the Sprite. A Sprite with a network policy may not suspend: it warm-stops at idle, and its processes end. | `NetworkPolicy`, `sprites-2/troubleshooting.md` |
+| Running services and background processes do not keep a Sprite awake. Inside the Sprite, `sprite-env keep-awake --for 30m` takes a lease, which replaces any earlier one. | `sprites-2/troubleshooting.md` |
+| Three grants reach a Sprite by name prefix or labels, outside its egress policy: connectors (at `http://sprite.internal/v1/gateway`), Fly private network connections ("separate from egress policy"), and service grants. `GET /v1/sprites/{name}/service-grants` and `GET /v1/sprites/{name}/discovery` list what reaches one. | `sprites-2/connectors.md`, `sprites-2/fly-private-network.md`, OpenAPI |
+| At most 32 exec sessions per Sprite. | `sprites-2/overview.md` |
 | `PUT /fs/write?path=...&mode=...` writes a file from the body. | `fs/write` |
 | A token may carry `name_prefix` and `max_sprites`. `max_sprites` counts every create the token ever made, failed and deleted ones included. | `CreateTokenRequest` |
 | Price: $0.0385 per CPU-hour, $0.021875 per GB-hour of memory, nothing for compute while asleep. The owner's plan allows 3 Sprites. | Pricing page, the owner |
@@ -40,7 +43,7 @@ Each Sprite is named `dine-<workspace id>`. Nothing outside that prefix is ever 
 
 | dine | Sprites API | Notes |
 | --- | --- | --- |
-| `new` | `POST /v1/sprites` with `name`, `config` (`max_cpus`, `max_ram_gb` from the policy, `image_url` the same pinned `node:22-bookworm@sha256:...` msb uses, `auto_idle: suspend`, `idle_timeout_ms: 300000`), then `POST /policy/network`, then the base recipe (`base.rs`) through exec, then dine-guest through `fs/write` | The recipe runs in each new Sprite instead of being restored from a base snapshot, because a base Sprite would use one of the 3 allowed and the token's `max_sprites` counts every create. |
+| `new` | `POST /v1/sprites` with `name`, no labels, `url_settings` private to admins, `config` (`max_cpus`, `max_ram_gb` from the policy, `image_url` the same pinned `node:22-bookworm@sha256:...` msb uses, `auto_idle: suspend`, `idle_timeout_ms: 300000`), then the [reach check](#nothing-reaches-it-from-outside-dine), then the base recipe (`base.rs`) through exec, then dine-guest through `fs/write` | The recipe runs in each new Sprite instead of being restored from a base snapshot, because a base Sprite would use one of the 3 allowed and the token's `max_sprites` counts every create. |
 | `start` | `POST /start` | Exec also wakes a Sprite, so `start` is mostly a no-op. |
 | `stop` | `POST /stop` (warm) | Processes end, as when an msb VM stops. |
 | pause | `POST /suspend` | Memory and processes are kept; the agent carries on at the next start. Belongs to the pause work (`docs/pause.md`); this backend only answers "suspend". |
@@ -63,7 +66,9 @@ dine-guest already keeps each agent's terminal inside the sandbox and serves it 
 
 A Sprite costs nothing for compute while asleep, so it must sleep whenever no one needs it, and must not sleep under an agent in the middle of a turn.
 
-- **While a turn runs**, `dined` holds a keep-awake lease of 10 minutes and renews it every 3 minutes. It knows a turn runs from the session status dine-guest already reports (working, waiting, idle), read through the same attach pipe. If `dined` dies, the lease runs out within 10 minutes and the Sprite then idles as usual: a crash cannot keep it awake for more than 10 minutes plus `idle_timeout_ms`.
+- **While a turn runs**, `dined` holds a keep-awake lease of 10 minutes and renews it every 3 minutes. It knows a turn runs from the session status dine-guest already reports (working, waiting, idle), read through the same attach pipe. If `dined` dies, its own lease runs out within 10 minutes.
+- **The agent can hold a lease too.** `sprite-env keep-awake` works inside the Sprite, so an agent can keep it awake on its own. When a turn ends, `dined` reads the lease (`GET /keep-awake`); if one is still held that `dined` did not take, it stops the Sprite (`POST /stop`, which ends any lease). This loses the agent's running processes, which is the price of a lease taken behind dine's back.
+- **A daily cap.** Past 8 awake hours in a day for one Sprite (from `dined`'s own record of its leases and running states), `dined` stops it and tells the owner.
 - **When the turn ends** (status waiting or idle), `dined` releases the lease and closes the status pipe. With no socket and no lease, the Sprite suspends after `idle_timeout_ms` (5 minutes). Suspend keeps the agent's process, so the next `send` or `attach` finds it where it was.
 - **An attached viewer** keeps it awake through its open exec socket, as it should.
 - **`dined`'s background polling must not wake it.** Port lists, vitals, profile learning and the watchdog exec into sandboxes. For a Sprite they first read its state with a GET (which does not wake it) and skip it unless it is `running`. A poller that wakes a sleeping Sprite every few seconds would keep it awake for good and bill it around the clock.
@@ -76,7 +81,17 @@ A Sprite costs nothing for compute while asleep, so it must sleep whenever no on
 
 ## Network
 
-dine's default rule for a sandbox is "the public internet, never the host or private networks". A Sprite is on Fly's network, so the owner's own networks are out of reach by construction. The Sprite's network policy is left with no rules for now (adding rules later cold-restarts it, which is fine before the agent starts).
+dine's default rule for a sandbox is "the public internet, never the host or private networks". A Sprite runs on Fly's network, not the owner's, so the owner's home and office networks are out of reach unless the Fly organization has a private network connection that reaches `dine-` Sprites (see below).
+
+The Sprite gets **no network policy**: with one it cannot suspend, so every idle period would end the agent's process. That leaves the Sprite on the open internet, like an msb sandbox with no per-host rules.
+
+### Nothing reaches it from outside dine
+
+Fly can grant a Sprite access by name prefix or labels: connectors (credentials Fly holds), private network connections (into the owner's Fly apps, past any egress policy), and service grants (which can let a Sprite exec into, create or destroy other Sprites). Any of these, added by the organization at any time, would give an agent access dine never granted. So `dined` enforces it, not only warns:
+
+- Sprites are created with no labels.
+- After create and before the agent starts, and again at every start, `dined` reads `GET /v1/sprites/{name}/service-grants` and `GET /v1/sprites/{name}/discovery`, and runs `curl -s http://sprite.internal/v1/gateway/list` inside the Sprite. If any connector is usable, any grant or private network route reaches the Sprite, or a read fails, `dined` stops the Sprite and refuses with what it found.
+- `dine machine check` lists the organization's connectors, private network connections and service grants that match `dine-` names, with where to change them.
 
 Per-host rules (`dine net allow|deny|only`) map onto Sprites domain rules, but are refused in the first slices, as on gVisor, until that mapping has its own tests.
 
@@ -88,18 +103,23 @@ dine's network audit (`netlog`) does not see a Sprite's traffic. Sprites 2 has a
 
 Why, option by option:
 
-1. **Route the Sprite's egress through dine's own proxy.** This is the only option that keeps dine's rule ("nothing credential-like is ever inside a sandbox") with nothing new trusted. It needs two things dine does not have yet. First, a proxy run by dine that swaps placeholders: today the swap is done by microsandbox's TLS proxy on the host, which a VM on Fly's hardware cannot reach. Second, a path from the Sprite to it: `dined` has no open inbound port, so the path would be a tunnel `dined` opens itself (a dine-guest forwarder inside the Sprite listening as `HTTPS_PROXY`, each connection carried back over a WebSocket exec stream), and the Sprite's network policy would have to deny every other destination so the placeholder cannot leave another way. The dine-run swapping proxy is the same piece gVisor waits for ([internals](../internals.md#what-the-gvisor-backend-refuses-for-now)); when it exists, Sprites can use it through the tunnel. Until both exist and are tested end to end, credentials stay refused.
+1. **Route the Sprite's egress through dine's own proxy.** This is the only option that keeps dine's rule ("nothing credential-like is ever inside a sandbox") with nothing new trusted. It needs three things dine does not have yet. First, a proxy run by dine that swaps placeholders: today the swap is done by microsandbox's TLS proxy on the host, which a VM on Fly's hardware cannot reach. Second, a path from the Sprite to it: `dined` has no open inbound port, so the path would be a tunnel `dined` opens itself (a dine-guest forwarder inside the Sprite listening as `HTTPS_PROXY`, each connection carried back over a WebSocket exec stream), and the Sprite's network policy would have to deny every other destination so the placeholder cannot leave another way. The dine-run swapping proxy is the same piece gVisor waits for ([internals](../internals.md#what-the-gvisor-backend-refuses-for-now)). Third, the deny-all policy itself: today a Sprite with a network policy cannot suspend, so the agent's process would end at every idle period, and the policy only covers DNS, HTTP and HTTPS, so raw TCP and UDP to an address and DNS through the resolver must be shown closed. The tunnel must carry every connection over one exec stream (a Sprite has 32 exec sessions, and one per connection would let an agent starve `dined`'s terminals), and be open only during a turn (an open exec keeps the Sprite awake). Until all of this exists and passes a live test (below), credentials stay refused.
 2. **Fly Connectors.** They keep the value out of the Sprite, but only by handing the real value to Fly, which stores it and adds it at its gateway. That moves every credential the owner grants to a third party's store, and agents would have to call the gateway's URLs instead of `api.github.com`, so `gh`, `git` and the agents' own clients would not work as they are. Rejected.
-3. **Refuse until option 1 exists.** Chosen. Agents on Sprites can still work on public code and log in to services the owner signs in to inside the session by hand; that is the owner's explicit choice, outside dine's grant model.
+3. **Refuse until option 1 exists.** Chosen.
 
-**The Fly token itself.** It is the vault credential `fly`, on the control plane. Only `dined` uses it, for its own API calls; no sandbox is ever granted it, on any backend: `dined` refuses a grant of the reserved name `fly`, because a sandbox holding it (even as a placeholder swapped for `api.sprites.dev`) could create, read and delete Sprites. It never goes into a Sprite, an argument, a log line or a file: it reaches the `sprite-pipe` child on its stdin, and HTTP errors are logged without request headers.
+**"No credentials" is only dine's part.** An agent with none cannot reach its model, so the owner will often sign in by hand inside the session. That puts a real, long-lived token (a Claude login, say) inside a VM on Fly's hardware, where it is also kept in suspend images and checkpoints. dine cannot stop this; it says so: `dine new --on fly` and the app's Fly choice warn that anything signed in to inside the Sprite is stored by Fly, and `rm` deletes the Sprite's checkpoints before the Sprite (whether Fly then keeps any copy is a live test item).
+
+**The Fly token itself.** It is the vault credential `fly`, on the control plane. Only `dined` uses it, for its own API calls; no sandbox is ever granted it, on any backend: `dined` refuses a grant of the reserved name `fly`, because a sandbox holding it (even as a placeholder swapped for `api.sprites.dev`) could create, read and delete Sprites. It never goes into a Sprite, an argument, a log line or a file: it reaches the `sprite-pipe` child on its stdin, and HTTP errors are logged without request headers. The exec WebSocket's `cmd` and `env` and the `fs/write` path travel in URL query strings, which Fly may log, so no vault value is ever put in them; `no_secrets_inside.rs` gets a case for a Sprite's exec environment.
+
+**The token's scope.** The owner mints it as narrow as the API allows: `name_prefix: dine-`, `max_sprites` for the expected creates, an expiry, no connectors, and only the actions dine uses (read, exec, fs, start, stop, destroy, services, create, update, checkpoint, restore), without fork, automations, proxy, console or organization admin. Keep-awake needs a full-access token; whether `name_prefix` still limits a full-access token to `dine-` names is a live test item, and until it passes, `dined` does without keep-awake (a turn's open status pipe keeps the Sprite awake on its own).
 
 **What is trusted.** Fly runs the hardware and can read everything inside a Sprite: the code, the agent's work, its terminal. With no credentials inside, Fly holds no secret of the owner's. The owner chooses this per agent with `--on fly`; nothing goes to a Sprite on its own.
 
-**Open risks to check in the live test.**
+**Public URLs.** Every Sprite has a URL. dine creates it private to the organization's admins (`url_settings`) and never makes a service public.
 
-- **Connectors visible from inside.** A Sprites 2 Sprite can list and call the organization's connectors at `http://sprite.internal/v1/gateway`, if a connector's access policy matches the Sprite's name or labels. An organization with connectors matching `dine-` would give dine's agents credentials outside dine's control. The live test lists connectors from inside a `dine-` Sprite and must find none usable; `dine machine check` warns when the organization has any connector whose policy reaches `dine-` names.
-- **The Sprite's own API.** The live test checks that nothing inside the Sprite (`sprite-env`, `sprite.internal`) can act on other Sprites or mint tokens.
+## Who may create a Sprite
+
+Only the owner, explicitly: `dine new --on fly` from the CLI or the app's Fly choice. A sandbox's own requests (agents starting agents, [delegation](../delegation.md)) are refused the `fly` place, because each create uses up the token's `max_sprites` for good. Schedules and workflows may name `fly` only when the owner wrote that into them; `any` never picks it.
 
 ## Cost limits
 
@@ -116,10 +136,10 @@ Each slice is safe to deploy alone.
 1. This design.
 2. `sprites.rs`: a client for the Sprites 2 API (create, get, list, delete, start, stop, suspend, exec, keep-awake, services, network policy, fs/write, checkpoint) that refuses any name without `dine-` and any create past 3, tested against a fake API server.
 3. The exec WebSocket client and `dine sprite-pipe`, tested against the fake server.
-4. `policy::sprite_check` and the reserved `fly` credential name.
+4. `policy::sprite_check`, the reserved `fly` credential name, and the refusal of `fly` from a sandbox.
 5. `Backend::Sprite` and the per-workspace backend, behind `DINE_SPRITES=1`.
 6. The `fly` target in `remote::aim`, `new`'s `place`, and the app's machine picker.
-7. Keep-awake and the sleep-aware pollers.
+7. The reach check, keep-awake, the lease check and daily cap, and the sleep-aware pollers.
 
 ## Live test
 
@@ -128,6 +148,13 @@ Needs the `fly` credential on the control plane (a token scoped to `dine-` names
 1. `dine new --on fly --no-creds -p "print uname"` creates `dine-<id>`, builds it, and starts the agent.
 2. `dine screen`, `dine send` and `dine attach` work on it.
 3. With no viewer and the turn over, the Sprite shows `suspended` within `idle_timeout_ms`; `dine send` wakes it and the agent answers.
-4. Inside it: `curl http://sprite.internal/v1/gateway/list` shows no usable connector, and nothing can act on another Sprite.
-5. A fourth `dine new --on fly` is refused with three present.
-6. `dine rm` deletes it; `GET /v1/sprites?prefix=dine-` no longer lists it.
+4. Inside it: `curl http://sprite.internal/v1/gateway/list` shows no usable connector, and nothing (`sprite-env`, `sprite.internal`) can act on another Sprite or mint a token.
+5. With the token: keep-awake on a `dine-` Sprite works, and every call on a Sprite outside `dine-` is refused.
+6. Setting a test-only deny-all network policy on a scratch `dine-` Sprite: whether it suspends or warm-stops at idle, and whether `dig @1.1.1.1`, `nc <ip> 443` and a lookup of a name on a domain whose server logs can be read get out. (Needed only for the credential tunnel later.)
+7. After `rm`, `GET /checkpoints` on the name is 404.
+8. A fourth `dine new --on fly` is refused with three present.
+9. `dine rm` deletes it; `GET /v1/sprites?prefix=dine-` no longer lists it.
+
+## Security review
+
+An independent review (2026-12-17) of the first draft agreed that Sprites must get no credentials and found these gaps, each now handled above: a network policy stops a Sprite from suspending, so the tunnel plan needs more than a deny-all policy; connectors, private network connections and service grants can reach a `dine-` Sprite outside its egress policy, so `dined` checks for them and refuses instead of only warning; an agent can take its own keep-awake lease, so `dined` checks the lease at the end of a turn and caps awake hours; agents must not be able to create Sprites; the token's scope is spelled out; and signing in by hand puts real tokens on Fly's hardware, which dine says plainly.
