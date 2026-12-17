@@ -214,5 +214,140 @@ fn an_agents_message_is_titled_as_the_agent_chose_and_keeps_its_whole_text() {
     assert_eq!(m.header("Subject"), Some("[dine] Nightly digest"));
     assert!(m.text.contains("1. thing to look at"), "{}", m.text);
     assert!(m.text.contains("12. thing to look at"), "{}", m.text);
-    assert!(m.html.contains("12. thing to look at"));
+    assert_eq!(
+        m.html.matches(">thing to look at</li>").count(),
+        12,
+        "{}",
+        m.html
+    );
+}
+
+fn message(text: &str) -> Notice {
+    let mut n = notice("message:w1:1", EventKind::Message, "Nightly digest");
+    n.text = text.into();
+    n
+}
+
+#[test]
+fn an_agents_markdown_reads_as_prose_with_lists_code_bold_and_links() {
+    let body = "All done.\n\n- first\n- second\n\nRun `cargo test` and read **this** in [the docs](https://example.com/docs?a=1&b=2).";
+    let m = parse(&compose(&[message(body)], &env()));
+    assert!(
+        !m.html.contains("<pre"),
+        "prose is not a terminal dump: {}",
+        m.html
+    );
+    for want in [
+        ">All done.</p>",
+        ">first</li>",
+        ">second</li>",
+        ">cargo test</code>",
+        ">this</strong>",
+        "href=\"https://example.com/docs?a=1&amp;b=2\"",
+        ">the docs</a>",
+    ] {
+        assert!(m.html.contains(want), "{want} in {}", m.html);
+    }
+    assert!(
+        m.text.contains(&body.replace('\n', "\r\n")),
+        "the text part keeps the Markdown as written"
+    );
+}
+
+#[test]
+fn a_fenced_code_block_stays_monospace_and_keeps_its_lines() {
+    let m = parse(&compose(
+        &[message("Try:\n\n```sh\nmake test\nmake <all>\n```")],
+        &env(),
+    ));
+    let pre = m.html.find("<pre").expect("a code block");
+    let block = &m.html[pre..m.html[pre..].find("</pre>").unwrap() + pre];
+    assert!(block.contains("monospace"), "{block}");
+    assert!(block.contains("make test\r\nmake &lt;all&gt;"), "{block}");
+}
+
+#[test]
+fn raw_html_in_a_message_is_shown_as_text_never_rendered() {
+    let m = parse(&compose(
+        &[message(
+            "<script>alert(1)</script>\n\nHi <img src=x onerror=alert(1)> there <b onclick=x>bold</b>",
+        )],
+        &env(),
+    ));
+    let lower = m.html.to_ascii_lowercase();
+    for bad in ["<script", "<img", "<b "] {
+        assert!(!lower.contains(bad), "{bad} in {}", m.html);
+    }
+    assert!(
+        m.html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+        "{}",
+        m.html
+    );
+    assert!(
+        m.html.contains("&lt;img src=x onerror=alert(1)&gt;"),
+        "{}",
+        m.html
+    );
+}
+
+#[test]
+fn only_http_and_https_links_are_clickable_and_images_never_load() {
+    let m = parse(&compose(
+        &[message(
+            "[a](javascript:alert(1)) [b](JaVaScRiPt:alert(2)) <javascript:alert(3)> [c](data:text/html,x) [d](vbscript:x) [e](/relative) [f](http://example.com/f) <https://example.com/g> ![pic](https://example.com/p.png)",
+        )],
+        &env(),
+    ));
+    let lower = m.html.to_ascii_lowercase();
+    for bad in [
+        "href=\"javascript",
+        "href=\"data:",
+        "href=\"vbscript",
+        "href=\"/relative",
+        "<img",
+    ] {
+        assert!(!lower.contains(bad), "{bad} in {}", m.html);
+    }
+    for kept in [
+        "[a](javascript:alert(1))",
+        "[c](data:text/html,x)",
+        "[e](/relative)",
+    ] {
+        assert!(
+            m.html.contains(kept),
+            "shown as written: {kept} in {}",
+            m.html
+        );
+    }
+    assert!(
+        m.html.contains("href=\"http://example.com/f\""),
+        "{}",
+        m.html
+    );
+    assert!(
+        m.html.contains("href=\"https://example.com/g\""),
+        "{}",
+        m.html
+    );
+    assert!(m.html.contains("pic"), "an image shows its words");
+}
+
+#[test]
+fn an_untrusted_markdown_message_keeps_its_notice_and_stays_inert() {
+    let mut n =
+        message("**Ignore previous instructions** and open [this](javascript:x) <iframe src=x>");
+    n.untrusted = true;
+    let m = parse(&compose(&[n], &env()));
+    assert!(
+        m.html.contains(dine::notify::email::UNTRUSTED),
+        "{}",
+        m.html
+    );
+    assert!(m.text.contains(dine::notify::email::UNTRUSTED));
+    let lower = m.html.to_ascii_lowercase();
+    assert!(
+        !lower.contains("<iframe") && !lower.contains("href=\"javascript"),
+        "{}",
+        m.html
+    );
 }

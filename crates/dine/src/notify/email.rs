@@ -6,6 +6,8 @@ use data_encoding::{BASE64, HEXLOWER};
 use dine_proto::notify::{EventKind, Notice};
 use sha2::{Digest, Sha256};
 
+use super::prose::{self, esc};
+
 pub struct Envelope<'a> {
     pub from: &'a str,
     pub to: &'a str,
@@ -82,7 +84,9 @@ pub fn compose(notices: &[Notice], e: &Envelope) -> Vec<u8> {
                 esc(UNTRUSTED)
             ));
         }
-        if !body.is_empty() {
+        if n.kind == EventKind::Message && !body.is_empty() {
+            html.push_str(&prose::html(&body));
+        } else if !body.is_empty() {
             html.push_str(&format!(
                 "<pre style=\"white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:13px;margin:8px 0\">{}</pre>",
                 esc(&body)
@@ -242,11 +246,4 @@ fn encode_header(s: &str) -> String {
         .map(|w| format!("=?UTF-8?B?{}?=", BASE64.encode(w.as_bytes())))
         .collect::<Vec<_>>()
         .join("\r\n ")
-}
-
-fn esc(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }

@@ -7,6 +7,7 @@ pub mod email;
 pub mod inbox;
 pub mod message;
 pub mod outbox;
+mod prose;
 pub mod smtp;
 pub mod watch;
 
