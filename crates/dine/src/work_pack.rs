@@ -850,7 +850,9 @@ pub fn snapshot(
 }
 
 /// The session files a sandbox listed (`<size> <path>\n` and its bytes,
-/// each in turn). A path that is not a session's file is refused.
+/// each in turn). A path that is not a session's file (`session_path`),
+/// such as an AppleDouble `._<name>` a Mac's tar left beside one, is
+/// left out.
 pub fn parse_files(mut b: &[u8]) -> anyhow::Result<Vec<(String, Vec<u8>)>> {
     let mut out = Vec::new();
     while !b.is_empty() {
@@ -863,10 +865,11 @@ pub fn parse_files(mut b: &[u8]) -> anyhow::Result<Vec<(String, Vec<u8>)>> {
             .split_once(' ')
             .ok_or_else(|| anyhow::anyhow!("bad session file line {head}"))?;
         let size: usize = size.parse()?;
-        anyhow::ensure!(session_path(path), "bad session file {path}");
         b = &b[nl + 1..];
         anyhow::ensure!(b.len() >= size, "{path} was cut short");
-        out.push((path.to_owned(), b[..size].to_vec()));
+        if session_path(path) {
+            out.push((path.to_owned(), b[..size].to_vec()));
+        }
         b = &b[size..];
     }
     Ok(out)

@@ -411,3 +411,27 @@ async fn dine_pull_save_leaves_no_file_when_the_pack_fails() {
     assert!(!out.status.success(), "{out:?}");
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine\n");
 }
+
+/// A file in the session folder that is no session's (the AppleDouble
+/// `._agent-a1.jsonl` an older handoff from a Mac left there) is left
+/// out: `dine pull` brings the code and the conversation without it.
+#[tokio::test]
+async fn dine_pull_leaves_out_files_in_the_session_folder_that_are_no_sessions() {
+    let w = World::start_with(Vec::new());
+    let (id, sid, root) = sandbox_with_appledouble(&w).await;
+    let into = root.join("widget");
+    let out = dine_pull(&w, &id, &root, &["--into", into.to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        std::fs::read_to_string(into.join("work.txt")).unwrap(),
+        "half done\n"
+    );
+    let abs = into.canonicalize().unwrap().display().to_string();
+    let dir = root
+        .join("home/.claude/projects")
+        .join(dine::work_pack::claude_project_dir(&abs).unwrap());
+    assert!(dir.join(format!("{sid}.jsonl")).is_file());
+    let subagents = dir.join(&sid).join("subagents");
+    assert!(subagents.join("agent-a1.jsonl").is_file());
+    assert!(!subagents.join("._agent-a1.jsonl").exists());
+}
