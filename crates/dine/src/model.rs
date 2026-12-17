@@ -18,6 +18,9 @@ pub struct Workspace {
     pub agents: Vec<Agent>,
     #[serde(default)]
     pub policy: Policy,
+    /// Where it runs: this machine's backend, or a Fly.io Sprite.
+    #[serde(default, skip_serializing_if = "dine_proto::Place::is_here")]
+    pub place: dine_proto::Place,
     /// The policy changed while the sandbox was stopped; the next start
     /// rebuilds it.
     #[serde(default)]

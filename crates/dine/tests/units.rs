@@ -507,6 +507,7 @@ async fn sized_sandbox(h: &Host, state: SandboxState, memory_mib: u32) -> (Works
             memory_mib,
             ..Policy::default()
         },
+        place: Default::default(),
         pending_policy: false,
         recovery: None,
         browser: false,

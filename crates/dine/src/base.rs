@@ -383,6 +383,8 @@ pub async fn ensure(backend: &Backend, progress: impl Fn(&str)) -> anyhow::Resul
     let arch = Arch::here();
     let msb = match backend {
         Backend::Msb(m) => m,
+        // Each Sprite runs the recipe itself when it is made (`for_sprite`).
+        Backend::Sprite(_) => return Ok(()),
         Backend::Gvisor(g) => {
             return g
                 .ensure_base(pins(arch).image, &script(arch), BUILDER, progress)
@@ -435,6 +437,12 @@ pub async fn ensure(backend: &Backend, progress: impl Fn(&str)) -> anyhow::Resul
     tracing::info!("base image: snapshot {} s", start.elapsed().as_secs());
     msb.remove(BUILDER).await?;
     Ok(())
+}
+
+/// The image a Sprite starts from and the recipe it then runs as root:
+/// the same as every machine's base. Sprites are x86_64.
+pub fn for_sprite() -> (&'static str, String) {
+    (pins(Arch::X86_64).image, script(Arch::X86_64))
 }
 
 /// What turns the pinned image into the base, run as root on both backends.

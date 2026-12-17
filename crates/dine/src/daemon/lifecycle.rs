@@ -423,6 +423,7 @@ impl Daemon {
             projects,
             agents: vec![agent],
             policy,
+            place: Default::default(),
             pending_policy: false,
             recovery: None,
             browser: !chrome.is_empty() || signin.is_some(),
@@ -826,7 +827,8 @@ impl Daemon {
         match w.state {
             SandboxState::Creating => self.spawn_create(id.clone()),
             SandboxState::Running | SandboxState::Restarting => {
-                match self.msb.state(&id.sandbox_name()).await {
+                let state = async { self.backend_of(&w)?.state(&id.sandbox_name()).await };
+                match state.await {
                     Ok(VmState::Running) => self.adopt_running(&w).await,
                     Ok(_) => self.resume(id.clone(), Resume::Reconcile).await,
                     Err(e) => tracing::error!("checking {id}: {e:#}"),

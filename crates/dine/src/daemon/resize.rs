@@ -143,6 +143,7 @@ impl Daemon {
         let name = id.sandbox_name();
         match (plan.how, msb.kind()) {
             (ResizeHow::Unchanged, _) => {}
+            (_, Kind::Sprite) => anyhow::bail!("a Sprite's size cannot change yet"),
             (ResizeHow::Live, Kind::Msb) => {
                 // The VM's unit holds the larger of the two sizes while the
                 // guest changes, so it is never killed for memory it was given.
@@ -224,7 +225,7 @@ pub(super) fn current(kind: Kind, p: &Policy) -> Resources {
         memory_mib: p.memory_mib,
         disk_mib: match kind {
             Kind::Msb => Some(p.disk_mib.unwrap_or(crate::base::DISK_MIB)),
-            Kind::Gvisor => None,
+            Kind::Gvisor | Kind::Sprite => None,
         },
     }
 }

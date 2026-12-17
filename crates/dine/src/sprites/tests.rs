@@ -19,7 +19,7 @@ const SIZE: Size = Size {
 #[tokio::test]
 async fn create_makes_a_running_sprite_of_the_size_asked() {
     let (f, s) = fake().await;
-    s.create("dine-w1", SIZE).await.unwrap();
+    s.create("dine-w1", SIZE, None).await.unwrap();
     assert_eq!(f.state.lock().unwrap().sprites["dine-w1"], "running");
     let log = f.state.lock().unwrap().log.clone();
     let (_, body) = log.iter().find(|(r, _)| r == "POST /v1/sprites").unwrap();
@@ -36,7 +36,7 @@ async fn create_is_refused_while_three_dine_sprites_exist() {
     f.add("dine-b", "suspended");
     f.add("dine-c", "cold");
     f.add("someone-elses", "running");
-    let e = s.create("dine-d", SIZE).await.unwrap_err();
+    let e = s.create("dine-d", SIZE, None).await.unwrap_err();
     assert!(e.to_string().contains("3 Sprites"), "{e}");
     assert!(!f.requests().iter().any(|r| r == "POST /v1/sprites"));
 }
@@ -52,7 +52,7 @@ async fn sprites_outside_dine_names_are_never_touched() {
         "Dine-x",
         "dine-x/../../prod-db",
     ] {
-        assert!(s.create(name, SIZE).await.is_err(), "{name}");
+        assert!(s.create(name, SIZE, None).await.is_err(), "{name}");
         assert!(s.delete(name).await.is_err(), "{name}");
     }
     assert!(f.requests().is_empty(), "{:?}", f.requests());
@@ -172,13 +172,25 @@ async fn pipe_carries_every_byte_both_ways_and_the_exit_status() {
     let input: Vec<u8> = (0..=255u8).cycle().take(1 << 20).collect();
     let mut out = Vec::new();
     let status = s
-        .pipe("dine-x", None, &["cat"], &input[..], &mut out)
+        .pipe(
+            "dine-x",
+            &Command::new(&["cat"]),
+            &input[..],
+            &mut out,
+            tokio::io::sink(),
+        )
         .await
         .unwrap();
     assert_eq!(status, 0);
     assert!(out == input, "{} bytes back of {}", out.len(), input.len());
     let status = s
-        .pipe("dine-x", None, &["exit", "7"], &b""[..], &mut Vec::new())
+        .pipe(
+            "dine-x",
+            &Command::new(&["exit", "7"]),
+            &b""[..],
+            &mut Vec::new(),
+            tokio::io::sink(),
+        )
         .await
         .unwrap();
     assert_eq!(status, 7);
@@ -194,8 +206,11 @@ async fn the_pipe_helper_takes_its_orders_and_the_token_on_stdin() {
         base: f.base.clone(),
         token: TOKEN.into(),
         sprite: "dine-x".into(),
-        user: Some("dine".into()),
-        argv: vec!["cat".into()],
+        command: Command {
+            user: Some("dine".into()),
+            argv: vec!["cat".into()],
+            env: vec![],
+        },
     };
     let mut stdin = serde_json::to_vec(&orders).unwrap();
     stdin.push(b'\n');
@@ -209,4 +224,28 @@ async fn the_pipe_helper_takes_its_orders_and_the_token_on_stdin() {
         .find(|r| r.starts_with("WS "))
         .unwrap();
     assert!(ws.contains("cmd=cat") && ws.contains("user=dine"), "{ws}");
+}
+
+#[test]
+fn sprites_are_used_only_when_switched_on_on_the_control_plane_with_a_fly_token() {
+    use crate::vault::Credential;
+    let fly = Credential {
+        name: "fly".into(),
+        env: "FLY_API_TOKEN".into(),
+        value: "fly-token-value".into(),
+        ..Default::default()
+    };
+    let mine = Credential {
+        name: "u-1234abcd-fly".into(),
+        ..fly.clone()
+    };
+    let vault = vec![fly.clone()];
+    assert_eq!(token_from(true, true, &vault).unwrap(), "fly-token-value");
+    let off = token_from(false, true, &vault).unwrap_err().to_string();
+    assert!(off.contains("DINE_SPRITES"), "{off}");
+    let worker = token_from(true, false, &vault).unwrap_err().to_string();
+    assert!(worker.contains("control plane"), "{worker}");
+    // A person's own credential named fly is not the fleet's token.
+    let none = token_from(true, true, &[mine]).unwrap_err().to_string();
+    assert!(none.contains("dine cred add fly"), "{none}");
 }

@@ -30,6 +30,8 @@ pub enum Kind {
     Msb,
     /// gVisor (`runsc`), on Linux machines without KVM.
     Gvisor,
+    /// A Fly.io Sprite (docs/design/sprites.md).
+    Sprite,
 }
 
 /// What the machine offers for running sandboxes.
@@ -125,6 +127,9 @@ pub enum As {
 pub enum Backend {
     Msb(MsbCli),
     Gvisor(Gvisor),
+    /// A Fly.io Sprite, run by the control plane for the workspaces placed
+    /// there (docs/design/sprites.md); never a machine's own backend.
+    Sprite(crate::sprites::backend::SpriteBackend),
 }
 
 impl Backend {
@@ -139,6 +144,7 @@ impl Backend {
         match kind {
             Kind::Msb => Backend::Msb(MsbCli::from_env()),
             Kind::Gvisor => Backend::Gvisor(Gvisor::from_env()),
+            Kind::Sprite => unreachable!("choose_backend never picks Sprites"),
         }
     }
 
@@ -147,7 +153,7 @@ impl Backend {
     pub fn with_secrets(&self, env: Vec<(String, String)>) -> Backend {
         match self {
             Backend::Msb(m) => Backend::Msb(m.with_secrets(env)),
-            Backend::Gvisor(g) => Backend::Gvisor(g.clone()),
+            other => other.clone(),
         }
     }
 
@@ -156,7 +162,7 @@ impl Backend {
     pub fn with_audit(&self, audit: &NetAudit) -> Backend {
         match self {
             Backend::Msb(m) => Backend::Msb(m.with_audit(Some(audit))),
-            Backend::Gvisor(g) => Backend::Gvisor(g.clone()),
+            other => other.clone(),
         }
     }
 
@@ -164,7 +170,7 @@ impl Backend {
     /// proxy takes its traffic. None for msb.
     pub async fn link_addr(&self, name: &str) -> Option<std::net::Ipv4Addr> {
         match self {
-            Backend::Msb(_) => None,
+            Backend::Msb(_) | Backend::Sprite(_) => None,
             Backend::Gvisor(g) => g.link_addr(name).await,
         }
     }
@@ -175,6 +181,7 @@ impl Backend {
         match self {
             Backend::Msb(_) => Ok(()),
             Backend::Gvisor(_) => crate::policy::gvisor_check(p),
+            Backend::Sprite(_) => crate::policy::sprite_check(p),
         }
     }
 
@@ -186,7 +193,7 @@ impl Backend {
     ) -> crate::policy::DefaultCredentials {
         match self {
             Backend::Msb(_) => crate::policy::default_credentials(vault, sign_ins),
-            Backend::Gvisor(_) => crate::policy::DefaultCredentials {
+            Backend::Gvisor(_) | Backend::Sprite(_) => crate::policy::DefaultCredentials {
                 granted: Vec::new(),
                 notes: Vec::new(),
             },
@@ -197,6 +204,7 @@ impl Backend {
         match self {
             Backend::Msb(m) => m.state(name).await,
             Backend::Gvisor(g) => g.state(name).await,
+            Backend::Sprite(s) => s.state(name).await,
         }
     }
 
@@ -225,6 +233,11 @@ impl Backend {
                 .await
             }
             Backend::Gvisor(g) => g.create_from_base(name, policy).await,
+            Backend::Sprite(s) => {
+                let (image, recipe) = crate::base::for_sprite();
+                s.create_from_base(name, policy.memory_mib, image, &recipe)
+                    .await
+            }
         }
     }
 
@@ -235,6 +248,9 @@ impl Backend {
         match self {
             Backend::Msb(_) => Ok(false),
             Backend::Gvisor(g) => g.rebuild_in_place(name, policy).await.map(|()| true),
+            Backend::Sprite(_) => {
+                anyhow::bail!("a Sprite cannot be rebuilt with a new policy yet")
+            }
         }
     }
 
@@ -288,7 +304,7 @@ impl Backend {
                 )
                 .await
             }
-            Backend::Gvisor(_) => Ok(()),
+            Backend::Gvisor(_) | Backend::Sprite(_) => Ok(()),
         }
     }
 
@@ -297,7 +313,7 @@ impl Backend {
     pub async fn secret_rules(&self, name: &str) -> anyhow::Result<Option<HeldRules>> {
         match self {
             Backend::Msb(m) => m.secret_rules(name).await.map(Some),
-            Backend::Gvisor(_) => Ok(None),
+            Backend::Gvisor(_) | Backend::Sprite(_) => Ok(None),
         }
     }
 
@@ -311,7 +327,7 @@ impl Backend {
     pub async fn boot_max(&self, name: &str) -> anyhow::Result<Option<(u32, u32)>> {
         match self {
             Backend::Msb(m) => m.boot_max(name).await,
-            Backend::Gvisor(_) => Ok(None),
+            Backend::Gvisor(_) | Backend::Sprite(_) => Ok(None),
         }
     }
 
@@ -319,6 +335,7 @@ impl Backend {
         match self {
             Backend::Msb(_) => Kind::Msb,
             Backend::Gvisor(_) => Kind::Gvisor,
+            Backend::Sprite(_) => Kind::Sprite,
         }
     }
 
@@ -337,6 +354,8 @@ impl Backend {
                         .join(".microsandbox")
                 }),
             Backend::Gvisor(g) => g.store().to_path_buf(),
+            // Nothing of a Sprite is on this machine.
+            Backend::Sprite(_) => PathBuf::from("/nonexistent/dine-sprites"),
         }
     }
 
@@ -353,6 +372,11 @@ impl Backend {
                 )
             }
             Backend::Gvisor(g) => (g.units(), vec![g.dir(name).join("runsc.log")]),
+            Backend::Sprite(_) => {
+                return crate::failure::Context {
+                    sections: Vec::new(),
+                };
+            }
         };
         let mut sections = Vec::new();
         if let Some(u) = unit {
@@ -380,6 +404,7 @@ impl Backend {
             Backend::Gvisor(_) => {
                 anyhow::bail!("gVisor sandboxes keep their disk and use no snapshots")
             }
+            Backend::Sprite(_) => anyhow::bail!("Sprites use no msb snapshots"),
         }
     }
 
@@ -388,6 +413,7 @@ impl Backend {
         match self {
             Backend::Msb(m) => m.start(name, memory_mib).await,
             Backend::Gvisor(g) => g.start(name, memory_mib).await,
+            Backend::Sprite(s) => s.start(name).await,
         }
     }
 
@@ -396,6 +422,7 @@ impl Backend {
         match self {
             Backend::Msb(m) => m.units.protect_host_services().await,
             Backend::Gvisor(g) => g.units().protect_host_services().await,
+            Backend::Sprite(_) => {}
         }
     }
 
@@ -405,7 +432,7 @@ impl Backend {
     pub async fn adopt(&self, name: &str, memory_mib: u32) -> anyhow::Result<bool> {
         match self {
             Backend::Msb(m) => m.units.adopt(name, memory_mib).await,
-            Backend::Gvisor(_) => Ok(false),
+            Backend::Gvisor(_) | Backend::Sprite(_) => Ok(false),
         }
     }
 
@@ -414,7 +441,7 @@ impl Backend {
     pub async fn set_unit_memory(&self, name: &str, memory_mib: u32) -> anyhow::Result<()> {
         match self {
             Backend::Msb(m) => m.units.set_memory(name, memory_mib).await,
-            Backend::Gvisor(_) => Ok(()),
+            Backend::Gvisor(_) | Backend::Sprite(_) => Ok(()),
         }
     }
 
@@ -422,6 +449,7 @@ impl Backend {
         match self {
             Backend::Msb(m) => m.stop(name).await,
             Backend::Gvisor(g) => g.stop(name).await,
+            Backend::Sprite(s) => s.stop(name).await,
         }
     }
 
@@ -429,12 +457,14 @@ impl Backend {
         match self {
             Backend::Msb(m) => m.remove(name).await,
             Backend::Gvisor(g) => g.remove(name).await,
+            Backend::Sprite(s) => s.remove(name).await,
         }
     }
 
     pub async fn copy_in(&self, host: &Path, name: &str, guest: &str) -> anyhow::Result<()> {
         match self {
             Backend::Msb(m) => m.copy_in(host, name, guest).await,
+            Backend::Sprite(s) => s.copy_in(host, name, guest).await,
             Backend::Gvisor(_) => {
                 // Written next to the target and renamed over it, so a running
                 // copy of the old binary never sees a half-written file.
@@ -471,6 +501,7 @@ impl Backend {
         match self {
             Backend::Msb(m) => m.exec_limited(name, who, argv, timeout).await,
             Backend::Gvisor(g) => g.exec_limited(name, who, argv, timeout).await,
+            Backend::Sprite(s) => s.exec_limited(name, who, argv, timeout).await,
         }
     }
 
@@ -488,6 +519,7 @@ impl Backend {
                 .exec_detached(name, who, cwd, argv)
                 .await
                 .map(|()| String::new()),
+            Backend::Sprite(s) => s.exec_detached(name, who, cwd, argv).await,
         }
     }
 
@@ -514,6 +546,7 @@ impl Backend {
         match self {
             Backend::Msb(m) => m.exec_stream(name, who, argv).await,
             Backend::Gvisor(g) => g.exec_stream(name, who, argv),
+            Backend::Sprite(s) => s.exec_stream(name, who, argv).await,
         }
     }
 }

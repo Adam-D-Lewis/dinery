@@ -199,7 +199,8 @@ impl Daemon {
     pub(super) async fn check_rules(self: &Arc<Self>, id: &WorkspaceId) {
         let stale = async {
             let w = self.require(id)?;
-            let Some(held) = self.msb.secret_rules(&id.sandbox_name()).await? else {
+            let backend = self.backend_of(&w)?;
+            let Some(held) = backend.secret_rules(&id.sandbox_name()).await? else {
                 return Ok(false);
             };
             let vault = self.hold_credentials(&w).await?;

@@ -40,6 +40,7 @@ fn workspace(id: &str, state: SandboxState, memory_mib: u32) -> Workspace {
             disk_mib: Some(20 * 1024),
             ..Policy::default()
         },
+        place: Default::default(),
         pending_policy: false,
         recovery: None,
         browser: false,

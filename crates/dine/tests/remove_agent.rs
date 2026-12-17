@@ -48,6 +48,7 @@ fn workspace(agents: Vec<Agent>) -> Workspace {
         projects: vec![],
         agents,
         policy: Policy::default(),
+        place: Default::default(),
         pending_policy: false,
         recovery: None,
         browser: false,

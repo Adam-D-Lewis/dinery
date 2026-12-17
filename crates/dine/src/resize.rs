@@ -124,6 +124,8 @@ fn how(f: &Facts, t: &Resources) -> ResizeHow {
         (Kind::Msb, _) if cpus || mem => ResizeHow::Restart,
         // Only the disk changes, and it grows live.
         (Kind::Msb, _) => ResizeHow::Live,
+        // Refused (`refusal`).
+        (Kind::Sprite, _) => ResizeHow::NextStart,
     }
 }
 
@@ -137,6 +139,11 @@ fn refusal(
 ) -> Option<String> {
     let c = &f.capacity;
     let m = f.machine;
+    if f.kind == Kind::Sprite && how != ResizeHow::Unchanged {
+        return Some(
+            "A Sprite's size cannot change yet; make a new one with the size you want.".into(),
+        );
+    }
     match f.state {
         SandboxState::Creating => {
             return Some("It is still being created; resize it once it runs.".into());
@@ -272,6 +279,7 @@ fn restart_reason(f: &Facts) -> String {
             }
         ),
         (Kind::Msb, None) => "It restarts to take the new sizes.".into(),
+        (Kind::Sprite, _) => String::new(),
     }
 }
 

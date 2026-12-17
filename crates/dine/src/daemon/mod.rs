@@ -85,6 +85,8 @@ use tokio::task::AbortHandle;
 
 pub struct Daemon {
     msb: Backend,
+    /// The Sprites API client and the token it was made with.
+    sprites: Mutex<Option<(String, Arc<crate::sprites::Sprites>)>>,
     guest_bin: PathBuf,
     /// The build of `guest_bin` (`rollout`); None when it cannot be read.
     guest_build: Option<String>,
@@ -451,6 +453,7 @@ pub async fn run(
     let github = crate::github_api::Client::new(crate::push::http_client()?);
     let d = Arc::new(Daemon {
         msb: Backend::from_env(),
+        sprites: Mutex::default(),
         guest_build: rollout::build_of(&guest_bin)
             .map_err(|e| tracing::error!("reading {}: {e}", guest_bin.display()))
             .ok(),
@@ -974,7 +977,11 @@ impl Daemon {
         tracing::error!("{id}: {e:#}");
         let name = id.sandbox_name();
         let unit = crate::failure::command(e).and_then(|c| c.unit.clone());
-        let context = self.msb.failure_context(&name, unit.as_deref()).await;
+        let backend = match self.get(id) {
+            Some(w) => self.backend_of(&w).unwrap_or_else(|_| self.msb.clone()),
+            None => self.msb.clone(),
+        };
+        let context = backend.failure_context(&name, unit.as_deref()).await;
         if let Err(err) = self.failures.record(&name, now_ms(), e, context) {
             tracing::error!("{id}: keeping its failure log: {err}");
         }
@@ -1090,7 +1097,47 @@ impl Daemon {
         Ok(())
     }
 
+    /// The backend workspace `w` runs on, without its secrets: this
+    /// machine's own, or the Sprites one.
+    fn backend_of(&self, w: &Workspace) -> anyhow::Result<Backend> {
+        match w.place {
+            dine_proto::Place::Here => Ok(self.msb.clone()),
+            dine_proto::Place::Sprite => self.sprite_backend(),
+        }
+    }
+
+    /// The Sprites backend, with the vault's `fly` token (see
+    /// `sprites::token_from` for when there is one). One API client per
+    /// token, so its one-create-at-a-time lock covers every create.
+    fn sprite_backend(&self) -> anyhow::Result<Backend> {
+        let enabled = std::env::var("DINE_SPRITES").as_deref() == Ok("1");
+        let token =
+            crate::sprites::token_from(enabled, self.is_control_plane(), &self.vault.list()?)?;
+        let api = {
+            let mut held = self.sprites.lock().unwrap();
+            match &*held {
+                Some((t, api)) if *t == token => api.clone(),
+                _ => {
+                    let api = Arc::new(crate::sprites::Sprites::new(
+                        crate::sprites::API,
+                        token.clone(),
+                    )?);
+                    *held = Some((token, api.clone()));
+                    api
+                }
+            }
+        };
+        Ok(Backend::Sprite(
+            crate::sprites::backend::SpriteBackend::new(api, std::env::current_exe()?),
+        ))
+    }
+
     fn msb_for(&self, w: &Workspace) -> anyhow::Result<Backend> {
+        if !w.place.is_here() {
+            // A Sprite holds no credential (`policy::sprite_check`) and its
+            // traffic never passes this machine's egress proxy.
+            return self.backend_of(w);
+        }
         let (_, env) = crate::policy::secret_args(&w.policy, &self.held_credentials(w)?)?;
         let msb = self.msb.with_secrets(env);
         Ok(match self.net_audit_of(w)? {

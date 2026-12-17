@@ -80,8 +80,8 @@ impl Fake {
 }
 
 /// The exec WebSocket, without a TTY: `cat` echoes stdin to stdout until
-/// end of stdin and exits 0; `exit N` exits N at once; anything else is
-/// refused with 404.
+/// end of stdin and exits 0; `exit N` exits N; `echo` prints its
+/// arguments; `fail` prints to stderr and exits 1; anything else exits 0.
 async fn websocket(c: tokio::net::TcpStream, st: &Mutex<State>) {
     use tokio_websockets::Message;
     let Ok((req, mut ws)) = tokio_websockets::ServerBuilder::new().accept(c).await else {
@@ -114,10 +114,22 @@ async fn websocket(c: tokio::net::TcpStream, st: &Mutex<State>) {
         ),
     )
     .await;
-    if let [exit, n] = cmd.as_slice()
-        && exit == "exit"
-    {
-        let _ = crate::ws::send(&mut ws, Message::binary(vec![3, n.parse::<u8>().unwrap()])).await;
+    let args: Vec<&str> = cmd.iter().map(String::as_str).collect();
+    let done = match args.as_slice() {
+        ["exit", n] => Some((n.parse::<u8>().unwrap(), Vec::new(), Vec::new())),
+        ["echo", rest @ ..] => Some((0, format!("{}\n", rest.join(" ")).into_bytes(), Vec::new())),
+        ["fail"] => Some((1, Vec::new(), b"boom\n".to_vec())),
+        ["cat"] => None,
+        _ => Some((0, Vec::new(), Vec::new())),
+    };
+    if let Some((code, out, err)) = done {
+        if !out.is_empty() {
+            let _ = crate::ws::send(&mut ws, Message::binary([&[1u8][..], &out].concat())).await;
+        }
+        if !err.is_empty() {
+            let _ = crate::ws::send(&mut ws, Message::binary([&[2u8][..], &err].concat())).await;
+        }
+        let _ = crate::ws::send(&mut ws, Message::binary(vec![3, code])).await;
         crate::ws::close(&mut ws).await;
         return;
     }

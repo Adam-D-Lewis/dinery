@@ -4,6 +4,7 @@
 //! while `MAX` of them exist. The token is sent in the `Authorization`
 //! header only, and no error it returns quotes a request's headers.
 
+pub mod backend;
 #[cfg(test)]
 pub mod fake;
 #[cfg(test)]
@@ -23,6 +24,33 @@ pub struct Sprites {
     creating: tokio::sync::Mutex<()>,
 }
 
+/// The Fly.io token dined makes Sprites with: the fleet's vault
+/// credential `fly`, used only on the control plane and only while
+/// `DINE_SPRITES=1` is set for its dined (`enabled`).
+pub fn token_from(
+    enabled: bool,
+    control_plane: bool,
+    vault: &[crate::vault::Credential],
+) -> anyhow::Result<String> {
+    anyhow::ensure!(
+        enabled,
+        "Sprites are off on this machine; they are switched on with DINE_SPRITES=1 for dined"
+    );
+    anyhow::ensure!(
+        control_plane,
+        "Sprites are run by the fleet's control plane; start the agent there (--on fly)"
+    );
+    vault
+        .iter()
+        .find(|c| c.name == crate::policy::FLY_CREDENTIAL)
+        .map(|c| c.value.clone())
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "no Fly.io token: add one scoped to Sprites named dine- with `dine cred add fly` on the control plane"
+            )
+        })
+}
+
 /// What `dine sprite-pipe` is told on the first line of its stdin: where
 /// to connect, with what token, and what to run. On stdin, so the token is
 /// in no argument and no environment another process could read.
@@ -31,8 +59,28 @@ pub struct PipeOrders {
     pub base: String,
     pub token: String,
     pub sprite: String,
+    #[serde(flatten)]
+    pub command: Command,
+}
+
+/// A command to run in a Sprite. Its every part travels in a URL, so none
+/// may hold a secret.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct Command {
+    /// The user it runs as; None: the image's default user.
     pub user: Option<String>,
     pub argv: Vec<String>,
+    #[serde(default)]
+    pub env: Vec<(String, String)>,
+}
+
+impl Command {
+    pub fn new(argv: &[&str]) -> Command {
+        Command {
+            argv: argv.iter().map(|a| a.to_string()).collect(),
+            ..Command::default()
+        }
+    }
 }
 
 /// `dine sprite-pipe`: reads its orders from the first line of `input`,
@@ -52,8 +100,7 @@ pub async fn run_pipe(
     let o: PipeOrders = serde_json::from_slice(&line)
         .map_err(|e| anyhow::anyhow!("sprite-pipe: no orders on the first line of stdin: {e}"))?;
     let s = Sprites::new(&o.base, o.token)?;
-    let argv: Vec<&str> = o.argv.iter().map(String::as_str).collect();
-    s.pipe(&o.sprite, o.user.as_deref(), &argv, input, output)
+    s.pipe(&o.sprite, &o.command, input, output, tokio::io::stderr())
         .await
 }
 
@@ -101,9 +148,10 @@ impl Sprites {
         })
     }
 
-    /// Creates and starts Sprite `name`: no labels, its URL private to the
-    /// organization's admins, suspended when idle for 5 minutes.
-    pub async fn create(&self, name: &str, size: Size) -> anyhow::Result<()> {
+    /// Creates and starts Sprite `name` (from `image`, else Fly's base
+    /// image): no labels, its URL private to the organization, suspended
+    /// when idle for 5 minutes.
+    pub async fn create(&self, name: &str, size: Size, image: Option<&str>) -> anyhow::Result<()> {
         let name = dine_name(name)?;
         // One create at a time, so two cannot both see room for one more.
         let _one = self.creating.lock().await;
@@ -112,7 +160,7 @@ impl Sprites {
             have < MAX,
             "{have} Sprites named {PREFIX}... exist; dine keeps at most {MAX} Sprites. Remove one (dine rm) first"
         );
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "name": name,
             "url_settings": {"auth": "sprite"},
             "config": {
@@ -122,6 +170,9 @@ impl Sprites {
                 "idle_timeout_ms": IDLE_TIMEOUT_MS,
             },
         });
+        if let Some(image) = image {
+            body["config"]["image_url"] = image.into();
+        }
         self.send(
             reqwest::Method::POST,
             "/v1/sprites",
@@ -307,26 +358,23 @@ impl Sprites {
         check(resp, "PUT fs/write").await.map(drop)
     }
 
-    /// Runs `argv` in Sprite `name` (as `user`, else the image's default
-    /// user) over the exec WebSocket with no TTY: `input` goes to its stdin
-    /// and its stdout to `output`, byte for byte; its stderr goes to this
-    /// process's stderr. Answers its exit status. `argv` and `user` travel
-    /// in the URL, so they must never hold a secret.
+    /// Runs `command` in Sprite `name` over the exec WebSocket with no TTY:
+    /// `input` goes to its stdin and its stdout to `output`, byte for byte,
+    /// its stderr to `errors`. Answers its exit status.
     pub async fn pipe(
         &self,
         name: &str,
-        user: Option<&str>,
-        argv: &[&str],
+        command: &Command,
         mut input: impl tokio::io::AsyncRead + Unpin,
         mut output: impl tokio::io::AsyncWrite + Unpin,
+        mut errors: impl tokio::io::AsyncWrite + Unpin,
     ) -> anyhow::Result<i32> {
         use tokio::io::AsyncWriteExt;
         use tokio_websockets::Message;
         let name = dine_name(name)?;
-        let mut ws = self.exec_socket(name, user, argv).await?;
+        let mut ws = self.exec_socket(name, command).await?;
         let mut buf = vec![0u8; 64 << 10];
         let mut open = true;
-        let mut errors = tokio::io::stderr();
         loop {
             tokio::select! {
                 n = input.read(&mut buf[1..]), if open => {
@@ -377,8 +425,7 @@ impl Sprites {
     async fn exec_socket(
         &self,
         name: &str,
-        user: Option<&str>,
-        argv: &[&str],
+        command: &Command,
     ) -> anyhow::Result<tokio_websockets::WebSocketStream<Box<dyn crate::client::Stream>>> {
         let (tls, rest) = match self.base.split_once("://") {
             Some(("https", rest)) => (true, rest),
@@ -386,17 +433,22 @@ impl Sprites {
             _ => anyhow::bail!("a Sprites API address starts with https://"),
         };
         let host = rest.split('/').next().unwrap_or(rest);
-        let mut q = form_urlencoded::Serializer::new(String::new());
-        for a in argv {
-            q.append_pair("cmd", a);
-        }
-        if let Some(u) = user {
-            q.append_pair("user", u);
-        }
-        let uri: hyper::Uri = format!(
-            "{}://{host}/v1/sprites/{name}/exec?{}",
-            if tls { "wss" } else { "ws" },
+        let query = {
+            let mut q = form_urlencoded::Serializer::new(String::new());
+            for a in &command.argv {
+                q.append_pair("cmd", a);
+            }
+            if let Some(u) = &command.user {
+                q.append_pair("user", u);
+            }
+            for (k, v) in &command.env {
+                q.append_pair("env", &format!("{k}={v}"));
+            }
             q.finish()
+        };
+        let uri: hyper::Uri = format!(
+            "{}://{host}/v1/sprites/{name}/exec?{query}",
+            if tls { "wss" } else { "ws" },
         )
         .parse()?;
         let port = uri.port_u16().unwrap_or(if tls { 443 } else { 80 });
@@ -433,6 +485,57 @@ impl Sprites {
             .await
             .map_err(|e| anyhow::anyhow!("the exec WebSocket to Sprite {name}: {e}"))?;
         Ok(ws)
+    }
+
+    /// The orders for a `dine sprite-pipe` child running `command` in `name`.
+    pub fn orders(&self, name: &str, command: Command) -> anyhow::Result<PipeOrders> {
+        Ok(PipeOrders {
+            base: self.base.clone(),
+            token: self.token.clone(),
+            sprite: dine_name(name)?.to_owned(),
+            command,
+        })
+    }
+
+    /// Runs `argv` in `name` as a service called `service`: a process the
+    /// Sprite keeps (and suspends with it) whatever socket is open, run
+    /// once and not restarted. Replaces a service of that name.
+    pub async fn run_service(
+        &self,
+        name: &str,
+        service: &str,
+        argv: &[String],
+        cwd: &str,
+        env: &[(String, String)],
+    ) -> anyhow::Result<()> {
+        let name = dine_name(name)?;
+        anyhow::ensure!(
+            !service.is_empty()
+                && service.len() <= 63
+                && !service.starts_with("sprite")
+                && !service.contains("--")
+                && service
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
+            "not a Sprites service name: {service:?}"
+        );
+        let env: serde_json::Map<String, serde_json::Value> = env
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone().into()))
+            .collect();
+        let body = serde_json::json!({
+            "process": {"argv": argv, "cwd": cwd, "env": env},
+            "restart": "never",
+        });
+        let resp = self
+            .send(
+                reqwest::Method::PUT,
+                &format!("/v1/sprites/{name}/services/{service}"),
+                Some(body),
+                LIFECYCLE_TIMEOUT,
+            )
+            .await?;
+        events(resp).await.map(drop)
     }
 
     /// The names of every `dine-` Sprite, in any state.

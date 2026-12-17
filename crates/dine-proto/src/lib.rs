@@ -346,6 +346,22 @@ pub struct AgentSpec {
     pub prompt: Option<String>,
 }
 
+/// Where a sandbox runs: on its machine's own backend, or as a Fly.io
+/// Sprite the control plane runs (docs/design/sprites.md).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Place {
+    #[default]
+    Here,
+    Sprite,
+}
+
+impl Place {
+    pub fn is_here(&self) -> bool {
+        *self == Place::Here
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxState {
