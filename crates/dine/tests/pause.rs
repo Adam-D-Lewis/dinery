@@ -84,8 +84,11 @@ async fn stays_running(w: &World, id: &AgentId, long: Duration) {
 async fn an_idle_sandbox_is_paused_after_the_idle_time_and_its_vm_stopped() {
     let w = world("2s");
     let id = idle_agent(&w).await;
-    let (ws, _) = w.d.agent(&id).await;
-    assert!(ws.pausable, "an idle sandbox can be paused: {ws:?}");
+    // Once dined has looked at what its idle agent left running: nothing.
+    until(&w, "pausable", Duration::from_secs(10), async || {
+        w.d.agent(&id).await.0.pausable
+    })
+    .await;
     until(
         &w,
         "paused for idling",
@@ -1146,4 +1149,95 @@ async fn a_message_sent_now_to_a_paused_sandbox_is_typed_once_its_agent_waits_fo
     )
     .await;
     assert_eq!(typed().matches(text).count(), 1, "typed more than once");
+}
+
+/// The sandboxes a memory refusal offers to pause (`dine pause X Y`).
+fn offered(err: &str) -> Vec<String> {
+    let Some((_, rest)) = err.split_once("(dine pause ") else {
+        return vec![];
+    };
+    let ids = rest.split(';').next().unwrap_or_default();
+    ids.split_whitespace().map(str::to_owned).collect()
+}
+
+/// `dine new` refused for memory, and what it said.
+fn refused(w: &World) -> String {
+    let out = w.d.run(
+        &[
+            "new",
+            WIDGET,
+            PROMPT,
+            "--agent",
+            "claude",
+            "--cred",
+            "anthropic",
+            "--no-attach",
+        ],
+        "",
+    );
+    assert!(!out.status.success(), "admitted: {out:?}\n{}", w.d.log());
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(err.contains("cannot back"), "{err}");
+    err
+}
+
+/// The live case: a machine full, one idle agent clean and one that left a
+/// loop watching CI running. A refusal for memory offers to pause only what
+/// `dine pause` then pauses: never the one whose left-over work still runs,
+/// and that one, once its sandbox has been quiet for the stray time, both
+/// in the offer and paused when asked, its left-over work ended and named.
+#[tokio::test]
+async fn a_memory_refusal_offers_to_pause_only_sandboxes_dine_pause_takes() {
+    let w = World::start_with(vec![
+        ("DINE_IDLE_PAUSE".into(), "off".into()),
+        ("DINE_IDLE_STRAY".into(), "4s".into()),
+        ("DINE_WATCHDOG_MS".into(), "500".into()),
+        ("FAKE_MSB_METRICS".into(), "1".into()),
+        ("DINE_SANDBOX_MEMORY".into(), "512M".into()),
+        // Two unmeasured sandboxes of 512 MB, with their VMs' own, fill it.
+        ("DINE_MEMORY_CAP".into(), "2048M".into()),
+        ("DINE_MEMORY_RESERVE".into(), "0M".into()),
+    ]);
+    w.add_credential();
+    let clean = idle_agent(&w).await;
+    let watching = idle_agent(&w).await;
+    let cpu = w.guest(&watching).parent().unwrap().join("cpu");
+    std::fs::write(&cpu, "35.0").unwrap();
+    std::fs::write(
+        session(&w, &watching, ".busy"),
+        "4242 gh run watch 77 --exit-status\n",
+    )
+    .unwrap();
+    let (clean_ws, watching_ws) = (clean.workspace.to_string(), watching.workspace.to_string());
+    until(
+        &w,
+        "the clean one offered",
+        Duration::from_secs(30),
+        async || offered(&refused(&w)).contains(&clean_ws),
+    )
+    .await;
+    // Let the watchdog see the left-over loop, then ask again.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let err = refused(&w);
+    assert!(!offered(&err).contains(&watching_ws), "{err}");
+    match pause(&w, &watching).await {
+        Response::Error { message } => assert!(message.contains("gh run watch"), "{message}"),
+        other => panic!("paused while its sandbox is busy: {other:?}"),
+    }
+    // Quiet now: once quiet for the stray time, offered and paused.
+    std::fs::write(&cpu, "2.0").unwrap();
+    until(
+        &w,
+        "the quiet one offered",
+        Duration::from_secs(30),
+        async || offered(&refused(&w)).contains(&watching_ws),
+    )
+    .await;
+    assert_eq!(pause(&w, &watching).await, Response::Ok, "{}", w.d.log());
+    assert_eq!(paused(&w, &watching).await, Some(PauseReason::Asked));
+    assert!(
+        w.d.log().contains("gh run watch 77"),
+        "the ended work is named\n{}",
+        w.d.log()
+    );
 }

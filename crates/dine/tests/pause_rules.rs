@@ -42,6 +42,7 @@ fn facts(w: &Workspace) -> Facts<'_> {
         run_in_flight: false,
         serving: &[],
         left_over: false,
+        left: Ok(&[]),
     }
 }
 
@@ -294,6 +295,40 @@ fn a_port_left_in_a_sandbox_quiet_for_the_stray_time_no_longer_keeps_it_running(
         check(&f, PauseReason::Idle)
             .unwrap_err()
             .contains("serves port 8000")
+    );
+}
+
+// One rule for every pause, the offer in a memory refusal included: work
+// an idle agent left running (a loop watching CI) keeps the sandbox, for an
+// asked pause as for the others, until the sandbox has been quiet for the
+// stray time; what runs in it, when not looked at yet, keeps it too.
+#[test]
+fn work_left_running_keeps_a_sandbox_from_any_pause_until_it_is_left_over() {
+    let w = sandbox(&[claude("idle")]);
+    let work = ["agent abcd1234 has work running: 4242 gh run watch 77".to_owned()];
+    let f = Facts {
+        left: Ok(&work),
+        ..facts(&w)
+    };
+    for why in [PauseReason::Asked, PauseReason::Memory, PauseReason::Idle] {
+        let no = check(&f, why).unwrap_err();
+        assert!(no.contains("gh run watch 77"), "{why:?}: {no}");
+    }
+    let f = Facts {
+        left_over: true,
+        ..f
+    };
+    for why in [PauseReason::Asked, PauseReason::Memory, PauseReason::Idle] {
+        assert_eq!(check(&f, why), Ok(()), "{why:?}");
+    }
+    let unseen = Facts {
+        left: Err("what runs in it has not been looked at yet"),
+        ..facts(&w)
+    };
+    assert!(
+        check(&unseen, PauseReason::Asked)
+            .unwrap_err()
+            .contains("not been looked at yet")
     );
 }
 

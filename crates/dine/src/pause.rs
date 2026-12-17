@@ -95,6 +95,9 @@ pub struct Facts<'a> {
     /// It has been quiet for the stray time (`left_over`): what its agents
     /// left running, servers included, is left over.
     pub left_over: bool,
+    /// What its idle agents left running when their turns ended, as last
+    /// seen in their sessions; `Err` with why when that is not known.
+    pub left: Result<&'a [String], &'a str>,
 }
 
 /// Whether the sandbox may be paused now for `why`; the reason, naming the
@@ -147,6 +150,22 @@ pub fn check(f: &Facts, why: PauseReason) -> Result<(), String> {
     }
     if f.run_in_flight {
         return no("a scheduled run works in it".into());
+    }
+    // One rule for every pause, the one a memory refusal offers included:
+    // work an agent left running keeps the sandbox until the whole sandbox
+    // has been quiet for the stray time, when it is left over.
+    match f.left {
+        Err(why) => return no(why.to_owned()),
+        Ok([first, rest @ ..]) if !f.left_over => {
+            let more = match rest.len() {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            return no(format!(
+                "{first}{more}; work left running counts as left over, and a pause ends it, only once the sandbox has used under a tenth of a CPU for the stray time (DINE_IDLE_STRAY)"
+            ));
+        }
+        Ok(_) => {}
     }
     if why == PauseReason::Idle && !f.serving.is_empty() && !f.left_over {
         let ports: Vec<String> = f.serving.iter().map(u16::to_string).collect();

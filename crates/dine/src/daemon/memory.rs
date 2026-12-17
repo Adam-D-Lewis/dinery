@@ -294,10 +294,10 @@ impl Daemon {
             .collect()
     }
 
-    /// Whether `w` could be paused now to give its memory back (`pause`).
+    /// Whether `dine pause` would pause `w` now to give its memory back:
+    /// the very rule it applies (`pause::check`), so a refusal never offers
+    /// a sandbox the pause then refuses.
     pub(super) fn is_pausable(&self, w: &Workspace) -> bool {
-        self.seen()
-            .check(w, dine_proto::PauseReason::Memory)
-            .is_ok()
+        self.seen().check(w, dine_proto::PauseReason::Asked).is_ok()
     }
 }

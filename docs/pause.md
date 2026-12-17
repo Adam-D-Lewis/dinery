@@ -32,7 +32,7 @@ dinery refuses to pause a sandbox, and says which agent and why, while:
 
 - an agent is working, waiting for input, or has a message to act on;
 - a terminal is attached to one of its agents;
-- an agent left a build, test run or watcher running in the background (for the idle and memory pauses, only until the sandbox has been quiet for 15 minutes; see below);
+- an agent left a build, test run or watcher running in the background, until the sandbox has been quiet for 15 minutes (see below);
 - a scheduled run works in it;
 - one of its agents is a plain command line (a shell, `make watch`), which could not resume where it was.
 
@@ -40,7 +40,9 @@ dinery refuses to pause a sandbox, and says which agent and why, while:
 
 `dined` pauses a sandbox by itself after 2 hours with no activity: no status change, no typing, no terminal attached. A sandbox serving a port, or running something an agent left in the background, is not paused while that is work: while the sandbox uses more than a tenth of a CPU.
 
-Agents often leave things behind when their turn ends: a `python3 -m http.server`, a Chrome, a loop polling CI, a test service. Kept running, they hold the sandbox's memory for good. So once the whole sandbox has used under a tenth of a CPU for 15 minutes (`DINE_IDLE_STRAY`), what its idle agents left running counts as left over: the idle pause (and the pause for memory) goes ahead and ends it, and `dined`'s log names each process it ended. A build or a test run uses far more than a tenth of a CPU, so it keeps the sandbox running. `dine pause` still refuses while such work runs, naming it. `DINE_IDLE_STRAY=off` keeps every sandbox with left work or a port running, as before.
+Agents often leave things behind when their turn ends: a `python3 -m http.server`, a Chrome, a loop polling CI, a test service. Kept running, they hold the sandbox's memory for good. So once the whole sandbox has used under a tenth of a CPU for 15 minutes (`DINE_IDLE_STRAY`), what its idle agents left running counts as left over: the idle pause (and the pause for memory) goes ahead and ends it, and `dined`'s log names each process it ended. A build or a test run uses far more than a tenth of a CPU, so it keeps the sandbox running.
+
+The same rule decides every pause: `dine pause`, the idle pause, the pause for memory, the app's pause button, and the sandboxes a refusal for memory ("cannot back a sandbox of 8 GB ... dine pause X Y") offers. So a refusal only names sandboxes `dine pause` takes, and `dine pause` ends left-over work in a quiet sandbox, as the idle pause does; while that work still uses the CPU, it refuses and names it. `DINE_IDLE_STRAY=off` keeps every sandbox with left work or a port running.
 
 Change the idle time with `DINE_IDLE_PAUSE` in `dined`'s environment (`90m`, `30s`; `off` turns it off), in a systemd drop-in:
 

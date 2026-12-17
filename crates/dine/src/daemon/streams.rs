@@ -594,6 +594,17 @@ impl Daemon {
         if old == AgentStatus::Working && !exited {
             self.on_turn_end(&agent.workspace);
         }
+        // What it left running decides whether its sandbox may be paused:
+        // looked at now, not at the next watchdog pass.
+        if status == AgentStatus::Idle {
+            let d = self.clone();
+            let id = agent.workspace.clone();
+            tokio::spawn(async move {
+                if let Some(w) = d.get(&id).filter(|w| w.state == SandboxState::Running) {
+                    d.look_at_left(&w).await;
+                }
+            });
+        }
         if let AgentStatus::Exited { code } = status {
             self.on_agent_exit(agent, code);
         }

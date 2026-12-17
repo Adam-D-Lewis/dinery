@@ -8,7 +8,8 @@
 
 use super::Daemon;
 use crate::model::Workspace;
-use dine_proto::{AgentId, AgentStatus};
+use dine_proto::health::GuestHealth;
+use dine_proto::{AgentId, AgentStatus, WorkspaceId};
 
 /// Why an agent's session must not be ended now.
 pub(super) enum Running {
@@ -76,19 +77,44 @@ impl Daemon {
                 )));
             }
         };
-        let mut left = Vec::new();
-        for a in &sessions {
-            match h.sessions.get(a).and_then(|s| s.busy.as_ref()) {
-                None => {
-                    return Some(Running::Other(format!(
-                        "what {a} runs cannot be seen (an older dine-guest)"
-                    )));
-                }
-                Some(work) => {
-                    left.extend(work.iter().map(|p| format!("{a} has work running: {p}")))
-                }
-            }
+        match left_in(&h, &sessions) {
+            Err(why) => Some(Running::Other(why)),
+            Ok(left) => (!left.is_empty()).then_some(Running::Left(left)),
         }
-        (!left.is_empty()).then_some(Running::Left(left))
     }
+
+    /// Keeps what sandbox `id`'s agents left running, as just seen, for the
+    /// pause rules (`pause::Facts::left`).
+    pub(super) fn note_left(&self, id: &WorkspaceId, left: Result<Vec<String>, String>) {
+        let mut m = self.presence.lock().unwrap();
+        m.entry(id.clone()).or_default().left = Some(left);
+    }
+
+    /// `work_state` of every agent of `w`, kept for the pause rules.
+    pub(super) async fn look_at_left(&self, w: &Workspace) {
+        let left = match self.work_state(w, None).await {
+            None => Ok(Vec::new()),
+            Some(Running::Left(work)) => Ok(work),
+            Some(Running::Other(why)) => Err(why),
+        };
+        self.note_left(&w.id, left);
+    }
+}
+
+/// What the agent sessions `sessions` run besides their programs, by the
+/// guest's health `h`, as "agent has work running: pid command line"; why
+/// not, when one cannot be seen.
+pub(super) fn left_in(h: &GuestHealth, sessions: &[String]) -> Result<Vec<String>, String> {
+    let mut left = Vec::new();
+    for a in sessions {
+        match h.sessions.get(a).and_then(|s| s.busy.as_ref()) {
+            None => {
+                return Err(format!(
+                    "what {a} runs cannot be seen (an older dine-guest)"
+                ));
+            }
+            Some(work) => left.extend(work.iter().map(|p| format!("{a} has work running: {p}"))),
+        }
+    }
+    Ok(left)
 }

@@ -38,7 +38,14 @@ pub(super) struct Presence {
     /// Since when the whole sandbox has used almost no CPU, by its usage
     /// readings (`pause::quiet_since`); `None`: it is busy, or unmeasured.
     quiet_ms: Option<u64>,
+    /// What its agents left running when their turns ended, as last seen
+    /// (`Daemon::note_left`); `None`: not looked at since it started.
+    pub(super) left: Option<Result<Vec<String>, String>>,
 }
+
+/// Why nothing is known yet of what a sandbox's agents left running.
+const NOT_LOOKED_AT: &str =
+    "what its agents left running has not been looked at yet; try again in a moment";
 
 pub(super) type Presences = Arc<Mutex<HashMap<WorkspaceId, Presence>>>;
 
@@ -94,6 +101,8 @@ pub(super) struct Seen {
     /// Sandboxes quiet for the stray time: what their agents left running
     /// is left over (`pause::left_over`).
     left_over: HashSet<WorkspaceId>,
+    /// What each sandbox's agents left running, as last seen.
+    left: HashMap<WorkspaceId, Result<Vec<String>, String>>,
 }
 
 impl Seen {
@@ -119,6 +128,11 @@ impl Seen {
                 run_in_flight: self.runs.contains(&w.id),
                 serving: &self.serving(w),
                 left_over: self.left_over.contains(&w.id),
+                left: match self.left.get(&w.id) {
+                    Some(Ok(work)) => Ok(work),
+                    Some(Err(why)) => Err(why),
+                    None => Err(NOT_LOOKED_AT),
+                },
             },
             why,
         )
@@ -171,7 +185,7 @@ impl Daemon {
 
     pub(super) fn seen(&self) -> Seen {
         let now = super::now_ms();
-        let (presence, left_over) = {
+        let (presence, left_over, left) = {
             let m = self.presence.lock().unwrap();
             let presence = m
                 .iter()
@@ -182,7 +196,11 @@ impl Daemon {
                 .filter(|(_, p)| crate::pause::left_over(p.quiet_ms, now, self.idle_stray))
                 .map(|(id, _)| id.clone())
                 .collect();
-            (presence, left_over)
+            let left = m
+                .iter()
+                .filter_map(|(id, p)| Some((id.clone(), p.left.clone()?)))
+                .collect();
+            (presence, left_over, left)
         };
         let runs = self
             .schedules
@@ -205,6 +223,7 @@ impl Daemon {
             runs,
             ports,
             left_over,
+            left,
         }
     }
 
@@ -226,6 +245,10 @@ impl Daemon {
             true => crate::pause::quiet_since(p.quiet_ms, cpu_milli, now_ms),
             false => None,
         };
+        // A VM that stopped took what was left in it along.
+        if !running {
+            p.left = None;
+        }
     }
 
     /// Counts a terminal on `agent` (or another request, with `None`) in
@@ -308,6 +331,10 @@ impl Daemon {
         self.accepting()?;
         let lock = self.lock_for(id);
         let _held = lock.lock().await;
+        // What its agents left running now, not as of the last watchdog pass.
+        if let Some(w) = self.get(id).filter(|w| w.state == SandboxState::Running) {
+            self.look_at_left(&w).await;
+        }
         let allowed = || -> anyhow::Result<Workspace> {
             let w = self.require(id)?;
             self.seen().check(&w, why).map_err(anyhow::Error::msg)?;
@@ -335,12 +362,12 @@ impl Daemon {
         // stopping the VM would cut it off. Asked before the checkpoint, so
         // a sandbox kept running by its work is not saved every few seconds,
         // and again after it, for work that began meanwhile.
-        self.work_may_end(&w, why).await?;
+        self.work_may_end(&w).await?;
         self.checkpoint_now(id)
             .await
             .with_context(|| format!("{id} cannot be paused: saving its projects"))?;
         let w = allowed()?;
-        let ended = self.work_may_end(&w, why).await?;
+        let ended = self.work_may_end(&w).await?;
         if !ended.is_empty() {
             tracing::info!(
                 "{id}: quiet for {:?}; the pause ends what its agents left running: {}",
@@ -371,17 +398,15 @@ impl Daemon {
         Ok(())
     }
 
-    /// Whether what runs in `w`'s agents' sessions lets a pause for `why`
-    /// go ahead: nothing but their programs, or only work they left that
-    /// is left over (the sandbox has been quiet for the stray time, and the
-    /// pause is not one asked for). The left-over work it ends, if any.
-    async fn work_may_end(&self, w: &Workspace, why: PauseReason) -> anyhow::Result<Vec<String>> {
+    /// Whether what runs in `w`'s agents' sessions lets a pause go ahead:
+    /// nothing but their programs, or only work they left that is left
+    /// over (the sandbox has been quiet for the stray time), for every
+    /// pause alike (`pause::check`). The left-over work it ends, if any.
+    async fn work_may_end(&self, w: &Workspace) -> anyhow::Result<Vec<String>> {
         let id = &w.id;
         match self.work_state(w, None).await {
             None => Ok(Vec::new()),
-            Some(super::busy::Running::Left(work))
-                if why != PauseReason::Asked && self.seen().left_over.contains(id) =>
-            {
+            Some(super::busy::Running::Left(work)) if self.seen().left_over.contains(id) => {
                 Ok(work)
             }
             Some(running) => anyhow::bail!("{id} cannot be paused: {running}"),

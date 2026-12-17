@@ -196,11 +196,13 @@ impl Daemon {
             Ok(h) => h,
             Err(e) => {
                 // Nothing is known of its agents: unknown, checking, never a crash.
+                self.note_left(id, Err(format!("what runs in it cannot be seen: {e:#}")));
                 problems.push(format!("{id}: its health check failed: {e:#}"));
                 self.set_unseen_all(&w, true);
                 return (problems, repairs);
             }
         };
+        self.note_left(id, super::busy::left_in(&h, &sessions));
         let fresh = self.take_ooms(id, &h);
         if !fresh.is_empty() {
             self.after_oom(id, &fresh, None).await;
