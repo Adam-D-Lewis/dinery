@@ -116,3 +116,4 @@ pub mod watchdog;
 pub mod web_bundle;
 pub mod wire;
 pub mod work_pack;
+pub mod ws;

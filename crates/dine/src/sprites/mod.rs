@@ -23,6 +23,42 @@ pub struct Sprites {
     creating: tokio::sync::Mutex<()>,
 }
 
+/// What `dine sprite-pipe` is told on the first line of its stdin: where
+/// to connect, with what token, and what to run. On stdin, so the token is
+/// in no argument and no environment another process could read.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct PipeOrders {
+    pub base: String,
+    pub token: String,
+    pub sprite: String,
+    pub user: Option<String>,
+    pub argv: Vec<String>,
+}
+
+/// `dine sprite-pipe`: reads its orders from the first line of `input`,
+/// then pipes the rest of `input` to the command and its stdout to
+/// `output`. Answers the command's exit status.
+pub async fn run_pipe(
+    input: impl tokio::io::AsyncRead + Unpin,
+    output: impl tokio::io::AsyncWrite + Unpin,
+) -> anyhow::Result<i32> {
+    use tokio::io::AsyncBufReadExt;
+    let mut input = tokio::io::BufReader::new(input);
+    let mut line = Vec::new();
+    (&mut input)
+        .take(64 << 10)
+        .read_until(b'\n', &mut line)
+        .await?;
+    let o: PipeOrders = serde_json::from_slice(&line)
+        .map_err(|e| anyhow::anyhow!("sprite-pipe: no orders on the first line of stdin: {e}"))?;
+    let s = Sprites::new(&o.base, o.token)?;
+    let argv: Vec<&str> = o.argv.iter().map(String::as_str).collect();
+    s.pipe(&o.sprite, o.user.as_deref(), &argv, input, output)
+        .await
+}
+
+use tokio::io::AsyncReadExt as _;
+
 /// What a Sprite is doing, as dine shows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -50,22 +86,19 @@ pub struct Size {
 }
 
 impl Sprites {
-    pub fn new(token: String) -> anyhow::Result<Sprites> {
+    /// A client of the Sprites API at `base` (`API` but in tests).
+    pub fn new(base: &str, token: String) -> anyhow::Result<Sprites> {
         let http = reqwest::Client::builder()
             .tls_backend_preconfigured(crate::push::tls_config()?)
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(std::time::Duration::from_secs(15))
             .build()?;
-        Ok(Sprites::with_base(http, API, token))
-    }
-
-    pub fn with_base(http: reqwest::Client, base: &str, token: String) -> Sprites {
-        Sprites {
+        Ok(Sprites {
             http,
             base: base.trim_end_matches('/').to_owned(),
             token,
             creating: tokio::sync::Mutex::new(()),
-        }
+        })
     }
 
     /// Creates and starts Sprite `name`: no labels, its URL private to the
@@ -274,6 +307,134 @@ impl Sprites {
         check(resp, "PUT fs/write").await.map(drop)
     }
 
+    /// Runs `argv` in Sprite `name` (as `user`, else the image's default
+    /// user) over the exec WebSocket with no TTY: `input` goes to its stdin
+    /// and its stdout to `output`, byte for byte; its stderr goes to this
+    /// process's stderr. Answers its exit status. `argv` and `user` travel
+    /// in the URL, so they must never hold a secret.
+    pub async fn pipe(
+        &self,
+        name: &str,
+        user: Option<&str>,
+        argv: &[&str],
+        mut input: impl tokio::io::AsyncRead + Unpin,
+        mut output: impl tokio::io::AsyncWrite + Unpin,
+    ) -> anyhow::Result<i32> {
+        use tokio::io::AsyncWriteExt;
+        use tokio_websockets::Message;
+        let name = dine_name(name)?;
+        let mut ws = self.exec_socket(name, user, argv).await?;
+        let mut buf = vec![0u8; 64 << 10];
+        let mut open = true;
+        let mut errors = tokio::io::stderr();
+        loop {
+            tokio::select! {
+                n = input.read(&mut buf[1..]), if open => {
+                    let n = n?;
+                    if n == 0 {
+                        open = false;
+                        crate::ws::send(&mut ws, Message::binary(vec![STDIN_EOF])).await?;
+                    } else {
+                        buf[0] = STDIN;
+                        crate::ws::send(&mut ws, Message::binary(buf[..=n].to_vec())).await?;
+                    }
+                }
+                m = crate::ws::next(&mut ws) => {
+                    let Some(m) = m else {
+                        anyhow::bail!("the exec in Sprite {name} ended with no exit status");
+                    };
+                    let m = m?;
+                    if let Some((code, reason)) = m.as_close() {
+                        anyhow::bail!(
+                            "the exec in Sprite {name} closed with no exit status: {} {reason}",
+                            u16::from(code)
+                        );
+                    }
+                    if !m.is_binary() {
+                        continue; // session_info
+                    }
+                    let data: &[u8] = m.as_payload();
+                    match data.split_first() {
+                        Some((&STDOUT, rest)) => {
+                            output.write_all(rest).await?;
+                            output.flush().await?;
+                        }
+                        Some((&STDERR, rest)) => {
+                            let _ = errors.write_all(rest).await;
+                        }
+                        Some((&EXIT, rest)) => {
+                            output.flush().await?;
+                            return Ok(i32::from(rest.first().copied().unwrap_or(255)));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    /// Opens the exec WebSocket for `argv`.
+    async fn exec_socket(
+        &self,
+        name: &str,
+        user: Option<&str>,
+        argv: &[&str],
+    ) -> anyhow::Result<tokio_websockets::WebSocketStream<Box<dyn crate::client::Stream>>> {
+        let (tls, rest) = match self.base.split_once("://") {
+            Some(("https", rest)) => (true, rest),
+            Some(("http", rest)) => (false, rest),
+            _ => anyhow::bail!("a Sprites API address starts with https://"),
+        };
+        let host = rest.split('/').next().unwrap_or(rest);
+        let mut q = form_urlencoded::Serializer::new(String::new());
+        for a in argv {
+            q.append_pair("cmd", a);
+        }
+        if let Some(u) = user {
+            q.append_pair("user", u);
+        }
+        let uri: hyper::Uri = format!(
+            "{}://{host}/v1/sprites/{name}/exec?{}",
+            if tls { "wss" } else { "ws" },
+            q.finish()
+        )
+        .parse()?;
+        let port = uri.port_u16().unwrap_or(if tls { 443 } else { 80 });
+        let server = uri.host().unwrap_or_default().to_owned();
+        let tcp = tokio::time::timeout(
+            SHORT,
+            tokio::net::TcpStream::connect((server.as_str(), port)),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("the Sprites API did not answer within 30 s"))??;
+        tcp.set_nodelay(true)?;
+        let stream: Box<dyn crate::client::Stream> = match tls {
+            true => {
+                let sni = rustls::pki_types::ServerName::try_from(server)?;
+                let config = std::sync::Arc::new(crate::push::tls_config()?);
+                Box::new(
+                    tokio_rustls::TlsConnector::from(config)
+                        .connect(sni, tcp)
+                        .await?,
+                )
+            }
+            false => Box::new(tcp),
+        };
+        let (ws, _) = tokio_websockets::ClientBuilder::from_uri(uri)
+            .add_header(
+                hyper::header::AUTHORIZATION,
+                hyper::header::HeaderValue::from_str(&format!("Bearer {}", self.token))?,
+            )?
+            .add_header(
+                hyper::header::HeaderName::from_static("sprites-api-version"),
+                hyper::header::HeaderValue::from_static(VERSION),
+            )?
+            .connect_on(stream)
+            .await
+            .map_err(|e| anyhow::anyhow!("the exec WebSocket to Sprite {name}: {e}"))?;
+        Ok(ws)
+    }
+
     /// The names of every `dine-` Sprite, in any state.
     pub async fn list(&self) -> anyhow::Result<Vec<String>> {
         let mut names = Vec::new();
@@ -389,6 +550,13 @@ async fn events(resp: reqwest::Response) -> anyhow::Result<Vec<serde_json::Value
     }
     Ok(out)
 }
+
+/// The exec WebSocket's stream bytes, without a TTY.
+const STDIN: u8 = 0;
+const STDOUT: u8 = 1;
+const STDERR: u8 = 2;
+const EXIT: u8 = 3;
+const STDIN_EOF: u8 = 4;
 
 const IDLE_TIMEOUT_MS: u64 = 300_000;
 /// A create returns once the Sprite runs, which can take minutes for an image.

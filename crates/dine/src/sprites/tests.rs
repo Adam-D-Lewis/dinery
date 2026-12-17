@@ -7,7 +7,7 @@ async fn fake() -> (Fake, Sprites) {
 
 async fn fake_exec(exec: Box<fake::ExecFn>) -> (Fake, Sprites) {
     let f = Fake::start(exec).await;
-    let s = Sprites::with_base(crate::push::http_client().unwrap(), &f.base, TOKEN.into());
+    let s = Sprites::new(&f.base, TOKEN.into()).unwrap();
     (f, s)
 }
 
@@ -82,11 +82,7 @@ async fn state_tells_running_asleep_broken_and_gone_apart() {
 #[tokio::test]
 async fn a_refused_call_names_the_error_but_never_the_token() {
     let f = Fake::start(Box::new(|_| (0, String::new()))).await;
-    let s = Sprites::with_base(
-        crate::push::http_client().unwrap(),
-        &f.base,
-        "wrong-token".into(),
-    );
+    let s = Sprites::new(&f.base, "wrong-token".into()).unwrap();
     let e = format!("{:#}", s.state("dine-x").await.unwrap_err());
     assert!(e.contains("401") && e.contains("unauthorized"), "{e}");
     assert!(!e.contains("wrong-token"), "{e}");
@@ -167,4 +163,50 @@ async fn write_file_puts_the_exact_bytes_at_a_path_with_a_mode() {
     let st = f.state.lock().unwrap();
     let (mode, got) = &st.files[&("dine-x".to_owned(), "/.dine/bin/dine-guest.new".to_owned())];
     assert_eq!((mode.as_str(), got), ("755", &bytes));
+}
+
+#[tokio::test]
+async fn pipe_carries_every_byte_both_ways_and_the_exit_status() {
+    let (f, s) = fake().await;
+    f.add("dine-x", "running");
+    let input: Vec<u8> = (0..=255u8).cycle().take(1 << 20).collect();
+    let mut out = Vec::new();
+    let status = s
+        .pipe("dine-x", None, &["cat"], &input[..], &mut out)
+        .await
+        .unwrap();
+    assert_eq!(status, 0);
+    assert!(out == input, "{} bytes back of {}", out.len(), input.len());
+    let status = s
+        .pipe("dine-x", None, &["exit", "7"], &b""[..], &mut Vec::new())
+        .await
+        .unwrap();
+    assert_eq!(status, 7);
+    // The token goes in a header, never in the URL Fly may log.
+    assert!(f.requests().iter().all(|r| !r.contains(TOKEN)));
+}
+
+#[tokio::test]
+async fn the_pipe_helper_takes_its_orders_and_the_token_on_stdin() {
+    let (f, _) = fake().await;
+    f.add("dine-x", "running");
+    let orders = PipeOrders {
+        base: f.base.clone(),
+        token: TOKEN.into(),
+        sprite: "dine-x".into(),
+        user: Some("dine".into()),
+        argv: vec!["cat".into()],
+    };
+    let mut stdin = serde_json::to_vec(&orders).unwrap();
+    stdin.push(b'\n');
+    stdin.extend_from_slice(b"hello\0world");
+    let mut out = Vec::new();
+    let status = run_pipe(&stdin[..], &mut out).await.unwrap();
+    assert_eq!((status, out.as_slice()), (0, &b"hello\0world"[..]));
+    let ws = f
+        .requests()
+        .into_iter()
+        .find(|r| r.starts_with("WS "))
+        .unwrap();
+    assert!(ws.contains("cmd=cat") && ws.contains("user=dine"), "{ws}");
 }

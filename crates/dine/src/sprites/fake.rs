@@ -43,6 +43,12 @@ impl Fake {
                 let Ok((c, _)) = l.accept().await else { return };
                 let (st, exec) = (st.clone(), exec.clone());
                 tokio::spawn(async move {
+                    let mut head = [0u8; 4096];
+                    let n = c.peek(&mut head).await.unwrap_or(0);
+                    let head = String::from_utf8_lossy(&head[..n]).to_lowercase();
+                    if head.contains("upgrade: websocket") {
+                        return websocket(c, &st).await;
+                    }
                     let svc = hyper::service::service_fn(move |req| {
                         let (st, exec) = (st.clone(), exec.clone());
                         async move { Ok::<_, hyper::Error>(answer(req, &st, &*exec).await) }
@@ -70,6 +76,66 @@ impl Fake {
             .iter()
             .map(|(r, _)| r.clone())
             .collect()
+    }
+}
+
+/// The exec WebSocket, without a TTY: `cat` echoes stdin to stdout until
+/// end of stdin and exits 0; `exit N` exits N at once; anything else is
+/// refused with 404.
+async fn websocket(c: tokio::net::TcpStream, st: &Mutex<State>) {
+    use tokio_websockets::Message;
+    let Ok((req, mut ws)) = tokio_websockets::ServerBuilder::new().accept(c).await else {
+        return;
+    };
+    st.lock()
+        .unwrap()
+        .log
+        .push((format!("WS {}", req.uri()), String::new()));
+    let authorized = req
+        .headers()
+        .get("authorization")
+        .is_some_and(|v| v == format!("Bearer {TOKEN}").as_str());
+    let versioned = req
+        .headers()
+        .get("sprites-api-version")
+        .is_some_and(|v| v == "2026-12-01");
+    let cmd: Vec<String> = form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes())
+        .filter(|(k, _)| k == "cmd")
+        .map(|(_, v)| v.into_owned())
+        .collect();
+    if !authorized || !versioned {
+        crate::ws::close(&mut ws).await;
+        return;
+    }
+    let _ = crate::ws::send(
+        &mut ws,
+        Message::text(
+            json!({"type": "session_info", "session_id": "s-1", "tty": false}).to_string(),
+        ),
+    )
+    .await;
+    if let [exit, n] = cmd.as_slice()
+        && exit == "exit"
+    {
+        let _ = crate::ws::send(&mut ws, Message::binary(vec![3, n.parse::<u8>().unwrap()])).await;
+        crate::ws::close(&mut ws).await;
+        return;
+    }
+    while let Some(Ok(m)) = crate::ws::next(&mut ws).await {
+        let data = m.as_payload().to_vec();
+        match data.first() {
+            Some(0) => {
+                let mut out = vec![1];
+                out.extend_from_slice(&data[1..]);
+                let _ = crate::ws::send(&mut ws, Message::binary(out)).await;
+            }
+            Some(4) => {
+                let _ = crate::ws::send(&mut ws, Message::binary(vec![3, 0])).await;
+                crate::ws::close(&mut ws).await;
+                return;
+            }
+            _ => {}
+        }
     }
 }
 

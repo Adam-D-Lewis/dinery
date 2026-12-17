@@ -18,15 +18,11 @@ use dine_proto::voice::{
     VoicePrefs, VoiceSettings, VoiceStatus,
 };
 use dine_proto::{MachineInfo, Request, Response};
-use futures_core::Stream as _;
-use futures_sink::Sink;
 use hyper::http;
 use std::collections::HashMap;
-use std::future::poll_fn;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 use tokio_websockets::{ClientBuilder, Message, WebSocketStream};
 
@@ -438,7 +434,7 @@ async fn realtime(
         false => Box::new(tcp),
     };
     let (mut ws, _) = ClientBuilder::from_uri(uri).connect_on(stream).await?;
-    ws_send(&mut ws, Message::text(speech::realtime_session(l, end_ms))).await?;
+    crate::ws::send(&mut ws, Message::text(speech::realtime_session(l, end_ms))).await?;
     Ok(ws)
 }
 
@@ -529,16 +525,6 @@ impl Speaker {
         }
         Ok(())
     }
-}
-
-async fn ws_send<S: AsyncRead + AsyncWrite + Unpin>(
-    ws: &mut WebSocketStream<S>,
-    m: Message,
-) -> anyhow::Result<()> {
-    poll_fn(|cx| Pin::new(&mut *ws).poll_ready(cx)).await?;
-    Pin::new(&mut *ws).start_send(m)?;
-    poll_fn(|cx| Pin::new(&mut *ws).poll_flush(cx)).await?;
-    Ok(())
 }
 
 /// The words of turn `turn` (dictation: of ask `turn`): a partial, or the last.
@@ -657,7 +643,7 @@ async fn relay(
                                 let at24 = up.push(&speech::samples(&pcm));
                                 let audio = data_encoding::BASE64.encode(&speech::bytes(&at24));
                                 let m = serde_json::json!({ "type": "input_audio_buffer.append", "audio": audio });
-                                ws_send(&mut **ws, Message::text(m.to_string())).await?;
+                                crate::ws::send(&mut **ws, Message::text(m.to_string())).await?;
                             }
                         },
                         Ok(Some(VoiceFrame::Control(Control::Speak { id, text, voice }))) => {
@@ -760,7 +746,7 @@ async fn relay(
 /// The realtime server's next message; never, for dined's own turns.
 async fn next_ws(listen: &mut Listen) -> Option<Result<Message, tokio_websockets::Error>> {
     match listen {
-        Listen::Realtime { ws } => poll_fn(|cx| Pin::new(&mut **ws).poll_next(cx)).await,
+        Listen::Realtime { ws } => crate::ws::next(&mut **ws).await,
         Listen::Turns { .. } | Listen::Dictate { .. } | Listen::Browser => {
             std::future::pending().await
         }

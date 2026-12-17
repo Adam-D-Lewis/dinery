@@ -78,6 +78,11 @@ enum Cmd {
         #[arg(long)]
         data: std::path::PathBuf,
     },
+    /// A byte pipe to a command in a Fly.io Sprite, run by dined: its
+    /// orders and the API token come on the first line of stdin
+    /// (`dine::sprites::run_pipe`).
+    #[command(hide = true)]
+    SpritePipe,
     /// Prepare this machine: build the sandbox base image (about a minute, once).
     Setup,
     /// Start an agent in a new sandbox: dine new [REPO...] --agent claude "prompt"
@@ -901,6 +906,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 .with_ansi(false)
                 .init();
             dine::egress::run(&data).await?;
+        }
+        Cmd::SpritePipe => {
+            let status = dine::sprites::run_pipe(tokio::io::stdin(), tokio::io::stdout()).await?;
+            return Ok(ExitCode::from(u8::try_from(status).unwrap_or(1)));
         }
         Cmd::Daemon {
             lan_open,
