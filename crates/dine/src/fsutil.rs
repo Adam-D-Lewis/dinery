@@ -48,3 +48,22 @@ pub fn create_once(path: &Path, bytes: &[u8]) -> std::io::Result<Vec<u8>> {
         Err(e) => Err(e),
     }
 }
+
+/// `tar`, to create an archive (`-c`) that holds the files' names and
+/// contents and none of a Mac's metadata. macOS's tar (bsdtar) otherwise
+/// stores each file's extended attributes (such as
+/// `com.apple.provenance`) and adds an AppleDouble
+/// `._<name>` entry beside each file that has any, which another computer
+/// extracts as a file of its own. On a Mac it is `/usr/bin/tar`, so a GNU
+/// tar earlier on PATH, which knows neither option, is not run.
+pub fn tar_create() -> std::process::Command {
+    #[cfg(target_os = "macos")]
+    {
+        let mut c = std::process::Command::new("/usr/bin/tar");
+        c.env("COPYFILE_DISABLE", "1")
+            .args(["--no-mac-metadata", "--no-xattrs"]);
+        c
+    }
+    #[cfg(not(target_os = "macos"))]
+    std::process::Command::new("tar")
+}

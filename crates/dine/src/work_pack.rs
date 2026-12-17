@@ -752,7 +752,7 @@ impl Pack {
             f.write_all(resume_script().as_bytes())?;
             f.flush()?;
             // The payload goes straight after the script.
-            let ok = std::process::Command::new("tar")
+            let ok = crate::fsutil::tar_create()
                 .arg("-czf")
                 .arg("-")
                 .arg("-C")

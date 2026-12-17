@@ -325,7 +325,7 @@ impl Store {
             );
         }
         let partial = out.with_extension("partial");
-        let ok = Command::new("tar")
+        let ok = crate::fsutil::tar_create()
             .arg("-czf")
             .arg(&partial)
             .arg("-C")

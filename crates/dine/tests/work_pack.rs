@@ -1148,7 +1148,10 @@ fn appledouble_files_in_a_pack_do_not_reach_the_session_folder() {
         .join(".claude/projects")
         .join(work_pack::claude_project_dir(&abs).unwrap());
     assert!(dir.join(format!("{SID}.jsonl")).is_file());
-    assert!(dir.join(format!("{SID}/subagents/agent-a1.jsonl")).is_file());
+    assert!(
+        dir.join(format!("{SID}/subagents/agent-a1.jsonl"))
+            .is_file()
+    );
     let mut found = Vec::new();
     let mut dirs = vec![dir.clone()];
     while let Some(d) = dirs.pop() {

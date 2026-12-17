@@ -443,7 +443,12 @@ async fn dine_pull_no_session_save_saves_the_code_only() {
     let w = World::start_with(Vec::new());
     let (id, _sid, root) = sandbox_with_appledouble(&w).await;
     let file = root.join("pack.sh");
-    let out = dine_pull(&w, &id, &root, &["--no-session", "--save", file.to_str().unwrap()]);
+    let out = dine_pull(
+        &w,
+        &id,
+        &root,
+        &["--no-session", "--save", file.to_str().unwrap()],
+    );
     assert!(out.status.success(), "{out:?}");
     let listed = Command::new("sh")
         .arg("-c")
