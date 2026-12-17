@@ -63,6 +63,9 @@ const DINED_OWN: &[&str] = &[
     "relay_host.rs",
     "rolesanywhere.rs",
     "speech.rs",
+    // The Sprites API (dined making and driving Sprites). A Sprite's own
+    // traffic leaves from Fly.io, not through dined (docs/design/sprites.md).
+    "sprites/mod.rs",
     "update/mod.rs",
     "vapi.rs",
 ];
