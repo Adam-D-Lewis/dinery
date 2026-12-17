@@ -858,6 +858,70 @@ fn gvisor_refuses_what_it_cannot_enforce_and_says_why() {
     );
 }
 
+#[test]
+fn sprites_refuse_what_they_cannot_enforce_and_say_why() {
+    use dine::policy::sprite_check;
+    let ok = apply(
+        &Policy::default(),
+        &PolicyChange::Resources {
+            cpus: Some(2),
+            memory_mib: Some(4096),
+        },
+    )
+    .unwrap();
+    assert!(sprite_check(&ok).is_ok(), "resources work on a Sprite");
+    let refused = |change: PolicyChange, words: &str| {
+        let p = apply(&Policy::default(), &change).unwrap();
+        let err = sprite_check(&p).unwrap_err().to_string();
+        assert!(err.contains(words) && err.contains("Fly.io"), "{err}");
+    };
+    refused(
+        PolicyChange::Grant {
+            credential: "claude".into(),
+        },
+        "credentials",
+    );
+    refused(
+        PolicyChange::Mount {
+            host: "/srv/data".into(),
+            guest: "/mnt/data".into(),
+            read_only: true,
+        },
+        "host folders",
+    );
+    refused(
+        PolicyChange::NetOnly {
+            hosts: vec!["github.com".into()],
+        },
+        "network rules",
+    );
+}
+
+// The Fly token is dined's own, for making Sprites: a sandbox holding it,
+// even as a placeholder, could create, read and delete them.
+#[test]
+fn the_fly_token_is_never_granted_to_a_sandbox() {
+    use dine::sandbox::{Backend, MsbCli};
+    let msb = Backend::Msb(MsbCli::with_bin("msb"));
+    for name in ["fly", "u-1234abcd-fly"] {
+        let p = apply(
+            &Policy::default(),
+            &PolicyChange::Grant {
+                credential: name.into(),
+            },
+        )
+        .unwrap();
+        let err = msb.check(&p).unwrap_err().to_string();
+        assert!(err.contains("fly") && err.contains("dined"), "{err}");
+    }
+    let vault = vec![
+        set(cred("fly", "FLY_API_TOKEN", &["api.sprites.dev"]), true),
+        set(cred("github", "GH_TOKEN", &["api.github.com"]), true),
+    ];
+    let given = dine::policy::default_credentials(&vault, &[]).granted;
+    assert_eq!(given, vec!["github".to_owned()]);
+}
+
 // msb drops a DNS answer with a private address unless a rule without
 // ports allows that address, so a LAN host is allowed by address, with
 // every TCP port but 443 denied before it.

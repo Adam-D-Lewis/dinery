@@ -25,9 +25,32 @@ pub enum PolicyError {
     #[error("no credential named {0}; add it with `dine cred add`")]
     NoCredential(String),
     #[error("{0}")]
-    Gvisor(&'static str),
+    Unenforceable(&'static str),
+    #[error("{0} is the Fly.io token dined makes Sprites with; it is never given to a sandbox")]
+    Reserved(String),
     #[error("{0}")]
     BadNetwork(&'static str),
+}
+
+/// What a backend cannot enforce yet, in its own words.
+struct Unenforceable {
+    credentials: &'static str,
+    mounts: &'static str,
+    network: &'static str,
+}
+
+fn refuse_unenforceable(p: &Policy, why: &Unenforceable) -> Result<(), PolicyError> {
+    let n = &p.network;
+    if !p.credentials.is_empty() {
+        return Err(PolicyError::Unenforceable(why.credentials));
+    }
+    if !p.mounts.is_empty() {
+        return Err(PolicyError::Unenforceable(why.mounts));
+    }
+    if n.allowlist || !n.allow.is_empty() || !n.deny.is_empty() {
+        return Err(PolicyError::Unenforceable(why.network));
+    }
+    Ok(())
 }
 
 /// What a gVisor sandbox cannot do yet. gVisor has no proxy that swaps a
@@ -35,23 +58,45 @@ pub enum PolicyError {
 /// sandbox, and dine never allows that. Host folders and per-host network
 /// rules are not built for it yet.
 pub fn gvisor_check(p: &Policy) -> Result<(), PolicyError> {
-    let n = &p.network;
-    if !p.credentials.is_empty() {
-        return Err(PolicyError::Gvisor(
-            "this machine runs sandboxes with gVisor (it has no KVM), which cannot keep credentials out of the sandbox yet; start the agent with no credentials (`--no-creds`, or switch them off in the app)",
-        ));
+    refuse_unenforceable(
+        p,
+        &Unenforceable {
+            credentials: "this machine runs sandboxes with gVisor (it has no KVM), which cannot keep credentials out of the sandbox yet; start the agent with no credentials (`--no-creds`, or switch them off in the app)",
+            mounts: "this machine runs sandboxes with gVisor (it has no KVM), which cannot mount host folders yet",
+            network: "this machine runs sandboxes with gVisor (it has no KVM), which has no per-host network rules yet: sandboxes reach the public internet and never the host or private networks",
+        },
+    )
+}
+
+/// What a Sprite cannot do yet (docs/design/sprites.md): it runs on Fly's
+/// hardware, which no proxy of dine's reaches to swap a placeholder, and
+/// on another computer than any host folder.
+pub fn sprite_check(p: &Policy) -> Result<(), PolicyError> {
+    refuse_unenforceable(
+        p,
+        &Unenforceable {
+            credentials: "Sprites run on Fly.io, where dine cannot keep credentials out of the sandbox yet; start the agent with no credentials (`--no-creds`, or switch them off in the app)",
+            mounts: "Sprites run on Fly.io, on another computer, so they cannot mount host folders",
+            network: "Sprites run on Fly.io and have no per-host network rules yet: they reach the public internet",
+        },
+    )
+}
+
+/// The vault credential dined keeps for itself: the Fly.io token it makes
+/// Sprites with. No sandbox is ever granted it, on any backend.
+pub const FLY_CREDENTIAL: &str = "fly";
+
+fn reserved(name: &str) -> bool {
+    plain_name(name) == FLY_CREDENTIAL
+}
+
+/// What every backend refuses: a grant of a credential dined keeps for
+/// itself.
+pub fn fleet_check(p: &Policy) -> Result<(), PolicyError> {
+    match p.credentials.iter().find(|c| reserved(c)) {
+        Some(c) => Err(PolicyError::Reserved(plain_name(c))),
+        None => Ok(()),
     }
-    if !p.mounts.is_empty() {
-        return Err(PolicyError::Gvisor(
-            "this machine runs sandboxes with gVisor (it has no KVM), which cannot mount host folders yet",
-        ));
-    }
-    if n.allowlist || !n.allow.is_empty() || !n.deny.is_empty() {
-        return Err(PolicyError::Gvisor(
-            "this machine runs sandboxes with gVisor (it has no KVM), which has no per-host network rules yet: sandboxes reach the public internet and never the host or private networks",
-        ));
-    }
-    Ok(())
 }
 
 pub use dine_proto::valid_domain;
@@ -1195,10 +1240,9 @@ pub fn default_credentials(vault: &[Credential], sign_ins: &[&str]) -> DefaultCr
         false => crate::presets::sign_in_envs().filter(|e| !own(e)).collect(),
     };
     let mut by_env: std::collections::BTreeMap<&str, Vec<&Credential>> = Default::default();
-    for c in vault
-        .iter()
-        .filter(|c| c.granted_by_default() && !others.contains(&c.env.as_str()))
-    {
+    for c in vault.iter().filter(|c| {
+        c.granted_by_default() && !others.contains(&c.env.as_str()) && !reserved(&c.name)
+    }) {
         by_env.entry(&c.env).or_default().push(c);
     }
     // A sign-in that is a connection (made to sign this agent in) is

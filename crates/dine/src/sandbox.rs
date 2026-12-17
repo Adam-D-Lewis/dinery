@@ -171,6 +171,7 @@ impl Backend {
 
     /// Refuses a policy this backend cannot enforce.
     pub fn check(&self, p: &Policy) -> Result<(), PolicyError> {
+        crate::policy::fleet_check(p)?;
         match self {
             Backend::Msb(_) => Ok(()),
             Backend::Gvisor(_) => crate::policy::gvisor_check(p),
