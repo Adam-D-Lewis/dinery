@@ -1,6 +1,6 @@
 # Sprites: sandboxes on Fly.io
 
-Status: design, partly built (see [Slices](#slices)). Nothing here is on unless the control plane holds a `fly` credential and `DINE_SPRITES=1` is set for its `dined`.
+Status: built and tested against a fake Sprites API; not yet run against the live API (see [Live test](#live-test)). Nothing here is on unless the control plane holds a `fly` credential and `DINE_SPRITES=1` is set for its `dined`.
 
 ## Goal
 
@@ -35,7 +35,7 @@ A fleet machine is a `dined` with its own key, its own state and its own sandbox
 
 So a Sprite is a **sandbox backend**, next to msb and gVisor: `Backend::Sprite` in `sandbox.rs`. The **control plane's `dined` runs it**, because the control plane holds the `fly` credential. Every Sprite sandbox is a workspace of the control plane, with a `backend: sprite` mark in its record, and `dined` picks the backend per workspace instead of once per machine. Terminals, tunnels, the profile, port lists and the app all go through the same `Backend` methods, so they work unchanged.
 
-**The `fly` target.** `--on fly` (and the machine picker in the app) names the control plane with "place it on a Sprite". The CLI's `remote::aim` resolves the reserved name `fly` to the control plane when no machine is called `fly`; `new` then carries `place: sprite`. Every other command needs no mark: the control plane knows which of its workspaces are Sprites. `dine ls` shows them with the place `fly`.
+**The `fly` target.** `--on fly` names the control plane with "place it on a Sprite". The CLI's `remote::resolve` turns `fly` into the control plane when no machine is called `fly`; `new` then carries `place: sprite` in its start options (`StartTune`). The app's machine picker does not offer it yet. Every other command needs no mark: the control plane knows which of its workspaces are Sprites. `dine ls` shows them with the place `fly`.
 
 ## Lifecycle
 
@@ -66,12 +66,13 @@ dine-guest already keeps each agent's terminal inside the sandbox and serves it 
 
 A Sprite costs nothing for compute while asleep, so it must sleep whenever no one needs it, and must not sleep under an agent in the middle of a turn.
 
-- **While a turn runs**, `dined` holds a keep-awake lease of 10 minutes and renews it every 3 minutes. It knows a turn runs from the session status dine-guest already reports (working, waiting, idle), read through the same attach pipe. If `dined` dies, its own lease runs out within 10 minutes.
-- **The agent can hold a lease too.** `sprite-env keep-awake` works inside the Sprite, so an agent can keep it awake on its own. When a turn ends, `dined` reads the lease (`GET /keep-awake`); if one is still held that `dined` did not take, it stops the Sprite (`POST /stop`, which ends any lease). This loses the agent's running processes, which is the price of a lease taken behind dine's back.
-- **A daily cap.** Past 8 awake hours in a day for one Sprite (from `dined`'s own record of its leases and running states), `dined` stops it and tells the owner.
+- **While a turn runs**, the agent's status watch (`dine-guest session attach`, which dined holds to learn working, waiting and idle) is an open exec, and that keeps the Sprite awake. dined takes no keep-awake lease of its own: whether a token limited to `dine-` names may take one is unverified, and the watch is enough.
+- **When the turn ends** (status idle or needs input, no terminal attached), the watch lets go and stays off until someone uses the sandbox again (types, attaches, sends a message, any request that touches it) or a message waits. With no socket open, the Sprite suspends after `idle_timeout_ms` (5 minutes). Suspend keeps the agent's process, so the next `send` or `attach` finds it where it was.
+- **The agent can hold a lease too.** `sprite-env keep-awake` works inside the Sprite, so an agent can keep it awake on its own. A watchdog reads the Sprite's state every minute (a read does not wake it); when it is awake with no turn running and a lease is held, the lease was taken inside it, and dined stops the Sprite (`POST /stop`, which ends any lease). This loses the agent's running processes, which is the price of a lease taken behind dine's back.
+- **A daily cap.** Past 8 awake hours in a UTC day for one Sprite (counted by the same watchdog, in memory, so a dined restart starts the count over), dined stops it and says why on the sandbox.
 - **When the turn ends** (status waiting or idle), `dined` releases the lease and closes the status pipe. With no socket and no lease, the Sprite suspends after `idle_timeout_ms` (5 minutes). Suspend keeps the agent's process, so the next `send` or `attach` finds it where it was.
 - **An attached viewer** keeps it awake through its open exec socket, as it should.
-- **`dined`'s background polling must not wake it.** Port lists, vitals, profile learning and the watchdog exec into sandboxes. For a Sprite they first read its state with a GET (which does not wake it) and skip it unless it is `running`. A poller that wakes a sleeping Sprite every few seconds would keep it awake for good and bill it around the clock.
+- **`dined`'s background polling must not wake it.** Port and branch lists, the watchdog's health checks and page-cache reclaim skip a Sprite no one is using (no turn, no terminal, no waiting message). Profile learning and the left-over-work check run once at the end of a turn, while it is awake anyway. A poller that wakes a sleeping Sprite every few seconds would keep it awake for good and bill it around the clock.
 
 ## Projects
 
@@ -131,15 +132,17 @@ Only the owner, explicitly: `dine new --on fly` from the CLI or the app's Fly ch
 
 ## Slices
 
-Each slice is safe to deploy alone.
+All pushed, each tested against an in-memory fake of the Sprites API (`crates/dine/src/sprites/fake.rs`):
 
-1. This design.
-2. `sprites.rs`: a client for the Sprites 2 API (create, get, list, delete, start, stop, suspend, exec, keep-awake, services, network policy, fs/write, checkpoint) that refuses any name without `dine-` and any create past 3, tested against a fake API server.
-3. The exec WebSocket client and `dine sprite-pipe`, tested against the fake server.
-4. `policy::sprite_check`, the reserved `fly` credential name, and the refusal of `fly` from a sandbox.
-5. `Backend::Sprite` and the per-workspace backend, behind `DINE_SPRITES=1`.
-6. The `fly` target in `remote::aim`, `new`'s `place`, and the app's machine picker.
-7. The reach check, keep-awake, the lease check and daily cap, and the sleep-aware pollers.
+1. This design, and its security review.
+2. `sprites/mod.rs`: the API client, which refuses names outside `dine-` and a create while 3 exist.
+3. The exec WebSocket and `dine sprite-pipe`.
+4. `policy::sprite_check` and the reserved `fly` credential.
+5. `Backend::Sprite` and the per-workspace place.
+6. `--on fly` and `new`'s place; Sprites kept out of this machine's memory and disk admission.
+7. The reach check, and what lets a Sprite sleep (`daemon/sprites.rs`).
+
+Not built: the app's Fly choice, `dine machine check` listing connectors and grants that match `dine-`, reading Fly's egress audit into the network audit, and credentials (waiting on the dine-run swapping proxy being built for gVisor).
 
 ## Live test
 
