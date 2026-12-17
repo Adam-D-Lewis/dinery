@@ -36,16 +36,27 @@ def ca(work):
 
 
 def outer(dine_net, runsc, work):
+    procs = []
+    try:
+        run_outer(dine_net, runsc, work, procs)
+    finally:
+        for p in procs:
+            p.kill()
+
+
+def run_outer(dine_net, runsc, work, procs):
     cert, key = ca(work)
     os.remove(os.path.join(work, "ca.key"))
     a, b = socket.socketpair()
     inner = subprocess.Popen(["unshare", "-rnm", sys.executable, "-I", __file__, "inner", runsc, work, str(b.fileno())],
                              pass_fds=[b.fileno()])
+    procs.append(inner)
     b.close()
     _, fds, _, _ = socket.recv_fds(a, 16, 1)
     pkt = fds[0]
     net = subprocess.Popen([dine_net, "--fd", str(pkt)], pass_fds=[pkt], stdin=subprocess.PIPE,
                            stdout=subprocess.PIPE, text=True, env={})
+    procs.append(net)
     os.close(pkt)
     net.stdin.write(json.dumps({"secrets": [SECRET], "ca_cert": cert, "ca_key": key}))
     net.stdin.close()

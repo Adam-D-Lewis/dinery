@@ -57,7 +57,10 @@ ip addr add 9.9.9.10/30 dev srv0 && ip link set srv0 up
 ip -n srv addr add 9.9.9.9/30 dev eth0 && ip -n srv link set eth0 up && ip -n srv link set lo up
 ip -n srv route add default via 9.9.9.10
 nsenter --net=/run/netns/srv python3 -I -m http.server 80 --bind 9.9.9.9 >/dev/null 2>&1 &
+public=$!
 python3 -I -m http.server 8080 --bind 0.0.0.0 >/dev/null 2>&1 &
+own=$!
+trap 'kill "$public" "$own" 2>/dev/null || true' EXIT
 # Both answer from here (once up), so a refusal from the sandbox is the
 # firewall's.
 for url in http://9.9.9.9/ http://8.8.4.4:8080/; do
