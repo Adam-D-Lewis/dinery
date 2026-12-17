@@ -982,6 +982,26 @@ pub(super) fn for_control_plane(r: &Request) -> bool {
     )
 }
 
+/// Whether the answer to `r` comes from the fleet's state on the control
+/// plane: what a client asks it (`for_control_plane`), passed on by a
+/// worker or not, and what a worker asks it for its sandboxes.
+fn of_fleet_state(r: &Request) -> bool {
+    use Request::*;
+    for_control_plane(r)
+        || matches!(
+            r,
+            ToControlPlane { .. }
+                | CpCredentials { .. }
+                | CpGrantImport { .. }
+                | GrantLedger
+                | CpAwsSign { .. }
+                | CpChromeProfileGet { .. }
+                | CpChromeProfilePut { .. }
+                | CpAwsCallback { .. }
+                | CpCallbackRegister { .. }
+        )
+}
+
 fn forwarded(p: &Principal) -> anyhow::Result<Forwarded> {
     Ok(match p {
         Principal::Owner => Forwarded::Owner,
@@ -1017,6 +1037,19 @@ impl Daemon {
     pub(super) fn role_changed(&self) -> bool {
         let cp = self.fleet.lock().unwrap().control_plane();
         (cp == Some(self.identity.public())) != self.is_control_plane()
+    }
+
+    /// Refuses `r` while dined waits to restart in the role the fleet log
+    /// now gives it: neither its old role's state (its own credentials, when
+    /// it was the control plane) nor a role it has not taken yet answers.
+    pub fn refuse_while_role_moves(&self, r: &Request) -> anyhow::Result<()> {
+        if self.role_changed() && of_fleet_state(r) {
+            anyhow::bail!(
+                "{} is restarting in its new role in the fleet; ask again in a moment",
+                self.name()
+            );
+        }
+        Ok(())
     }
 
     /// Stops dined when the fleet log names another control plane.
@@ -1979,8 +2012,6 @@ impl Daemon {
             f.set_control_plane(&self.identity, super::now())?;
         }
         self.save_fleet()?;
-        self.fleet_changes.send_modify(|v| *v += 1);
-        self.check_role();
         Ok(Response::Ok)
     }
 }

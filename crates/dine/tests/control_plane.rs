@@ -6,7 +6,7 @@ use crate::common;
 use crate::kube;
 use common::Dine;
 use common::fake::{PROMPT, WIDGET};
-use common::fleet::{Fleet, fleet_env, fleet_with};
+use common::fleet::{Fleet, RELAY, fleet_env, fleet_with, not_joined_yet};
 use dine_proto::{Request, Response, SandboxState};
 use sha2::Digest;
 use std::path::{Path, PathBuf};
@@ -2260,4 +2260,171 @@ async fn a_refused_proof_does_not_withhold_what_the_sandbox_already_holds() {
         "{:?}",
         l.audit
     );
+}
+
+/// While the control plane is down, stands in for it (its key) for one
+/// `dine join` of the worker: adds the worker to the control plane's log
+/// and answers with it, as the control plane does when it takes an invite.
+/// Returns the invite.
+async fn invite_as(f: &Fleet, key: iroh::SecretKey) -> String {
+    use dine::wire::{read_frame, write_frame};
+    let path = f.cp.d.home.join("data/fleet.json");
+    let mut log = dine::fleet::Fleet::from_json(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    log.add_machine(&key, f.keys[1], "worker", RELAY, 2)
+        .unwrap();
+    let log = serde_json::to_string(&log).unwrap();
+    std::fs::write(&path, &log).unwrap();
+    let ep = dine::net::bind(key.clone(), vec![RELAY.parse().unwrap()])
+        .await
+        .unwrap();
+    let mut peers = String::new();
+    for a in ep.bound_sockets() {
+        peers.push_str(&format!("{} 127.0.0.1:{}\n", key.public(), a.port()));
+    }
+    std::fs::write(&f.peers, peers).unwrap();
+    tokio::spawn(async move {
+        let conn = ep.accept().await.unwrap().await.unwrap();
+        let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+        let req: Request = read_frame(&mut recv).await.unwrap();
+        assert!(matches!(req, Request::JoinFleet { .. }), "{req:?}");
+        let resp = Response::FleetLog {
+            fleet: log,
+            push_key: None,
+            profile_head: None,
+            schedules: None,
+            updates: None,
+        };
+        write_frame(&mut send, &resp).await.unwrap();
+        let _ = conn.closed().await;
+        ep.close().await;
+    });
+    dine_proto::PairLink {
+        machine: dine_proto::MachineInfo {
+            id: key.public().to_string(),
+            name: "cp".into(),
+            relay: RELAY.into(),
+        },
+        code: "stand-in".into(),
+    }
+    .to_token()
+}
+
+fn granted_by_default(r: Response, name: &str) -> bool {
+    match r {
+        Response::Credentials { credentials } => {
+            credentials
+                .into_iter()
+                .find(|c| c.name == name)
+                .unwrap_or_else(|| panic!("no {name}"))
+                .grant_by_default
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A machine used on its own first holds credentials in its own database
+/// (it is its own control plane). Once it joins a fleet it lists, adds,
+/// switches on and removes credentials on that fleet's control plane only,
+/// and its own old ones are moved there, never served from its own copy.
+#[tokio::test]
+async fn a_machine_with_its_own_credentials_that_joins_a_fleet_uses_the_control_planes() {
+    let (mut f, cp_key) = not_joined_yet();
+    let add = |d: &Dine, name: &str, value: &str| {
+        let o = run(
+            d,
+            &[
+                "cred",
+                "add",
+                name,
+                "--env",
+                "API_TOKEN",
+                "--host",
+                "api.example.com",
+            ],
+            &format!("{value}\n"),
+        );
+        assert!(o.status.success(), "{}\n{}", stderr(&o), d.log());
+    };
+    add(&f.cp.d, "fleet-token", "fleet-token-value-a1");
+    add(&f.worker.d, "alice-local", "alice-local-value-b2");
+    assert_eq!(
+        credential_names(f.worker.d.request(Request::CredList).await),
+        ["alice-local"]
+    );
+
+    // The stand-in takes the control plane's place for the join.
+    f.cp.d.crash();
+    let token = invite_as(&f, cp_key).await;
+    // Off this thread, so the stand-in can answer meanwhile.
+    let home = f.worker.d.home.clone();
+    let joined = tokio::task::spawn_blocking(move || {
+        Command::new(common::BIN)
+            .args(["join", &token])
+            .env("DINE_HOME", home)
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(
+        joined.status.success(),
+        "{}\n{}",
+        stderr(&joined),
+        f.worker.d.log()
+    );
+    f.cp.d.come_back();
+
+    // It stops being a control plane at once, and comes back as a worker:
+    // a failure exit, which launchd and systemd start again.
+    let exit = f.worker.d.wait_exit_status(Duration::from_secs(30));
+    let exit = exit.unwrap_or_else(|| {
+        panic!(
+            "dined still serves its own credentials after joining\n{}",
+            f.worker.d.log()
+        )
+    });
+    assert!(!exit.success(), "{exit:?}");
+    f.worker.d.come_back();
+    f.write_peers();
+
+    // Its old credential is moved to the control plane, and from then on
+    // both machines list the control plane's credentials, the same.
+    let logs = || {
+        format!(
+            "--- joined ---\n{}\n--- cp ---\n{}",
+            f.worker.d.log(),
+            f.cp.d.log()
+        )
+    };
+    let on_cp = wait_credentials(&f.cp.d, 2, logs).await;
+    assert_eq!(on_cp, ["alice-local", "fleet-token"], "{}", logs());
+    assert_eq!(
+        credential_names(f.worker.d.request(Request::CredList).await),
+        on_cp
+    );
+
+    // Added, switched on and removed on the joined machine: on the control plane.
+    add(&f.worker.d, "bob-token", "bob-token-value-c3");
+    assert!(
+        credential_names(f.cp.d.request(Request::CredList).await).contains(&"bob-token".into())
+    );
+    let on = run(&f.worker.d, &["cred", "default", "bob-token", "on"], "");
+    assert!(on.status.success(), "{}", stderr(&on));
+    assert!(granted_by_default(
+        f.cp.d.request(Request::CredList).await,
+        "bob-token"
+    ));
+    let rm = run(&f.worker.d, &["cred", "rm", "fleet-token"], "");
+    assert!(rm.status.success(), "{}", stderr(&rm));
+    assert_eq!(
+        credential_names(f.cp.d.request(Request::CredList).await),
+        ["alice-local", "bob-token"]
+    );
+
+    // Its old database is gone once the control plane holds what it had.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while f.worker.d.home.join("data/state.db").exists() {
+        assert!(Instant::now() < deadline, "{}", logs());
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
 }

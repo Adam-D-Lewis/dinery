@@ -20,7 +20,7 @@ dine machine set --control-plane
 
 The choice is a claim signed by that machine in the fleet log, so every member reads the same answer. The latest claim by a machine still in the fleet wins; if that machine is removed, the first machine is the control plane again. `dine fleet` marks it.
 
-When the fleet log names another control plane, `dined` on the old and the new one stops after draining its work and exits with a failure, and systemd (`Restart=on-failure` in the unit the installer writes) starts it again in its new role. Sandboxes keep running through it, as through any `dined` restart. The new control plane then takes in the state of every machine, the old control plane's database included, as below.
+When the fleet log names another control plane (after `dine machine set --control-plane`, a revoke, or `dine join`, which makes a machine that was its own control plane a worker), `dined` on the old and the new one stops after draining its work and exits with a failure, and systemd (`Restart=on-failure` in the unit the installer writes) starts it again in its new role. Sandboxes keep running through it, as through any `dined` restart. The new control plane then takes in the state of every machine, the old control plane's database included, as below.
 
 ## What a host needs
 

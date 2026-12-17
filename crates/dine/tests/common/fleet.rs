@@ -68,6 +68,25 @@ pub fn fleet_lan_open(cp_env: Vec<(String, String)>, worker_env: Vec<(String, St
     fleet_of(cp_env, worker_env, true, |_| {}, |_| {})
 }
 
+/// Two machines not in one fleet yet: each runs as the only machine of a
+/// fleet of its own (and so as its own control plane), as a fresh install
+/// does. With the control plane's key, to stand in for it while the worker
+/// joins (an invite needs a relay, which tests have not).
+#[allow(dead_code)]
+pub fn not_joined_yet() -> (Fleet, iroh::SecretKey) {
+    let ka = iroh::SecretKey::generate();
+    let f = fleet_keys(
+        Vec::new(),
+        Vec::new(),
+        false,
+        |_| {},
+        |_| {},
+        ka.clone(),
+        false,
+    );
+    (f, ka)
+}
+
 fn fleet_of(
     cp_env: Vec<(String, String)>,
     worker_env: Vec<(String, String)>,
@@ -75,20 +94,47 @@ fn fleet_of(
     prepare_cp: impl FnOnce(&Path),
     prepare_worker: impl FnOnce(&Path),
 ) -> Fleet {
+    let ka = iroh::SecretKey::generate();
+    fleet_keys(
+        cp_env,
+        worker_env,
+        cp_lan_open,
+        prepare_cp,
+        prepare_worker,
+        ka,
+        true,
+    )
+}
+
+fn fleet_keys(
+    cp_env: Vec<(String, String)>,
+    worker_env: Vec<(String, String)>,
+    cp_lan_open: bool,
+    prepare_cp: impl FnOnce(&Path),
+    prepare_worker: impl FnOnce(&Path),
+    ka: iroh::SecretKey,
+    joined: bool,
+) -> Fleet {
     let tag = format!("{}-{}", std::process::id(), super::unique());
     let peers = std::env::temp_dir().join(format!("dine-cp-peers-{tag}"));
     std::fs::write(&peers, "").unwrap();
-    let ka = iroh::SecretKey::generate();
     let kb = iroh::SecretKey::generate();
     let mut log = dine::fleet::Fleet::genesis(&ka, "cp", RELAY, 1);
-    log.add_machine(&ka, kb.public(), "worker", RELAY, 2)
-        .unwrap();
+    if joined {
+        log.add_machine(&ka, kb.public(), "worker", RELAY, 2)
+            .unwrap();
+    }
+    let alone = dine::fleet::Fleet::genesis(&kb, "worker", RELAY, 1);
     let seed = |home: &Path, key: &iroh::SecretKey| {
+        let log = match joined || key.public() == ka.public() {
+            true => &log,
+            false => &alone,
+        };
         let data = home.join("data");
         std::fs::create_dir_all(&data).unwrap();
         let hex: String = key.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
         std::fs::write(data.join("identity"), hex).unwrap();
-        std::fs::write(data.join("fleet.json"), serde_json::to_vec(&log).unwrap()).unwrap();
+        std::fs::write(data.join("fleet.json"), serde_json::to_vec(log).unwrap()).unwrap();
     };
     let start = |name: &str,
                  key: &iroh::SecretKey,

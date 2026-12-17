@@ -287,16 +287,21 @@ impl Dine {
     /// Waits up to `within` for dined to exit on its own, as it does when
     /// its role in the fleet changes; `come_back` starts it again.
     pub fn wait_exit(&mut self, within: Duration) -> bool {
+        self.wait_exit_status(within).is_some()
+    }
+
+    /// `wait_exit`, with how dined exited.
+    pub fn wait_exit_status(&mut self, within: Duration) -> Option<std::process::ExitStatus> {
         let deadline = Instant::now() + within;
         let child = self.daemon.as_mut().expect("dined is running");
         while Instant::now() < deadline {
-            if child.try_wait().unwrap().is_some() {
+            if let Some(status) = child.try_wait().unwrap() {
                 self.daemon = None;
-                return true;
+                return Some(status);
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        false
+        None
     }
 
     /// dined's process id.

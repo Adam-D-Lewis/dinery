@@ -37,6 +37,8 @@ The first machine stays the fleet's [control plane](control-plane.md): it keeps 
    dine fleet
    ```
 
+`dined` on the new machine restarts once, as a worker. If it was used on its own before and has credentials or other settings of its own, the control plane takes them in ([Importing the old state](control-plane.md#importing-the-old-state)); from then on `dine cred ls` on it lists the control plane's credentials, the same as on every other machine.
+
 **What you should see:** `dine fleet` lists both machines. Signed-in devices show the new machine without signing in again, and **New agent** in the app lets you pick which machine it runs on.
 
 ## Name it

@@ -70,6 +70,12 @@ pub async fn serve(
         };
         req = *request;
     }
+    // After the role the fleet log gave this machine moved, nothing is
+    // answered from the old one while dined restarts.
+    if let Err(e) = d.refuse_while_role_moves(&req) {
+        let message = format!("{e:#}");
+        return write_frame(&mut s, &Response::Error { message }).await;
+    }
     if !authorize(&p, &req, crate::daemon::now()) {
         let message = "not allowed".to_owned();
         return write_frame(&mut s, &Response::Error { message }).await;

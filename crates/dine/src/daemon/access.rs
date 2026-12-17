@@ -51,10 +51,18 @@ impl Daemon {
         // One save at a time: two would share the temporary file, and an
         // older log could land after a newer one.
         let _saving = self.fleet_saving.lock().unwrap();
-        let json = serde_json::to_vec_pretty(&*self.fleet.lock().unwrap())?;
-        write_private(&self.fleet_path, &json)?;
-        self.fleet_changes.send_modify(|v| *v += 1);
-        Ok(())
+        let saved = (|| -> anyhow::Result<()> {
+            let json = serde_json::to_vec_pretty(&*self.fleet.lock().unwrap())?;
+            write_private(&self.fleet_path, &json)?;
+            self.fleet_changes.send_modify(|v| *v += 1);
+            Ok(())
+        })();
+        // Any change of the log can move the control plane (a join, a
+        // claim, a merge, a revoke): dined then restarts in its new role,
+        // never serving the fleet's state from a role it no longer has.
+        // The role is the log's in memory, saved or not.
+        self.check_role();
+        saved
     }
 
     /// Records this machine's current relay in the log when it moved, so
@@ -214,15 +222,26 @@ impl Daemon {
         }
         *self.fleet.lock().unwrap() = fleet;
         // The gateway was a client of the fleet this machine left.
-        if let Some(g) = &self.gateway {
-            let name = self.name();
-            let mut f = self.fleet.lock().unwrap();
-            crate::gateway::admit(&mut f, &self.identity, &g.public(), &name, now())?;
-        }
+        let admitted = match &self.gateway {
+            Some(g) => {
+                let name = self.name();
+                let mut f = self.fleet.lock().unwrap();
+                crate::gateway::admit(&mut f, &self.identity, &g.public(), &name, now())
+            }
+            None => Ok(false),
+        };
+        // Saved, and the role checked, even when the gateway was not let in:
+        // this machine is in the new fleet from here on.
         self.save_fleet()?;
+        admitted?;
         self.enforce_membership();
         tracing::info!("joined the fleet of {}", link.machine.name);
-        self.pull_if_newer(profile_head, link.machine);
+        // A machine that was its own control plane restarts as a worker and
+        // its own profile goes to the control plane first: pulled now, the
+        // fleet's would overwrite it in its old database.
+        if !self.role_changed() {
+            self.pull_if_newer(profile_head, link.machine);
+        }
         Ok(Response::Ok)
     }
 
@@ -311,7 +330,6 @@ impl Daemon {
         if changed {
             self.save_fleet()?;
             self.enforce_membership();
-            self.check_role();
         }
         Ok(())
     }

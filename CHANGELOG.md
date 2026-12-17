@@ -4,6 +4,10 @@ All notable changes to dine are listed here. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+### Fixed
+
+- A machine that joins a fleet with `dine join` restarts as a worker at once. Before, a machine used on its own first kept serving its own credentials (`dine cred ls`, grants, new agents) until its next restart, and its old credentials never reached the control plane.
+
 ## [0.2.1] - 2026-12-16
 
 ### Added
