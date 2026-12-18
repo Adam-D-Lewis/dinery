@@ -76,7 +76,7 @@ import { savedView, saveView, type View } from "./view";
 import { ConnectCallback } from "./connectors";
 import { holdCallback } from "./connectors-view";
 import { announceRoute, swipeCloses, useOnRouteChange } from "./route-change";
-import { appBase, atBase, canonicalUrl, depthOf, formatRoute, parseRoute, underBase, type Bucket, type Nav, type Route } from "./route";
+import { appBase, atBase, canonicalUrl, depthOf, formatRoute, frontDoor, parseRoute, underBase, type Bucket, type Nav, type Route } from "./route";
 import { act, DeleteAgentButton, openShell, shellBlocker, usePaletteActions, type Leaving } from "./lifecycle-menu";
 import { isShell } from "./shells";
 import { ConfirmButton } from "./confirm";
@@ -133,6 +133,13 @@ const TOUR = tourAsked(location.search);
 const TOUR_START = location.href;
 // It opens straight on the tour's first screen, not on the agent list first.
 if (TOUR) history.replaceState(null, "", atBase(tourPath(TOUR.name), BASE) + location.search);
+
+// The orchestrator chat is the front door (route.ts frontDoor): a plain visit to the home address opens it, once, on
+// load; the agent list stays one tap away. Not in the desktop app, which opens on the screen it last showed.
+if (!desktop && !TOUR) {
+	const door = frontDoor(underBase(location.pathname, BASE), location.search, location.hash);
+	if (door) history.replaceState(history.state, "", atBase(door, BASE));
+}
 
 function here(): Route {
 	const path = underBase(location.pathname, BASE);

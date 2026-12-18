@@ -57,7 +57,7 @@ async function run(browserType, device, name) {
 	page.on("console", (m) => m.type() !== "debug" && console.log(`[${name}] console.${m.type()}: ${m.text().slice(0, 300)}`));
 	current = page;
 
-	await page.goto("http://localhost:8080/");
+	await page.goto("http://localhost:8080/?filter=all");
 	await page.locator("[data-device-key]").waitFor();
 	check((await layoutProblems(page)).length === 0, `${name}: sign-in screen layout ${JSON.stringify(await layoutProblems(page))}`);
 	await page.screenshot({ path: `${shots}/${name}-signin.png` });
@@ -117,7 +117,7 @@ async function run(browserType, device, name) {
 		}),
 	);
 	const lanPage = await lanCtx.newPage();
-	await lanPage.goto("http://localhost:8080/");
+	await lanPage.goto("http://localhost:8080/?filter=all");
 	await lanPage.locator(`[data-agent="${agent}"]`).click();
 	const lanPort = lanPage.locator('[data-port="8000"]');
 	await lanPort.waitFor({ timeout: 30_000 });
@@ -169,7 +169,7 @@ async function run(browserType, device, name) {
 
 	// What the agent changed: the sandbox serves a site from /tmp, so its
 	// project has no changes; the screen still shows the push status.
-	await page.goto("http://localhost:8080/");
+	await page.goto("http://localhost:8080/?filter=all");
 	await row.click();
 	await page.getByRole("button", { name: "More" }).click();
 	await page.getByRole("menuitem", { name: "Changes and commits" }).click();
@@ -178,7 +178,7 @@ async function run(browserType, device, name) {
 	check((await layoutProblems(page)).length === 0, `${name}: changes layout ${JSON.stringify(await layoutProblems(page))}`);
 
 	// The agent profile: git identity and instructions for every agent.
-	await page.goto("http://localhost:8080/");
+	await page.goto("http://localhost:8080/?filter=all");
 	await row.waitFor({ timeout: 60_000 });
 	await settings(page, "agent-defaults");
 	await page.getByLabel("Name", { exact: true }).waitFor({ timeout: 30_000 });
@@ -202,7 +202,7 @@ async function run(browserType, device, name) {
 	check((await page.getByLabel("Name", { exact: true }).inputValue()) === who, `${name}: the git identity is saved on the machine`);
 
 	// A reload keeps the sign-in.
-	await page.goto("http://localhost:8080/");
+	await page.goto("http://localhost:8080/?filter=all");
 	await row.waitFor({ timeout: 60_000 });
 	check(true, `${name}: the sign-in survives a reload`);
 	await browser.close();

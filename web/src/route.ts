@@ -142,6 +142,15 @@ export function formatRoute(r: Route): string {
 }
 
 /**
+ * Where the app opens for an address: the orchestrator chat is the front door, so a plain visit to the home address
+ * (no filter, no demo, no notification in the hash) opens it; every other address opens what it names, and the agent
+ * list stays one tap away. Null: stay.
+ */
+export function frontDoor(pathname: string, search: string, hash: string): string | null {
+	return pathname === "/" && search === "" && hash === "" ? "/chat" : null;
+}
+
+/**
  * The address to show in place of `pathname` and `search` when the app says the same screen in other words
  * (/settings is its first section's address, an old address its new one); null when it is already the app's own.
  */

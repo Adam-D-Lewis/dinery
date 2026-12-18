@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appBase, atBase, canonicalUrl, formatRoute, parseRoute, underBase, type Route } from "./route.ts";
+import { appBase, atBase, canonicalUrl, formatRoute, parseRoute, underBase, type Route, frontDoor } from "./route.ts";
 
 const home: Route = { view: { name: "list" }, nav: { kind: "all" }, filter: "all" };
 
@@ -160,4 +160,18 @@ test("a preview's plain address signs in here and keeps its host and path throug
 	assert.deepEqual(parseRoute("/preview-auth", search).view, { name: "preview-auth", host: "3000-k3x9ab2q.preview.example.net", path: "/docs?x=1" });
 	assert.equal(canonicalUrl("/preview-auth", search), null);
 	assert.deepEqual(parseRoute("/preview-auth", "").view, { name: "preview-auth", host: "", path: "/" });
+});
+
+test("the app opens on the chat: only a plain visit to the home address goes there", () => {
+	assert.equal(frontDoor("/", "", ""), "/chat");
+	for (const [path, search, hash] of [
+		["/", "?filter=needs", ""],
+		["/", "?demo=agents", ""],
+		["/", "", "#agent=m1:k3x9ab2q"],
+		["/needs", "", ""],
+		["/a/m1/k3x9ab2q", "", ""],
+		["/chat", "", ""],
+	]) {
+		assert.equal(frontDoor(path, search, hash), null, `${path}${search}${hash}`);
+	}
 });

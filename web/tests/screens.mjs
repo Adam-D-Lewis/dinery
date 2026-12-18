@@ -31,13 +31,13 @@ for (const [i, v] of variants.entries()) {
 	page.on("pageerror", (e) => console.log(`[${v.name}] page error: ${e.message}`));
 	try {
 		// The screen when dine cannot start.
-		await page.goto("http://localhost:8080/");
+		await page.goto("http://localhost:8080/?filter=all");
 		await page.locator("[data-device-key]").waitFor();
 		// Without the service worker, so the cached copy cannot stand in.
 		const errCtx = await browser.newContext({ ...v.device, colorScheme: v.scheme, serviceWorkers: "block" });
 		const errPage = await errCtx.newPage();
 		await errPage.route("**/dine_web_bg*.wasm", (r) => r.abort());
-		await errPage.goto("http://localhost:8080/");
+		await errPage.goto("http://localhost:8080/?filter=all");
 		await errPage.getByText("dine could not start").waitFor();
 		await shot(errPage, v, "error");
 		await errCtx.close();
@@ -46,7 +46,7 @@ for (const [i, v] of variants.entries()) {
 		const emptyCtx = await browser.newContext({ ...v.device, colorScheme: v.scheme, serviceWorkers: "block" });
 		await useMachineConfig(emptyCtx, `${signin}/config-c.json`);
 		const ep = await emptyCtx.newPage();
-		await ep.goto("http://localhost:8080/");
+		await ep.goto("http://localhost:8080/?filter=all");
 		await ep.locator("[data-device-key]").waitFor();
 		await addDevice(ep, signin, "c", `${v.name}-empty`);
 		await ep.getByText("No agents on studio yet").waitFor({ timeout: 60_000 });
