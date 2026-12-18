@@ -31,11 +31,24 @@ impl Daemon {
     /// failing the sandbox later: made for this machine, recently, by a
     /// device of the fleet. The control plane still decides.
     pub(crate) fn check_signed(&self, proof: &GrantProof) -> Result<(), String> {
+        self.signer_of(proof).map(drop)
+    }
+
+    /// On a worker, who signed the request being answered: the device of
+    /// the fleet whose key signed it, or the person its sign-in gateway
+    /// vouched for. The CLI signs with its device key (`dine device key`),
+    /// so what it asks is judged here as the control plane will judge it:
+    /// as that device's. None when the request came unsigned.
+    pub(super) fn signer(&self) -> Option<Principal> {
+        self.signer_of(&current_proof()?).ok().flatten()
+    }
+
+    fn signer_of(&self, proof: &GrantProof) -> Result<Option<Principal>, String> {
         let GrantProof::Signed { signature, request } = proof else {
-            return Ok(());
+            return Ok(None);
         };
         if self.is_control_plane() {
-            return Ok(());
+            return Ok(None);
         }
         let me = self.identity.public().to_string();
         let v = crate::grants::verify(signature, request, &me, super::now_ms())?;
@@ -45,7 +58,13 @@ impl Daemon {
                     .into(),
             );
         }
-        Ok(())
+        Ok(Some(match v.as_user {
+            None => Principal::Client(v.key),
+            Some(email) => match self.profile().users.get(&email) {
+                Some(role) => Principal::User { role: *role, email },
+                None => return Err(format!("{email} may not sign in to this fleet")),
+            },
+        }))
     }
 
     /// Reads, changes and saves the ledger, one change at a time.

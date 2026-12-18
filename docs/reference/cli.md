@@ -278,7 +278,7 @@ Grant any of these to a sandbox with `dine new --cred NAME` or `dine cred grant 
 | `dine revoke ID` | Remove a device or machine from the fleet for good. |
 | `dine device add KEY` | Admit a device by the key its sign-in screen shows. `--name NAME` (default `device`). |
 | `dine device approve CODE` | Let in the device whose sign-in screen shows `CODE` (like `BCDF-GHJK`). |
-| `dine device key` | Sign this machine's CLI in as a device of the fleet, so `--on` and `dine new --cred` on a worker work. Prints the key. |
+| `dine device key` | Sign this machine's CLI in as a device of the fleet, so `--on`, and `dine new --cred` and `dine handoff --cred` on a worker, work. On a worker the CLI then gives what a device may: the fleet's credentials and, when the fleet has one owner, that person's own. Prints the key. |
 | `dine machine show` | This machine's settings for new sandboxes. |
 | `dine machine set` | Change them: `--pi-models FILE` (`-` for stdin, `none`), `--pi-default-model PROVIDER/MODEL`, `--lan-hosts HOSTS`, `--network NAME:wireguard:RANGES` (repeat; `none`), `--sandbox-cpus N` and `--sandbox-memory SIZE` (the size of a new sandbox when `dine new` names none; `none`: half the machine's CPUs, 4 to 16, and a quarter of its memory, 4 to 16 GB), `--control-plane`. [resize.md](../resize.md) |
 | `dine machine rename MACHINE NAME` | Rename a machine everywhere (1 to 32 letters, digits, spaces, dots, dashes and underscores). |

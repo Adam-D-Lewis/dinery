@@ -115,6 +115,7 @@ mod gvisor_e2e;
 mod gvisor_net_e2e;
 mod gws_import;
 mod handoff;
+mod handoff_cred;
 mod handoff_http;
 mod harness;
 mod host_setup;

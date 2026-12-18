@@ -1220,11 +1220,17 @@ impl Daemon {
             } => {
                 let known = self.known_credentials().await?;
                 let chrome = self.chrome_choose_all(&browser_profiles, p).await?;
+                // The CLI signed in as a device asks as that device, whose
+                // credentials (the sole owner's own among them) it may give.
+                let signer = match p {
+                    Principal::Owner => self.signer(),
+                    _ => None,
+                };
                 let (agent, notes) = self.new_workspace(
                     projects,
                     agent,
                     credentials,
-                    p,
+                    signer.as_ref().unwrap_or(p),
                     &known,
                     lifecycle::Extras {
                         files,
