@@ -247,6 +247,12 @@ impl Daemon {
     /// person, or by an older dined. Unprefixed ones stay: their owner may
     /// lend them.
     pub(super) fn foreign_grants(&self, w: &crate::model::Workspace) -> Vec<String> {
+        // A worker keeps the list of people in memory only: until the
+        // control plane's reaches it after a start, it cannot tell whose a
+        // credential is, and taking one back rebuilds the sandbox.
+        if !self.is_control_plane() && !self.profile_from_cp() {
+            return Vec::new();
+        }
         w.policy
             .credentials
             .iter()

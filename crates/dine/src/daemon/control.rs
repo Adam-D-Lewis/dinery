@@ -1082,8 +1082,7 @@ impl Daemon {
         if head.newer_than(&self.profile_head()) {
             self.pull_if_newer(Some(head), m);
         } else {
-            self.cp_profile
-                .store(true, std::sync::atomic::Ordering::SeqCst);
+            self.profile_reached();
         }
     }
 

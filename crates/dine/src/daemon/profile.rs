@@ -393,8 +393,7 @@ impl Daemon {
             other => anyhow::bail!("unexpected reply {other:?}"),
         };
         if !theirs.newer_than(&self.profile()) {
-            self.cp_profile
-                .store(true, std::sync::atomic::Ordering::SeqCst);
+            self.profile_reached();
             return Ok(());
         }
         theirs.validate()?;
@@ -410,9 +409,21 @@ impl Daemon {
         }
         conn.close(0u32.into(), b"synced");
         self.merge_profile(*theirs);
-        self.cp_profile
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.profile_reached();
         Ok(())
+    }
+
+    /// On a worker: the control plane's profile is here, so what a sandbox
+    /// may no longer hold can be judged (`foreign_grants`), and is.
+    pub(super) fn profile_reached(self: &Arc<Self>) {
+        // Once: later changes to the list of people take back on their own
+        // (`start_profile_task`).
+        if !self
+            .cp_profile
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.take_back_foreign();
+        }
     }
 
     /// Fetches machine `m`'s profile in the background when `theirs` says

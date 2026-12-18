@@ -196,6 +196,7 @@ mod stuck;
 mod units;
 mod unknown_request;
 mod update;
+mod update_restart;
 mod usage;
 mod usage_watch;
 mod vault;
