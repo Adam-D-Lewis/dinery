@@ -126,7 +126,7 @@ dine new https://github.com/octocat/Hello-World --agent claude "explain this rep
 | Command | What it does |
 | --- | --- |
 | `dine stop WS` | Stop a sandbox. Its agents resume on `dine start`. |
-| `dine start WS` | Start a stopped sandbox and resume its agents. |
+| `dine start WS` | Start a stopped sandbox and resume its agents; on a running sandbox, start its stopped agents again (`dine kill` stops one). |
 | `dine pause AGENT` | Pause a sandbox to give its memory back, keeping its disk. Takes the sandbox or any agent in it. Refused while an agent works, waits for input or has a terminal attached. It starts again by itself when anything needs it. [pause.md](../pause.md) |
 | `dine rm WS` | Delete a workspace and its sandbox. |
 | `dine set WS` | Resize: `--cpus N`, `--memory SIZE` (steps of 128M), `--disk SIZE` (only grows), `--dry-run`. Says first whether it applies live or restarts the sandbox. [resize.md](../resize.md) |

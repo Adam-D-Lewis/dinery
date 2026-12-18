@@ -28,6 +28,14 @@ test("an agent that already exited offers no stop; a stopped or failed sandbox o
 	assert.deepEqual(ops(row("failed")), ["start", "remove"]);
 });
 
+test("an agent someone stopped in a running sandbox can be started again", () => {
+	const r = row("running", { status: { state: "exited", code: 143 }, stopped: true });
+	assert.deepEqual(ops(r), ["start", "stop", "remove"]);
+	const start = choices(r, "online").find((c) => c.op === "start")!;
+	assert.equal(start.label, "Start agent");
+	assert.equal(start.confirm, false);
+});
+
 test("a sandbox that is being created or restarting can only be deleted", () => {
 	assert.deepEqual(ops(row("creating")), ["remove"]);
 	assert.deepEqual(ops(row("restarting")), ["remove"]);

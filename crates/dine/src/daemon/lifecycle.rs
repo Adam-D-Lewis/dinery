@@ -1070,12 +1070,16 @@ impl Daemon {
     /// `Start`, and `Recover` of a stopped or failed sandbox: answered once
     /// dined shows it starting (or being created), under its lock, so what
     /// a client reads right after is never the state it had before.
+    /// `Start` of a running sandbox starts its stopped agents again.
     pub(super) async fn start(self: &Arc<Self>, id: &WorkspaceId) -> anyhow::Result<Response> {
         self.accepting()?;
+        if self.require(id)?.state == SandboxState::Running {
+            return self.start_stopped_agents(id).await;
+        }
         let startable = |w: &Workspace| match w.state {
             SandboxState::Stopped | SandboxState::Failed => Ok(()),
             s => Err(anyhow::anyhow!(
-                "{id} is {s:?}; only a stopped or failed sandbox can be started"
+                "{id} is {s:?}; only a stopped or failed sandbox, or a running one with a stopped agent, can be started"
             )),
         };
         // Refused at once, without waiting for what holds it now.
@@ -1088,6 +1092,33 @@ impl Daemon {
         if let Some(w) = self.begin_boot(id, Resume::Start)? {
             tokio::spawn(self.clone().bring_up(w, Resume::Start, held));
         }
+        Ok(Response::Ok)
+    }
+
+    /// Starts each agent of running sandbox `id` that was stopped
+    /// (`StopAgent`) again, in its own conversation. Refused when none was.
+    async fn start_stopped_agents(self: &Arc<Self>, id: &WorkspaceId) -> anyhow::Result<Response> {
+        let lock = self.lock_for(id);
+        let _held = lock.lock().await;
+        let (w, msb) = self.running_locked(id).await?;
+        let stopped: Vec<Agent> = w.agents.iter().filter(|a| a.stopped).cloned().collect();
+        anyhow::ensure!(
+            !stopped.is_empty(),
+            "{id} is running and none of its agents is stopped; nothing to start"
+        );
+        let name = id.sandbox_name();
+        for a in &stopped {
+            clear_session(&msb, &name, &w.agent_id(a).to_string()).await?;
+            let started = super::now_ms();
+            self.start_agent(&msb, &w, a, a.launched).await?;
+            self.update(id, |w| {
+                if let Some(b) = w.agents.iter_mut().find(|b| b.index == a.index) {
+                    b.stopped = false;
+                    b.started_again(started);
+                }
+            });
+        }
+        self.start_monitors(id);
         Ok(Response::Ok)
     }
 
@@ -2138,6 +2169,30 @@ echo gone"#;
 /// hide the original where nobody can attach to it.
 pub(super) async fn session_alive(msb: &Backend, sandbox: &str, session: &str) -> bool {
     session_seen(msb, sandbox, session).await == Seen::Alive
+}
+
+/// Frees an exited agent's `session` for a new launch: its server, which
+/// serves the exit until ended, is ended; whatever a gone server left
+/// running is ended, so two harnesses never share one conversation.
+pub(super) async fn clear_session(
+    msb: &Backend,
+    sandbox: &str,
+    session: &str,
+) -> anyhow::Result<()> {
+    let step = match session_seen(msb, sandbox, session).await {
+        Seen::Alive => "end",
+        Seen::Gone | Seen::Orphaned => "reap",
+        Seen::Unknown => {
+            anyhow::bail!("could not see what is left of its session; not starting it twice")
+        }
+    };
+    msb.exec(
+        sandbox,
+        As::Agent,
+        &["dine-guest", "session", step, session],
+    )
+    .await?;
+    Ok(())
 }
 
 /// Why a resume was asked for.

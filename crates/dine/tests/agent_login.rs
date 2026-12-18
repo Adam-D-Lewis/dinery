@@ -1,9 +1,9 @@
 //! Every launch of an agent gets the variables its sandbox was granted,
-//! each holding its placeholder: the first start, another agent in the
-//! running sandbox, the relaunch onto a new dine-guest after dined
-//! updates, and the resume after the sandbox stops and starts. Before,
-//! dined set them once, in msb's saved config (`msb modify --env`), and
-//! launched every agent with none of its own: on
+//! each holding its placeholder: the first start, a start after the agent
+//! was stopped, another agent in the running sandbox, the relaunch onto a
+//! new dine-guest after dined updates, and the resume after the sandbox
+//! stops and starts. Before, dined set them once, in msb's saved config
+//! (`msb modify --env`), and launched every agent with none of its own: on
 //! a fleet machine every Claude Code agent launched after the first had no
 //! `CLAUDE_CODE_OAUTH_TOKEN` and answered "Not logged in".
 //!
@@ -13,7 +13,7 @@
 
 use crate::common;
 use common::fake::{PROMPT, WIDGET, World};
-use dine_proto::AgentId;
+use dine_proto::{AgentId, AgentStatus};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -94,6 +94,38 @@ async fn the_first_launch_gets_the_granted_variables() {
     w.wait_running(&id).await;
     until(&w, "launched", || launches_of(&w, &id) == 1).await;
     assert_logged_in(&w, &id, "first launch");
+}
+
+#[tokio::test]
+async fn an_agent_stopped_then_started_again_is_logged_in() {
+    let w = world(Vec::new());
+    let id = new_claude(&w);
+    w.wait_running(&id).await;
+    until(&w, "launched", || launches_of(&w, &id) == 1).await;
+    w.d.cli(&["kill", &id.to_string()]);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !matches!(w.d.agent(&id).await.1.status, AgentStatus::Exited { .. }) {
+        assert!(Instant::now() < deadline, "{:?}", w.d.agent(&id).await);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Its sandbox runs on; starting it starts its stopped agent.
+    w.d.cli(&["start", &id.workspace.to_string()]);
+    until(&w, "started again", || launches_of(&w, &id) == 2).await;
+    assert_logged_in(&w, &id, "start after stop");
+    let launched = w.launches();
+    assert!(
+        launched.last().unwrap().contains("--resume"),
+        "not resumed in its conversation: {launched:?}"
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let (_, a) = w.d.agent(&id).await;
+        if !matches!(a.status, AgentStatus::Exited { .. }) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "still shown stopped: {a:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 #[tokio::test]

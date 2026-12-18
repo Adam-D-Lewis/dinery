@@ -275,31 +275,27 @@ impl Daemon {
         }
         let msb = self.msb_for(&w)?;
         let (name, session) = (agent.workspace.sandbox_name(), agent.to_string());
-        match (session_seen(&msb, &name, &session).await, why) {
-            // It exited, and its server waits to be ended.
-            (Seen::Alive, Why::Exited) => {
-                msb.exec(
-                    &name,
-                    As::Agent,
-                    &["dine-guest", "session", "end", &session],
-                )
-                .await?;
-            }
-            // Its server is gone: end whatever it left running, so two
-            // harnesses never share one conversation.
-            (Seen::Gone | Seen::Orphaned, Why::Exited) | (Seen::Gone, Why::Lost) => {
-                msb.exec(
-                    &name,
-                    As::Agent,
-                    &["dine-guest", "session", "reap", &session],
-                )
-                .await?;
-            }
-            // Back, or running on where dine cannot reach it: never touched.
-            (Seen::Alive | Seen::Orphaned, Why::Lost) => return Ok(()),
-            (Seen::Unknown, _) => {
-                anyhow::bail!("could not see what is left of its session; not starting it twice")
-            }
+        match why {
+            Why::Exited => super::lifecycle::clear_session(&msb, &name, &session).await?,
+            Why::Lost => match session_seen(&msb, &name, &session).await {
+                // Its server is gone: end whatever it left running, so two
+                // harnesses never share one conversation.
+                Seen::Gone => {
+                    msb.exec(
+                        &name,
+                        As::Agent,
+                        &["dine-guest", "session", "reap", &session],
+                    )
+                    .await?;
+                }
+                // Back, or running on where dine cannot reach it: never touched.
+                Seen::Alive | Seen::Orphaned => return Ok(()),
+                Seen::Unknown => {
+                    anyhow::bail!(
+                        "could not see what is left of its session; not starting it twice"
+                    )
+                }
+            },
         }
         let started = super::now_ms();
         self.start_agent(&msb, &w, &a, a.launched).await?;

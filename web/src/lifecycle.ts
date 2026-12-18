@@ -23,7 +23,7 @@ export interface Choice {
 	busy: boolean;
 }
 
-const BUSY: Record<Op, string> = { stop_agent: "Stopping the agent", stop: "Stopping the sandbox", pause: "Pausing the sandbox", start: "Starting the sandbox", remove: "Deleting the sandbox", remove_agent: "Deleting the agent" };
+const BUSY: Record<Op, string> = { stop_agent: "Stopping the agent", stop: "Stopping the sandbox", pause: "Pausing the sandbox", start: "Starting", remove: "Deleting the sandbox", remove_agent: "Deleting the agent" };
 
 const perAgent = (op: Op): op is "stop_agent" | "remove_agent" => op === "stop_agent" || op === "remove_agent";
 
@@ -71,6 +71,7 @@ export function choices(r: Row, link: Link): Choice[] {
 	const list: Omit<Choice, "disabled" | "busy">[] = [];
 	if (w.state === "running" && live && shell) list.push({ op: "stop_agent", label: "Close shell", detail: "Ends this shell; the sandbox and its agents keep running", confirm: true, ask: "Press again to close the shell" });
 	else if (w.state === "running" && live) list.push({ op: "stop_agent", label: "Stop agent", detail: others ? "Ends this agent; the sandbox and the other agents keep running" : "Ends the agent; the sandbox and its files stay", confirm: true, ask: "Press again to stop the agent" });
+	if (w.state === "running" && !live && r.agent.stopped) list.push({ op: "start", label: "Start agent", detail: "Starts it again in its own conversation", confirm: false, ask: null });
 	if (w.state === "running" && w.pausable) list.push({ op: "pause", label: "Pause sandbox", detail: "Gives its memory back; it comes back on its own when it is opened or messaged", confirm: false, ask: null });
 	if (w.state === "running") list.push({ op: "stop", label: "Stop sandbox", detail: "Shuts it down; Start brings the agents back where they were", confirm: false, ask: null });
 	if (w.state === "stopped" || w.state === "failed") list.push({ op: "start", label: "Start sandbox", detail: "Boots it and resumes its agents", confirm: false, ask: null });

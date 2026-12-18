@@ -15,7 +15,7 @@ import { isShell, shellRequest, shellUnavailable } from "./shells";
 import { Button, Icon, toast } from "./ui";
 
 const ICON: Record<Op, typeof Icon.stop> = { stop_agent: Icon.stop, stop: Icon.power, pause: Icon.pause, start: Icon.play, remove: Icon.trash, remove_agent: Icon.trash };
-const DONE: Record<Op, string> = { stop_agent: "Stopped the agent", stop: "Stopped the sandbox", pause: "Paused the sandbox", start: "Starting the sandbox", remove: "Deleted", remove_agent: "Deleted the agent" };
+const DONE: Record<Op, string> = { stop_agent: "Stopped the agent", stop: "Stopped the sandbox", pause: "Paused the sandbox", start: "Starting", remove: "Deleted", remove_agent: "Deleted the agent" };
 const FAILED: Record<Op, string> = { stop_agent: "The agent did not stop", stop: "The sandbox did not stop", pause: "The sandbox did not pause", start: "The sandbox did not start", remove: "The sandbox was not deleted", remove_agent: "The agent was not deleted" };
 
 /** Runs an action and says how it went; a deleted sandbox sends the user back to the list. */
