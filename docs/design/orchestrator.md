@@ -95,3 +95,5 @@ Known limits that stay: moving the control plane leaves an existing orchestrator
 5. The chat page in the web app, with streaming and proposal cards.
 6. The watch loop and the answer fallback.
 7. The chat as the front door.
+
+All seven are on `main`. Checked end to end on one machine: a real `dined` in LAN-open mode (sandboxes from the test stand-in for msb, with the real `dine-guest` uplink inside), the built web app, headless Chromium. Done there: open `/`, land on the chat, start the orchestrator, send "status?", `dine say` from inside its sandbox, `dine new` on a public repository, `dine stop`, a `dine ask --remove` card approved in the browser, the watch loop's note. The orchestrator's model was not run: the replies were typed through its `dine` command.
