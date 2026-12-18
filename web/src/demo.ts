@@ -10,6 +10,7 @@ import { demoVoiceTunnel } from "./demo-voice.ts";
 import { demoChromeProfiles } from "./demo-chrome-profiles.ts";
 import { demoNotify } from "./demo-notify.ts";
 import { demoArtifacts } from "./demo-artifacts.ts";
+import { demoChat } from "./demo-chat.ts";
 import { demoGithub } from "./demo-github.ts";
 import { demoSchedules } from "./demo-schedules.ts";
 import { DEMO_GOOGLE, DEMO_GOOGLE_SEND, DEMO_PI_MODELS, demoAgents, demoDef } from "./demo-agents.ts";
@@ -1076,6 +1077,8 @@ export class DemoDine {
 		const na = param("newagent");
 		if (na === "slow" && (req.op === "presets" || req.op === "cred_list")) return new Promise<never>(() => {});
 		if (req.op.startsWith("schedule_")) return demoSchedules(req, [...this.states.values()])!;
+		const chat = await demoChat(req);
+		if (chat) return chat;
 		if (req.op === "vitals") {
 			// rack's keeps only 15 minutes.
 			const w = this.states.get(m.id)?.workspaces.find((x) => x.id === req.workspace && x.state === "running");

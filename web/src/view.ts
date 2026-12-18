@@ -38,6 +38,8 @@ export type View =
 	| { name: "artifacts" }
 	| { name: "artifact"; id: string }
 	| { name: "calls" }
+	/** The chat with the person's orchestrator agent (docs/design/orchestrator.md). */
+	| { name: "chat" }
 	| { name: "call"; id: string }
 	| { name: "network" }
 	| { name: "hosts" }
@@ -61,7 +63,7 @@ export function savedView(state: unknown, how: string | undefined): View {
 	if (v.name === "schedules" || v.name === "schedule-new") return { name: v.name };
 	if ((v.name === "schedule" || v.name === "schedule-edit") && typeof v.id === "string") return { name: v.name, id: v.id };
 	if ((v.name === "schedule-run" || v.name === "workflow-run") && typeof v.id === "string" && typeof v.run === "string") return { name: v.name, id: v.id, run: v.run };
-	if (v.name === "workflows" || v.name === "workflow-new" || v.name === "artifacts" || v.name === "calls" || v.name === "network" || v.name === "hosts") return { name: v.name };
+	if (v.name === "workflows" || v.name === "workflow-new" || v.name === "artifacts" || v.name === "calls" || v.name === "chat" || v.name === "network" || v.name === "hosts") return { name: v.name };
 	if ((v.name === "artifact" || v.name === "call") && typeof v.id === "string") return { name: v.name, id: v.id };
 	if ((v.name === "workflow" || v.name === "workflow-edit" || v.name === "workflow-runs") && typeof v.id === "string") return { name: v.name, id: v.id };
 	if (v.name === "config") return configView(v.section, v.machine, v.file, v.off, v.channel) ?? { name: "list" };

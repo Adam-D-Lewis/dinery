@@ -1,0 +1,464 @@
+/* The orchestrator chat (chat-page.tsx): one column of readable width, the
+   owner's bubbles on the right, the orchestrator's answers on the left as plain
+   text on the page, dine's notes small in the middle, and the text box pinned
+   at the bottom. Only the app's tokens, so both themes follow. */
+
+.chat {
+	--chat-col: 46rem;
+	display: flex;
+	flex-direction: column;
+	height: 100vh;
+	height: 100dvh;
+	background: var(--canvas);
+	color: var(--ink);
+}
+
+.chat-top {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--s3);
+	padding: calc(var(--s3) + var(--safe-t, 0px)) calc(var(--s4) + var(--safe-r, 0px)) var(--s3) calc(var(--s4) + var(--safe-l, 0px));
+}
+
+.chat-back {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--s1);
+	min-height: 32px;
+	padding: 0 var(--s2) 0 var(--s1);
+	border-radius: 999px;
+	color: var(--ink-3);
+	font-size: var(--fs-sm);
+	text-decoration: none;
+}
+
+.chat-back:hover {
+	color: var(--ink);
+	background: var(--surface-2);
+}
+
+.chat-who {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--s2);
+	color: var(--ink-3);
+	font-size: var(--fs-sm);
+}
+
+.chat-dot {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: var(--ink-4);
+}
+.chat-dot.is-working,
+.chat-dot.is-starting {
+	background: var(--accent);
+}
+.chat-dot.is-idle {
+	background: var(--ok);
+}
+.chat-dot.is-needs_input {
+	background: var(--needs);
+}
+.chat-dot.is-failed {
+	background: var(--danger);
+}
+
+.chat-scroll {
+	flex: 1;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	padding: var(--s6) calc(var(--s4) + var(--safe-r, 0px)) var(--s6) calc(var(--s4) + var(--safe-l, 0px));
+}
+
+.chat-col {
+	display: flex;
+	flex-direction: column;
+	gap: var(--s5);
+	max-width: var(--chat-col);
+	margin: 0 auto;
+}
+
+.chat-quiet {
+	max-width: var(--chat-col);
+	margin: var(--s10) auto 0;
+	color: var(--ink-3);
+	text-align: center;
+	line-height: 1.6;
+}
+
+/* Said only when loading takes a while, so a quick answer does not flash it. */
+.chat-quiet.is-loading {
+	animation: chat-late 0.01s 0.8s both;
+}
+@keyframes chat-late {
+	from {
+		visibility: hidden;
+	}
+	to {
+		visibility: visible;
+	}
+}
+
+.chat-row {
+	display: flex;
+	min-width: 0;
+}
+.chat-row.from-owner {
+	justify-content: flex-end;
+}
+.chat-row.from-dine {
+	justify-content: center;
+}
+
+.chat-bubble {
+	max-width: min(85%, 36rem);
+	padding: var(--s3) var(--s4);
+	border-radius: 20px 20px 6px 20px;
+	background: var(--surface-3);
+	color: var(--ink);
+	line-height: 1.55;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.chat-row.is-sending .chat-bubble {
+	opacity: 0.6;
+}
+
+/* The orchestrator writes on the page itself, as the big chat apps do: no bubble around a long answer. */
+.chat-answer {
+	min-width: 0;
+	max-width: 100%;
+	line-height: 1.65;
+	overflow-wrap: anywhere;
+}
+.chat-answer > :first-child {
+	margin-top: 0;
+}
+.chat-answer > :last-child {
+	margin-bottom: 0;
+}
+.chat-answer :is(p, ul, ol, pre, table, blockquote) {
+	margin: 0 0 var(--s3);
+}
+.chat-answer :is(ul, ol) {
+	padding-left: 1.4em;
+}
+.chat-answer li + li {
+	margin-top: var(--s1);
+}
+.chat-answer :is(h1, h2, h3, h4) {
+	margin: var(--s5) 0 var(--s2);
+	font-size: var(--fs-md);
+	font-weight: var(--weight-medium);
+}
+.chat-answer :is(strong, b) {
+	font-weight: var(--weight-medium);
+	color: var(--ink);
+}
+.chat-answer a {
+	color: var(--accent-text);
+	text-decoration: underline;
+	text-underline-offset: 2px;
+}
+.chat-answer code {
+	padding: 1px 5px;
+	border-radius: 5px;
+	background: var(--surface-2);
+	font-family: var(--font-mono);
+	font-size: 0.9em;
+}
+.chat-answer pre {
+	padding: var(--s3);
+	border-radius: 10px;
+	background: var(--surface-2);
+	overflow-x: auto;
+}
+.chat-answer pre code {
+	padding: 0;
+	background: none;
+}
+.chat-answer table {
+	display: block;
+	overflow-x: auto;
+	border-collapse: collapse;
+}
+.chat-answer :is(th, td) {
+	padding: var(--s1) var(--s3);
+	border-bottom: 1px solid var(--line);
+	text-align: left;
+}
+.chat-answer blockquote {
+	padding-left: var(--s3);
+	border-left: 3px solid var(--line);
+	color: var(--ink-2);
+}
+
+.chat-system {
+	margin: 0;
+	max-width: 32rem;
+	color: var(--ink-4);
+	font-size: var(--fs-xs);
+	text-align: center;
+	line-height: 1.5;
+}
+
+.chat-typing {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--s3);
+	max-width: 100%;
+	min-width: 0;
+	padding: var(--s2) var(--s4);
+	border-radius: 999px;
+	background: var(--surface-2);
+	color: var(--ink-3);
+	font-size: var(--fs-sm);
+}
+.chat-activity {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.chat-dots {
+	display: inline-flex;
+	gap: 3px;
+	flex: none;
+}
+.chat-dots i {
+	width: 5px;
+	height: 5px;
+	border-radius: 50%;
+	background: currentColor;
+	animation: chat-blink 1.2s infinite ease-in-out;
+}
+.chat-dots i:nth-child(2) {
+	animation-delay: 0.15s;
+}
+.chat-dots i:nth-child(3) {
+	animation-delay: 0.3s;
+}
+@keyframes chat-blink {
+	0%,
+	80%,
+	100% {
+		opacity: 0.25;
+	}
+	40% {
+		opacity: 1;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.chat-dots i {
+		animation: none;
+		opacity: 0.6;
+	}
+}
+
+/* A proposal: a bordered card, never a bubble, so it cannot pass for the orchestrator's own words. */
+.chat-card {
+	width: 100%;
+	max-width: 36rem;
+	padding: var(--s4);
+	border: 1px solid var(--line);
+	border-radius: 14px;
+	background: var(--surface);
+	box-shadow: var(--shadow-1);
+}
+.chat-card.is-pending {
+	border-color: var(--needs-line);
+}
+.chat-card-kicker {
+	margin: 0 0 var(--s2);
+	color: var(--ink-3);
+	font-size: var(--fs-xs);
+	font-weight: var(--weight-medium);
+}
+.chat-card.is-pending .chat-card-kicker {
+	color: var(--needs);
+}
+.chat-card.is-pending.is-danger .chat-card-kicker {
+	color: var(--danger);
+}
+.chat-card-title {
+	margin: 0;
+	font-size: var(--fs-md);
+	font-weight: var(--weight-medium);
+	line-height: 1.55;
+	overflow-wrap: anywhere;
+}
+.chat-val {
+	padding: 1px 5px;
+	border-radius: 5px;
+	background: var(--surface-3);
+	font-family: var(--font-mono);
+	font-size: 0.88em;
+	font-weight: var(--weight-regular);
+}
+.chat-card-where {
+	margin: var(--s1) 0 0;
+	color: var(--ink-3);
+	font-size: var(--fs-sm);
+}
+.chat-card-code,
+.chat-card-prompt pre {
+	margin: var(--s3) 0 0;
+	padding: var(--s3);
+	border-radius: 10px;
+	background: var(--surface-2);
+	font-family: var(--font-mono);
+	font-size: var(--fs-sm);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	max-height: 20rem;
+	overflow-y: auto;
+}
+.chat-card-prompt {
+	margin-top: var(--s3);
+}
+.chat-card-prompt summary {
+	color: var(--accent-text);
+	font-size: var(--fs-sm);
+	cursor: pointer;
+}
+.chat-card-why {
+	margin: var(--s3) 0 0;
+	padding-top: var(--s3);
+	border-top: 1px solid var(--line);
+	color: var(--ink-2);
+	font-size: var(--fs-sm);
+	line-height: 1.55;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.chat-card-why span {
+	color: var(--ink-4);
+}
+.chat-card-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--s2);
+	margin-top: var(--s4);
+}
+.chat-card-state {
+	margin: var(--s3) 0 0;
+	font-size: var(--fs-sm);
+	color: var(--ink-3);
+	overflow-wrap: anywhere;
+}
+.chat-card-state.tone-ok {
+	color: var(--ok);
+}
+.chat-card-state.tone-bad,
+.chat-card-error,
+.chat-compose-error {
+	color: var(--danger);
+}
+.chat-card-state.tone-run {
+	color: var(--accent-text);
+}
+.chat-card-error {
+	margin: var(--s3) 0 0;
+	font-size: var(--fs-sm);
+}
+
+.chat-note-bar {
+	margin: 0;
+	padding: var(--s1) var(--s4);
+	color: var(--ink-4);
+	font-size: var(--fs-xs);
+	text-align: center;
+}
+
+.chat-compose {
+	padding: var(--s2) calc(var(--s4) + var(--safe-r, 0px)) calc(var(--s4) + var(--safe-b, 0px)) calc(var(--s4) + var(--safe-l, 0px));
+}
+.chat-compose-error {
+	max-width: var(--chat-col);
+	margin: 0 auto var(--s2);
+	font-size: var(--fs-sm);
+}
+.chat-compose-box {
+	display: flex;
+	align-items: flex-end;
+	gap: var(--s2);
+	max-width: var(--chat-col);
+	margin: 0 auto;
+	padding: var(--s2) var(--s2) var(--s2) var(--s4);
+	border: 1px solid var(--line);
+	border-radius: 24px;
+	background: var(--surface);
+	box-shadow: var(--shadow-1);
+}
+.chat-compose-box:focus-within {
+	border-color: var(--line-strong);
+}
+.chat-compose-box textarea {
+	flex: 1;
+	min-width: 0;
+	max-height: 10rem;
+	padding: 6px 0;
+	border: 0;
+	outline: none;
+	resize: none;
+	background: transparent;
+	color: var(--ink);
+	font: inherit;
+	font-size: var(--fs-input, var(--fs-md));
+	line-height: 1.5;
+}
+.chat-compose-box textarea::placeholder {
+	color: var(--ink-4);
+}
+.chat-send {
+	display: inline-grid;
+	place-items: center;
+	flex: none;
+	width: 36px;
+	height: 36px;
+	border: 0;
+	border-radius: 50%;
+	background: var(--action);
+	color: var(--action-ink);
+	cursor: pointer;
+}
+.chat-send:disabled {
+	background: var(--surface-3);
+	color: var(--ink-4);
+	cursor: default;
+}
+.chat-send:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: 2px;
+}
+
+.chat-start {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: var(--s4);
+	max-width: 32rem;
+	margin: 12vh auto 0;
+}
+.chat-start h1 {
+	margin: 0;
+	font-size: var(--fs-2xl);
+	font-weight: var(--weight-medium);
+}
+.chat-start p {
+	margin: 0;
+	color: var(--ink-2);
+	line-height: 1.6;
+}
+.chat-start-pick {
+	display: flex;
+	flex-direction: column;
+	gap: var(--s1);
+	width: 100%;
+	max-width: 20rem;
+	color: var(--ink-3);
+	font-size: var(--fs-sm);
+}

@@ -407,6 +407,11 @@ export type Request =
 	| { op: "call_limits_set"; limits: CallLimits }
 	| { op: "call_connect"; key: string }
 	| { op: "call_disconnect" }
+	| { op: "chat_start"; harness: Harness }
+	| { op: "chat_get"; after: number; wait_ms: number | null }
+	| { op: "chat_send"; text: string }
+	| { op: "chat_decide"; id: number; approve: boolean }
+	| { op: "chat_outcome"; id: number; ok: boolean; text: string }
 	| { op: "agent_def_save"; def: AgentDef }
 	| { op: "agent_def_remove"; id: string }
 	| { op: "agent_def_start"; id: string; prompt?: string; files?: Attachment[] }
@@ -440,7 +445,7 @@ export type Response =
 	| { result: "error"; message: string }
 	| { result: "message_queued"; id: number }
 	| { result: "messages"; messages: AgentMessage[] }
-	| { result: "created"; agent: string }
+	| { result: "created"; agent: string; notes?: string[] }
 	| { result: "workspaces"; workspaces: WorkspaceInfo[] }
 	/** The last 15 minutes of a sandbox's readings, oldest first, and when out-of-memory kills happened in them (Unix ms). */
 	| {
@@ -521,6 +526,8 @@ export type Response =
 	| { result: "artifacts"; artifacts: Artifact[] }
 	| { result: "calls"; calls: Call[]; settings?: CallSettings }
 	| { result: "call"; call: Call }
+	| { result: "chat"; items: ChatItem[]; rev: number; orchestrator?: Orchestrator }
+	| { result: "chat_proposal"; proposal?: Proposal }
 	| { result: "artifact"; artifact: Artifact; body: string }
 		| { result: "artifact_bytes"; data: string; size: number; version: string; media?: string }
 	| { result: "chrome_profiles"; profiles: ChromeProfile[]; uses: ProfileUse[] }
@@ -623,6 +630,43 @@ export interface CallSettings {
 	numbers?: string[];
 	limits: CallLimits;
 	editable: boolean;
+}
+
+/** Who said a chat item (dine_proto::chat::Speaker): `dine` is dine itself, a small note. */
+export type Speaker = "owner" | "orchestrator" | "dine";
+
+/** What the orchestrator asks the owner to approve (dine_proto::chat::Proposal): each names one request the app sends. */
+export type Proposal =
+	| { kind: "remove"; workspace: string }
+	| { kind: "grant"; workspace: string; credential: string }
+	/** `machine`: the machine's id or name; absent, the control plane. */
+	| { kind: "new"; projects: ProjectSource[]; harness: Harness; prompt: string; credentials: string[]; machine?: string }
+	| { kind: "answer"; agent: string; text: string };
+
+/** Where a proposal is (dine_proto::chat::Decision). */
+export type Decision = { state: "pending" } | { state: "approved"; at_ms: number } | { state: "declined"; at_ms: number } | { state: "expired" } | { state: "done"; at_ms: number; ok: boolean; text: string };
+
+/** One message or proposal in the orchestrator chat (dine_proto::chat::ChatItem). */
+export interface ChatItem {
+	id: number;
+	/** The chat's revision when it last changed. */
+	rev: number;
+	at_ms: number;
+	from: Speaker;
+	/** The message; for a proposal, the orchestrator's reason. */
+	text: string;
+	proposal?: Proposal;
+	decision?: Decision;
+}
+
+/** The orchestrator as the chat shows it (dine_proto::chat::Orchestrator). */
+export interface Orchestrator {
+	agent: string;
+	harness: Harness;
+	state: SandboxState;
+	status: AgentStatus;
+	/** The last line its terminal shows, while it works. */
+	activity?: string;
 }
 
 /** A custom agent: saved settings a start uses exactly (dine_proto::agents::AgentDef). Only the prompt and files differ per start. */

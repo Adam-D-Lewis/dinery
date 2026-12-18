@@ -1,5 +1,5 @@
 // The app's address for each screen: /r/<repo>, /a/<machine>/<agent>,
-// /settings/<section>, /github/<list>, /workflows/<id>, /artifacts/<id>, /network, /hosts, /device, /profile (the signed-in person), /schedules/<id>/edit and ?filter=needs. One place turns an address into the
+// /settings/<section>, /github/<list>, /workflows/<id>, /artifacts/<id>, /chat, /network, /hosts, /device, /profile (the signed-in person), /schedules/<id>/edit and ?filter=needs. One place turns an address into the
 // screen and back, so Back, Forward, reload and a pasted link all agree.
 
 import { configView, GH_LISTS, ghList, type View } from "./view.ts";
@@ -68,6 +68,7 @@ export function parseRoute(pathname: string, search: string): Route {
 	}
 	if (a === "artifacts" && parts.length === 1) return { ...home, view: { name: "artifacts" } };
 	if (a === "artifacts" && parts.length === 2) return { ...home, view: { name: "artifact", id: b } };
+	if (a === "chat" && parts.length === 1) return { ...home, view: { name: "chat" } };
 	if (a === "calls" && parts.length === 1) return { ...home, view: { name: "calls" } };
 	if (a === "calls" && parts.length === 2) return { ...home, view: { name: "call", id: b } };
 	if (a === "network" && parts.length === 1) return { ...home, view: { name: "network" } };
@@ -119,6 +120,7 @@ export function formatRoute(r: Route): string {
 	if (v.name === "workflows") return "/workflows";
 	if (v.name === "artifacts") return "/artifacts";
 	if (v.name === "artifact") return `/artifacts/${e(v.id)}`;
+	if (v.name === "chat") return "/chat";
 	if (v.name === "calls") return "/calls";
 	if (v.name === "call") return `/calls/${e(v.id)}`;
 	if (v.name === "network") return "/network";

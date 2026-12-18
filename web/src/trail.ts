@@ -6,7 +6,7 @@ import { FIRST_SECTION, sectionOf, type SectionId } from "./settings-sections.ts
 import { ghList, type View } from "./view.ts";
 
 /** What a segment's icon shows: a kind of page, or a Settings section. */
-export type CrumbIcon = "list" | "needs" | "profile" | "host" | "repo" | "hosts" | "repos" | "agent" | "new" | "schedules" | "schedule" | "run" | "edit" | "settings" | "changes" | "file" | "browser" | "sandbox" | "github" | "pull" | "workflows" | "workflow" | "artifacts" | "artifact" | "calls" | "call" | "network" | "device" | SectionId;
+export type CrumbIcon = "list" | "needs" | "profile" | "host" | "repo" | "hosts" | "repos" | "agent" | "new" | "schedules" | "schedule" | "run" | "edit" | "settings" | "changes" | "file" | "browser" | "sandbox" | "github" | "pull" | "workflows" | "workflow" | "artifacts" | "artifact" | "calls" | "call" | "chat" | "network" | "device" | SectionId;
 
 export interface Crumb {
 	label: string;
@@ -96,6 +96,8 @@ export function trail(r: Route, n: Names): [Crumb, ...Crumb[]] {
 			const to = v.name === "call" ? n.call(v.id) : undefined;
 			return v.name === "calls" ? [list] : [list, c(to ? `Call to ${to}` : "Call", "call", at(v))];
 		}
+		case "chat":
+			return [c("Chat", "chat", at(v))];
 		case "network":
 			return [c("Network", "network", at(v))];
 		case "hosts":

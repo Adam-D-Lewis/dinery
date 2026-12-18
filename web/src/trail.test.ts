@@ -50,6 +50,7 @@ const EVERY: Route[] = [
 	at({ name: "artifact", id: "d1" }),
 	at({ name: "calls" }),
 	at({ name: "call", id: "c1" }),
+	at({ name: "chat" }),
 	at({ name: "network" }),
 	at({ name: "hosts" }),
 	at({ name: "device" }),
@@ -156,6 +157,7 @@ test("the tab's title follows the breadcrumb", () => {
 	assert.equal(pageTitle(at({ name: "schedules" }), names), "Schedules · dine");
 	assert.equal(pageTitle(at({ name: "config", section: "credentials" }), names), "Settings / Credentials · dine");
 	assert.equal(pageTitle(at({ name: "profile" }), names), "Profile · dine");
+	assert.equal(pageTitle(at({ name: "chat" }), names), "Chat · dine");
 });
 
 test("a narrow breadcrumb keeps its first and last segments and folds the middle", () => {

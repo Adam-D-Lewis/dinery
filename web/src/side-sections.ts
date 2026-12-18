@@ -7,6 +7,7 @@ export const SIDE_GROUPS = [
 	{
 		label: "Core",
 		sections: [
+			{ id: "chat", title: "Chat" },
 			{ id: "agents", title: "Agents" },
 			{ id: "workflows", title: "Workflows" },
 			{ id: "artifacts", title: "Artifacts" },
@@ -28,6 +29,7 @@ export type SideSectionId = (typeof SIDE_GROUPS)[number]["sections"][number]["id
 /** The sidebar row a screen belongs to, or null for screens outside them (New agent, Settings, Profile).
  * `onHost` is a machine's own list of agents, which sits under Hosts. */
 export function sectionOf(view: View, onHost: boolean): SideSectionId | null {
+	if (view.name === "chat") return "chat";
 	if (view.name === "network") return "network";
 	if (onHost || view.name === "hosts") return "hosts";
 	if (view.name === "list" || view.name === "agent" || view.name === "settings" || view.name === "changes" || view.name === "browser") return "agents";

@@ -33,6 +33,7 @@ import { WorkflowEditPage, WorkflowPage, WorkflowsPage, WorkflowStart } from "./
 import { ArtifactPage, ArtifactsPage } from "./artifact-page";
 import { useArtifacts } from "./artifacts-store";
 import { CallPage, CallsPage } from "./calls-page";
+import { ChatPage } from "./chat-page";
 import { NetworkPage } from "./net-page";
 import { DevicePage } from "./device-page";
 import { useCalls } from "./calls-store";
@@ -94,6 +95,7 @@ import { Dictate } from "./dictate-field";
 
 /** Each sidebar row's icon (Lucide, as everywhere else in the app). */
 const SIDE_ICON: Record<SideSectionId, JSX.Element> = {
+	chat: <Icon.comment />,
 	agents: <Icon.bot />,
 	workflows: <Icon.workflow />,
 	artifacts: <Icon.file />,
@@ -105,6 +107,7 @@ const SIDE_ICON: Record<SideSectionId, JSX.Element> = {
 
 /** The page each sidebar row opens, for the rows that are plain links. */
 const SECTION_VIEW: Record<Exclude<SideSectionId, "agents" | "schedules">, View> = {
+	chat: { name: "chat" },
 	workflows: { name: "workflows" },
 	artifacts: { name: "artifacts" },
 	hosts: { name: "hosts" },
@@ -234,6 +237,8 @@ function App({ dine }: { dine: Dine }) {
 	const denied = [...dine.states.values()].find((m) => m.error?.startsWith("not_listed"))?.error;
 	if (denied) return <NotListed message={denied} />;
 	if (view.name === "preview-auth") return <PreviewAuth dine={dine} host={view.host} path={view.path} />;
+	// The chat is a page of its own: no sidebar or bars, only a quiet link back to the agents.
+	if (view.name === "chat") return <ChatPage dine={dine} />;
 	const open = (machine: string, agent: string) => setView({ name: "agent", machine, agent });
 	/** An agent's row opens the agent; a sandbox's own row its shell, a new one, or Start. */
 	const openRow = (r: Row) => {

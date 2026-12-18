@@ -46,6 +46,7 @@ const ICON: Record<CrumbIcon, (p: { size?: number }) => JSX.Element> = {
 	artifact: Icon.file,
 	calls: Icon.phone,
 	call: Icon.phone,
+	chat: Icon.comment,
 	network: Icon.network,
 };
 

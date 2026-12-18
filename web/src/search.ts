@@ -70,6 +70,7 @@ export const SOURCES: Record<SideSectionId | "pages" | "settings", (s: Sources) 
 		{ key: "schedules", group: "Go to", label: "Schedules", sub: "Work that starts at a time or on a repeat", icon: "clock", to: { view: { name: "schedules" } } },
 		{ key: "schedule-new", group: "Go to", label: "New schedule", sub: "Start an agent at a time or on a repeat", icon: "plus", to: { view: { name: "schedule-new" } } },
 	],
+	chat: () => [{ key: "chat", group: "Go to", label: "Chat", sub: "Talk to the agent that runs your agents", terms: ["orchestrator", "assistant"], icon: "comment", to: { view: { name: "chat" } } }],
 	agents: ({ rows }) => [
 		...rows.map((r) => {
 			const s = status(r);
