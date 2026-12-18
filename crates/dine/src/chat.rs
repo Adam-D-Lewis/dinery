@@ -223,10 +223,14 @@ fn check(p: &Proposal) -> Result<(), String> {
                 return Err(format!("at most {MAX_PROJECTS} repositories"));
             }
             for s in projects {
-                if let ProjectSource::Git { url, .. } = s
-                    && !url.starts_with("https://")
-                {
-                    return Err(format!("{url} is not an https:// git URL"));
+                if let ProjectSource::Git { url, .. } = s {
+                    // No user part: "https://github.com@evil.example/" reads as one host and goes to another.
+                    let host = url
+                        .strip_prefix("https://")
+                        .map(|r| r.split('/').next().unwrap_or(""));
+                    if host.is_none_or(|h| h.is_empty() || h.contains('@')) {
+                        return Err(format!("{url} is not an https:// git URL"));
+                    }
                 }
             }
             if prompt.len() > MAX_PROMPT {

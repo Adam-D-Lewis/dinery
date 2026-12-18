@@ -476,6 +476,7 @@ fn propose(mut a: Args) -> Result<ExitCode, String> {
         Proposal::Answer {
             agent: agent.parse().map_err(|e| format!("{e}"))?,
             text,
+            screen: String::new(),
         }
     } else {
         let harness = Harness::from_cli(&a.take("--agent")?.unwrap_or("claude".into()));

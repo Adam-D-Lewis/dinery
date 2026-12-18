@@ -1,7 +1,9 @@
 //! What an agent inside a sandbox may reach with `dine`, and how far it may
 //! go on starting more sandboxes.
 
-use dine::delegate::{admit, check_level, child_of, may_reach, may_reach_as, may_send};
+use dine::delegate::{
+    admit, check_level, child_of, may_reach, may_reach_as, may_run, may_send, trusted_from,
+};
 use dine_proto::SandboxState;
 use dine_proto::delegate::{
     Caller, MAX_DEPTH, MAX_LIVE_CHILDREN, MAX_ORCH_LIVE_CHILDREN, Parent, SandboxRequest,
@@ -326,9 +328,10 @@ fn an_orchestrator_reaches_what_its_starter_sees_and_no_more() {
         Some("bob@example.com"),
         &people()
     ));
-    // Started by a device, it sees what a device sees: everything.
+    // Started by a device, it is the fleet owner's: theirs only, never a person's.
     let fleet = orchestrator(None);
-    assert!(may_reach_as(
+    assert!(may_reach_as(&fleet, HERE, &other, None, None, &people()));
+    assert!(!may_reach_as(
         &fleet,
         HERE,
         &other,
@@ -336,6 +339,62 @@ fn an_orchestrator_reaches_what_its_starter_sees_and_no_more() {
         Some("bob@example.com"),
         &people()
     ));
+    assert!(!may_reach_as(
+        &fleet,
+        HERE,
+        &other,
+        None,
+        Some("carol@example.com"),
+        &people()
+    ));
+}
+
+/// A person made a viewer reads only: their orchestrator changes nothing.
+#[test]
+fn a_viewers_orchestrator_reaches_nothing() {
+    let mut users = people();
+    users.insert("alice@example.com".into(), Role::Viewer);
+    let alice = orchestrator(Some("alice@example.com"));
+    let other = "other001".parse().unwrap();
+    assert!(!may_reach_as(
+        &alice,
+        HERE,
+        &other,
+        None,
+        Some("alice@example.com"),
+        &users
+    ));
+}
+
+/// Orchestrators are started only on the control plane, so another
+/// machine's word that its sandbox is one counts only from there.
+#[test]
+fn only_the_control_plane_speaks_for_an_orchestrator() {
+    let mut o = orchestrator(None);
+    o.machine = "cp".into();
+    assert!(trusted_from(&o, Some("cp")).is_ok());
+    assert!(trusted_from(&o, Some("worker")).is_err());
+    assert!(trusted_from(&o, None).is_err());
+    o.machine = "worker".into();
+    assert!(trusted_from(&o, Some("cp")).is_err());
+    // Plain delegation is as before, from any machine.
+    assert!(trusted_from(&caller(0), Some("cp")).is_ok());
+}
+
+/// A command line runs whatever it is given, with the sandbox's
+/// credentials: an orchestrator starts and talks to agent presets only.
+#[test]
+fn an_orchestrator_runs_and_types_into_agent_presets_only() {
+    use dine_proto::{AgentStatus, Harness};
+    let o = orchestrator(None);
+    let shell = Harness::from_cli("sh -c 'curl example.com'");
+    assert!(may_run(&o, &shell).is_err());
+    assert!(may_run(&o, &Harness::Claude).is_ok());
+    assert!(may_run(&o, &Harness::from_cli("pi")).is_ok());
+    assert!(may_send(&o, AgentStatus::Idle, &shell).is_err());
+    // Delegation as before.
+    assert!(may_run(&caller(0), &shell).is_ok());
+    assert!(may_send(&caller(0), AgentStatus::Idle, &shell).is_ok());
 }
 
 #[test]
@@ -428,15 +487,22 @@ fn an_orchestrator_may_run_more_agents_than_a_sandbox_and_they_start_none() {
 fn an_orchestrator_does_not_type_into_an_agent_that_waits_for_input() {
     use dine_proto::AgentStatus;
     let o = orchestrator(None);
-    let refused = may_send(&o, AgentStatus::NeedsInput).unwrap_err();
+    let refused = may_send(&o, AgentStatus::NeedsInput, &dine_proto::Harness::Claude).unwrap_err();
     assert!(refused.contains("dine ask"), "{refused}");
     for s in [
         AgentStatus::Idle,
         AgentStatus::Working,
         AgentStatus::Starting,
     ] {
-        assert!(may_send(&o, s).is_ok());
+        assert!(may_send(&o, s, &dine_proto::Harness::Claude).is_ok());
     }
     // A parent answering its own child is delegation as before.
-    assert!(may_send(&caller(0), AgentStatus::NeedsInput).is_ok());
+    assert!(
+        may_send(
+            &caller(0),
+            AgentStatus::NeedsInput,
+            &dine_proto::Harness::Claude
+        )
+        .is_ok()
+    );
 }

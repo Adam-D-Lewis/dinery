@@ -1,6 +1,6 @@
 # The orchestrator: one chat that runs your agents
 
-Status: being built in slices (see [Slices](#slices)). This note records the decisions.
+Status: built (see [Slices](#slices)); reviewed (see [Review](#review)). This note records the decisions.
 
 ## Goal
 
@@ -61,14 +61,30 @@ Threat model: a prompt-injected agent, page or repository (anything the orchestr
 - Its reach is its owner's sandboxes (what the person who started it sees, `profile::owns`), checked on the machine each sandbox runs on, from that machine's own record. It never reaches another orchestrator, and never stops or pauses its own sandbox. It cannot reach another person's agents, change any policy, mount anything, touch credentials or settings. A machine too old to know the `orchestrator` flag gives it no more than any delegating sandbox.
 - Messaging an agent, or adding one to a sandbox, lets the orchestrator use what that sandbox already holds. That is the point of it, and it is limited to its owner's own sandboxes; holding more needs a `grant` proposal.
 - Links in its messages open in the app only when they are an agent's page (`/a/<machine>/<agent>`); it cannot send the owner to another screen of the app filled in by it.
-- `send` to an agent that waits for input is refused, and a message it queued earlier is not typed in while the target waits for input, so it cannot answer a permission prompt by timing.
+- `send` to an agent that waits for input is refused, and a message it queued earlier is not typed in while the target waits for input, so it cannot answer a permission prompt by timing. This rests on the agent's status, which is exact for presets that report it with hooks or OSC 7501 and a guess for those that report terminal activity.
 - It holds no credential but its model sign-in.
 
 The independent security review's findings and what was done about each: [Review](#review).
 
 ## Review
 
-To be filled in after the review.
+An independent review of the whole change (a separate agent, reading the code against the threat model above) found the following. What was done about each:
+
+| # | Finding | Severity | Done |
+| --- | --- | --- | --- |
+| 1 | `dine agent SANDBOX --agent "sh -c ..."` ran any command, with the sandbox's credentials, in every sandbox of the owner; a shell agent also answers a sibling's permission prompt through its session socket | high | An orchestrator starts and types into agent presets only (`delegate::may_run`, `may_send`); it adds agents only to sandboxes it started itself (`orchestrator_may`) |
+| 2 | A compromised worker could say its sandbox is an orchestrator and reach every sandbox of the fleet | high | Another machine's word that a caller is an orchestrator counts only from the control plane, where orchestrators are made (`delegate::trusted_from`, checked in `from_sandbox`) |
+| 3 | A device-started orchestrator reached every person's sandboxes; proposals were not checked against its reach | medium | It reaches the fleet owner's sandboxes only (`owner` none); a viewer's orchestrator reaches nothing; `dine ask` refuses a sandbox it does not reach |
+| 4 | It could start or keep awake a Fly Sprite, which bills while awake | medium | On a Sprite it may only stop or pause (`orchestrator_may`) |
+| 5 | "Needs input" is a guess for harnesses that report status by terminal activity | medium | Kept, and said here: the rule is best effort for those presets (Codex, opencode, aider, amp), which run with their own approvals off |
+| 6 | An answer card did not show what is answered; an approved answer could be held behind an earlier message, and was reported as typed when only queued | medium | `dine ask --answer` needs the agent to wait for input now, and dine puts the agent's screen into the proposal itself (shown as dine's reading); the app sends it only while the agent still waits; a message sent at once is no longer held behind an orchestrator's; the outcome says "sent" |
+| 7 | The owner's message could be typed into the orchestrator's own permission prompt | low | Messages and dine's notes to it go in only while it is idle; the chat says when it waits for input |
+| 8 | Stopping and starting its children got past the limit of 16 | low | `Start` of its own child counts against the limit |
+| 9 | Agents it adds show as started by the owner | low | Not changed: it adds agents only to sandboxes it started, which already show it as their starter |
+| 10 | Flooding the chat with `dine say` pushes old items out of the kept 1000 | low | Not changed: waiting proposals are never dropped, and every decision is also told to the orchestrator and kept in the app's actions |
+| 11 | Remote images in its Markdown load, names can be alike, the prompt of a new agent was folded away, `https://github.com@evil.example/` read as GitHub | low | Only inline images show (cleaned before anything loads); cards name the machine too; the prompt is shown open; git URLs with a user part are refused |
+
+Known limits that stay: moving the control plane leaves an existing orchestrator on the old machine, and a new one can then be started on the new control plane; a removed orchestrator's chat file stays in the data directory.
 
 ## Slices
 

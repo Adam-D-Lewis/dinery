@@ -28,7 +28,7 @@ The same pages as the docs site, in the same sections.
 - [Credentials and connectors](connectors.md), [Cloud accounts](cloud.md), [Kubernetes](kubernetes.md), [SSH keys](ssh-keys.md), [Chrome profiles](browser-profiles.md), [Databases](databases.md), [Credential plug-ins](credential-plugins.md)
 - [Add a second machine](second-machine.md), [Self-host a relay](relay.md), [Self-hosting](self-hosting.md), [Share with other people](users.md)
 - [Voice](voice.md), [Speech services](speech-services.md)
-- [Agents that start agents](delegation.md), [Bare agents](bare.md)
+- [The chat](orchestrator.md), [Agents that start agents](delegation.md), [Bare agents](bare.md)
 - [Send files to an agent](files.md), [Artifacts](artifacts.md), [Notifications](notifications.md), [Phone calls](calls.md)
 - [Pause a sandbox](pause.md), [Resize a sandbox](resize.md), [Resource use](usage.md)
 

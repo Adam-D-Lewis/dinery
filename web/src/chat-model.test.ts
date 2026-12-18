@@ -48,7 +48,7 @@ test("what is sent is what the machine keeps, so its copy settles the one shown;
 
 const studio: MachineInfo = { id: "m-studio", name: "studio", relay: "" };
 const hub: MachineInfo = { id: "m-hub", name: "hub", relay: "" };
-const sandbox = (id: string, name: string, agents: string[] = [id]): WorkspaceInfo => ({ id, name, agents: agents.map((a) => ({ id: a }) as AgentInfo) }) as WorkspaceInfo;
+const sandbox = (id: string, name: string, agents: string[] = [id]): WorkspaceInfo => ({ id, name, agents: agents.map((a) => ({ id: a, status: { state: a.endsWith(".1") ? "needs_input" : "idle" } }) as AgentInfo) }) as WorkspaceInfo;
 const places: Place[] = [
 	{ machine: studio, workspace: sandbox("k3x9ab2q", "app", ["k3x9ab2q", "k3x9ab2q.1"]) },
 	{ machine: hub, workspace: sandbox("p7q8r9s0", "docs") },
@@ -56,11 +56,13 @@ const places: Place[] = [
 const fleet = { places, machines: [studio, hub], controlPlane: hub };
 
 test("a proposal card says what approving does in fixed words, naming the sandbox from the app's own list", () => {
-	assert.equal(plain(cardOf({ kind: "remove", workspace: "k3x9ab2q" }, fleet).title), "Delete sandbox k3x9ab2q (app) and everything in it");
-	assert.equal(plain(cardOf({ kind: "grant", workspace: "k3x9ab2q", credential: "github" }, fleet).title), "Give sandbox k3x9ab2q (app) the credential github");
-	const answer = cardOf({ kind: "answer", agent: "k3x9ab2q.1", text: "yes, run it" }, fleet);
-	assert.equal(plain(answer.title), "Type this into agent k3x9ab2q.1 (app), which waits for input:");
+	assert.equal(plain(cardOf({ kind: "remove", workspace: "k3x9ab2q" }, fleet).title), "Delete sandbox k3x9ab2q (app, on studio) and everything in it");
+	assert.equal(plain(cardOf({ kind: "grant", workspace: "k3x9ab2q", credential: "github" }, fleet).title), "Give sandbox k3x9ab2q (app, on studio) the credential github");
+	const answer = cardOf({ kind: "answer", agent: "k3x9ab2q.1", text: "yes, run it", screen: "Run npm install?\n1. Yes  2. No" }, fleet);
+	assert.equal(plain(answer.title), "Type this into agent k3x9ab2q.1 (app, on studio), which waits for input:");
 	assert.deepEqual(answer.block, { kind: "code", text: "yes, run it" });
+	// What it is answering, as dine read the agent's screen, not as the orchestrator tells it.
+	assert.equal(answer.screen, "Run npm install?\n1. Yes  2. No");
 });
 
 test("a sandbox the app does not know is said to be unknown, whatever the orchestrator calls it", () => {
@@ -178,4 +180,13 @@ test("a link to any other page of the app is no link: the orchestrator cannot se
 	for (const href of ["/a/m1/k3x9ab2q", "https://github.com/example/app", "mailto:alice@example.com"]) {
 		assert.equal(strayLink(href, origin), false, href);
 	}
+});
+
+test("an answer goes in only while the agent still waits for input, as the app sees it", () => {
+	const got = approvalOf({ kind: "answer", agent: "k3x9ab2q", text: "y" }, fleet);
+	assert.ok("error" in got && /no longer waits/.test(got.error), JSON.stringify(got));
+});
+
+test("an orchestrator waiting for input says so instead of looking idle", () => {
+	assert.equal(typingOf({ agent: "o", harness: { kind: "claude" }, state: "running", status: { state: "needs_input" } } as never), "Waits for input in its sandbox");
 });

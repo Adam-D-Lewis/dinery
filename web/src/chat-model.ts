@@ -61,6 +61,8 @@ export type Part = string | { value: string };
 /** What a proposal card shows: its sentence, where a new agent runs, and the prompt or the exact answer it would type. */
 export interface Card {
 	title: Part[];
+	/** For an answer: the agent's screen when the orchestrator asked, as dine read it. */
+	screen?: string;
 	where?: string;
 	block?: { kind: "prompt" | "code"; text: string };
 }
@@ -105,7 +107,7 @@ function list(items: Part[][]): Part[] {
 export function cardOf(p: Proposal, fleet: Fleet): Card {
 	const sandbox = (id: string, agent?: string): Part[] => {
 		const at = placeOf(fleet, id, agent);
-		return [{ value: agent ?? id }, ` (${at ? at.workspace.name : UNKNOWN})`];
+		return [{ value: agent ?? id }, ` (${at ? `${at.workspace.name}, on ${at.machine.name}` : UNKNOWN})`];
 	};
 	switch (p.kind) {
 		case "remove":
@@ -113,7 +115,7 @@ export function cardOf(p: Proposal, fleet: Fleet): Card {
 		case "grant":
 			return { title: ["Give sandbox ", ...sandbox(p.workspace), " the credential ", { value: p.credential }] };
 		case "answer":
-			return { title: ["Type this into agent ", ...sandbox(workspaceOfAgent(p.agent), p.agent), ", which waits for input:"], block: { kind: "code", text: p.text } };
+			return { title: ["Type this into agent ", ...sandbox(workspaceOfAgent(p.agent), p.agent), ", which waits for input:"], block: { kind: "code", text: p.text }, ...(p.screen ? { screen: p.screen } : {}) };
 		case "new": {
 			const on: Part[] = p.projects.length ? [" on ", ...list(p.projects.map(projectWords))] : [" in an empty sandbox"];
 			const creds: Part[] = p.credentials.length ? [" with credentials ", ...p.credentials.flatMap((c, i): Part[] => (i ? [", ", { value: c }] : [{ value: c }]))] : [" with no credentials"];
@@ -137,6 +139,8 @@ export function approvalOf(p: Proposal, fleet: Fleet): { machine: MachineInfo; r
 	const at = placeOf(fleet, workspace, agent);
 	if (!at) return { error: `Sandbox ${workspace} is not in your list of sandboxes; nothing was sent.` };
 	const machine = at.machine;
+	// An answer typed into an agent that moved on would land in whatever it shows now.
+	if (p.kind === "answer" && at.workspace.agents.find((a) => a.id === p.agent)?.status?.state !== "needs_input") return { error: `Agent ${p.agent} no longer waits for input; nothing was sent.` };
 	switch (p.kind) {
 		case "remove":
 			return { machine, req: { op: "remove", workspace: p.workspace } };
@@ -160,7 +164,7 @@ function doneText(p: Proposal, r: Response): string {
 		case "grant":
 			return `Gave sandbox ${p.workspace} the credential ${p.credential}.`;
 		case "answer":
-			return `Typed the answer into agent ${p.agent}.`;
+			return `Sent the answer to agent ${p.agent}.`;
 		case "new":
 			return r.result === "created" ? `Started agent ${r.agent}.` : "Started the agent.";
 	}
@@ -228,6 +232,7 @@ const TYPING_MAX = 100;
 /** The typing indicator's line: the orchestrator's live activity while it works, on one short line; null when it is not working. */
 export function typingOf(o: Orchestrator | undefined): string | null {
 	if (o?.status.state === "starting") return "Starting";
+	if (o?.status.state === "needs_input") return "Waits for input in its sandbox";
 	if (o?.status.state !== "working") return null;
 	const line = (o.activity ?? "").replace(/\s+/g, " ").trim();
 	if (!line) return "Working";

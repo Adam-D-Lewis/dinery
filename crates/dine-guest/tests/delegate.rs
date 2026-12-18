@@ -1041,7 +1041,8 @@ fn ask_proposes_a_typed_request_and_prints_its_id() {
         vec![SandboxRequest::Ask {
             proposal: Proposal::Answer {
                 agent: "k3x9ab2q.1".parse().unwrap(),
-                text: "2".into()
+                text: "2".into(),
+                screen: String::new(),
             },
             why: String::new(),
         }]

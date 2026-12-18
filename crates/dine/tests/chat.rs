@@ -122,6 +122,7 @@ fn the_orchestrator_cannot_propose_anything_about_its_own_sandbox() {
         Proposal::Answer {
             agent: format!("{ME}.1").parse().unwrap(),
             text: "1".into(),
+            screen: String::new(),
         },
     ] {
         assert!(log.propose(p, "", &ws(ME), 1).is_err());
@@ -155,6 +156,8 @@ fn proposals_with_bad_fields_are_refused() {
         new("file:///etc", &[]),
         new("https://github.com/example/app", &["bad name"]),
         new("https://github.com/example/app", &[""]),
+        // Reads as GitHub, goes elsewhere.
+        new("https://github.com@evil.example/x/y", &[]),
         Proposal::Grant {
             workspace: ws("k3x9ab2q"),
             credential: "a/b".into(),
@@ -162,6 +165,7 @@ fn proposals_with_bad_fields_are_refused() {
         Proposal::Answer {
             agent: "k3x9ab2q".parse().unwrap(),
             text: "".into(),
+            screen: String::new(),
         },
     ] {
         assert!(log.propose(bad.clone(), "", &ws(ME), 1).is_err(), "{bad:?}");

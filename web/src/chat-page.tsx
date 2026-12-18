@@ -209,9 +209,26 @@ function ChatRow({ dine, cp, item, fleet }: { dine: Dine; cp: MachineInfo; item:
 	);
 }
 
+/**
+ * `html` with links into the app other than an agent's page shown as their text (chat-model's strayLink), and every
+ * image not inline shown as its alt text: an image from an address would tell that address the owner read this. Done
+ * in an inert template, so nothing loads before it is cleaned.
+ */
+function inertHtml(html: string): string {
+	const t = document.createElement("template");
+	t.innerHTML = html;
+	for (const a of [...t.content.querySelectorAll("a[href]")]) {
+		if (strayLink(a.getAttribute("href") ?? "", location.origin)) a.replaceWith(document.createTextNode(a.textContent ?? ""));
+	}
+	for (const img of [...t.content.querySelectorAll("img")]) {
+		if (!/^data:image\//i.test(img.getAttribute("src") ?? "")) img.replaceWith(document.createTextNode(img.getAttribute("alt") ?? ""));
+	}
+	return t.innerHTML;
+}
+
 /** The orchestrator's words as Markdown (the app's sanitising renderer); its links to agents open their pages here. */
 function Answer({ text }: { text: string }) {
-	const html = useMemo(() => renderMarkdown(text), [text]);
+	const html = useMemo(() => inertHtml(renderMarkdown(text)), [text]);
 	const onClick = (e: MouseEvent) => {
 		const a = (e.target as Element | null)?.closest?.("a");
 		const path = appLink(a?.getAttribute("href") ?? null);
@@ -219,14 +236,7 @@ function Answer({ text }: { text: string }) {
 		e.preventDefault();
 		goToPath(path);
 	};
-	const ref = useRef<HTMLDivElement>(null);
-	// Links into the app other than an agent's page are shown as their text only (chat-model's strayLink).
-	useLayoutEffect(() => {
-		for (const a of [...(ref.current?.querySelectorAll("a[href]") ?? [])]) {
-			if (strayLink(a.getAttribute("href") ?? "", location.origin)) a.replaceWith(document.createTextNode(a.textContent ?? ""));
-		}
-	}, [html]);
-	return <div ref={ref} class="chat-answer" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
+	return <div class="chat-answer" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 /** A card's sentence: fixed words as text, the proposal's own values set apart. */
@@ -288,8 +298,14 @@ function ProposalCard({ dine, cp, item, fleet }: { dine: Dine; cp: MachineInfo; 
 				</p>
 				{card.where && <p class="chat-card-where">{card.where}</p>}
 				{card.block?.kind === "code" && <pre class="chat-card-code">{card.block.text}</pre>}
+				{card.screen && (
+					<details class="chat-card-prompt" open>
+						<summary>What its screen showed when this was asked, as dine read it</summary>
+						<pre>{card.screen}</pre>
+					</details>
+				)}
 				{card.block?.kind === "prompt" && (
-					<details class="chat-card-prompt">
+					<details class="chat-card-prompt" open>
 						<summary>The prompt it starts with</summary>
 						<pre>{card.block.text}</pre>
 					</details>

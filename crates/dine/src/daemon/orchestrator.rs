@@ -258,7 +258,8 @@ impl Daemon {
             );
         }
         let from = p.email().unwrap_or_else(|| "owner".into());
-        self.queue_message(&agent, text, &from, None)?;
+        // Never typed into a prompt of its own: the owner answers that in its sandbox.
+        self.queue_from(&agent, text, &from, true)?;
         self.chats
             .with(&w.id, |l| l.post(Speaker::Owner, text, super::now_ms()))?
             .map_err(anyhow::Error::msg)?;
@@ -420,7 +421,7 @@ impl Daemon {
                 return;
             }
             let note = crate::orchestrate::note(&watch.pending);
-            match self.queue_message(&agent, &note, "dine", None) {
+            match self.queue_from(&agent, &note, "dine", true) {
                 Ok(id) => {
                     watch.queued = Some(id);
                     watch.pending.clear();
@@ -493,7 +494,7 @@ impl Daemon {
     /// Queues a note from dine for the orchestrator's agent.
     fn tell_orchestrator(&self, w: &Workspace, text: &str) {
         let Some(a) = w.agents.first() else { return };
-        if let Err(e) = self.queue_message(&w.agent_id(a), text, "dine", None) {
+        if let Err(e) = self.queue_from(&w.agent_id(a), text, "dine", true) {
             tracing::warn!("{}: telling the orchestrator: {e:#}", w.id);
         }
     }
@@ -517,13 +518,42 @@ impl Daemon {
     }
 
     /// `dine ask`: a proposal in the chat, for the owner to approve.
-    pub(super) fn chat_ask(
-        &self,
+    /// The sandbox it names must be one the orchestrator reaches (its
+    /// owner's, never another orchestrator); an answer goes only to an agent
+    /// that waits for input, with its screen as dine reads it.
+    pub(super) async fn chat_ask(
+        self: &Arc<Self>,
         caller: &Caller,
-        proposal: Proposal,
+        mut proposal: Proposal,
         why: &str,
     ) -> anyhow::Result<Response> {
         let w = self.caller_chat(caller)?;
+        if let Some(ws) = proposal.workspace()
+            && *ws != w.id
+            && !self
+                .fleet_delegates(caller)
+                .await
+                .iter()
+                .any(|d| d.id == *ws)
+        {
+            anyhow::bail!("no sandbox {ws} of your owner");
+        }
+        if let Proposal::Answer { agent, screen, .. } = &mut proposal {
+            let show = dine_proto::delegate::SandboxRequest::Show {
+                agent: agent.clone(),
+                lines: 30,
+            };
+            match Box::pin(self.sandbox_request(caller, show, true)).await? {
+                Response::Screen { status, text, .. } => {
+                    anyhow::ensure!(
+                        status == dine_proto::AgentStatus::NeedsInput,
+                        "{agent} does not wait for input now: send it a message with dine send instead"
+                    );
+                    *screen = text;
+                }
+                other => anyhow::bail!("unexpected reply {other:?}"),
+            }
+        }
         let id = self
             .chats
             .with(&w.id, |l| l.propose(proposal, why, &w.id, super::now_ms()))?

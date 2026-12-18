@@ -12,8 +12,12 @@ use dine_proto::{SandboxState, WorkspaceId};
 /// Grandchildren belong to the child that started them.
 pub fn may_reach(c: &Caller, here: &str, id: &WorkspaceId, parent: Option<&Parent>) -> bool {
     let itself = here == c.machine && *id == c.workspace;
-    let child = parent.is_some_and(|p| p.machine == c.machine && p.agent.workspace == c.workspace);
-    itself || child
+    itself || is_child(c, parent)
+}
+
+/// Whether a sandbox whose record names `parent` is a child `c` started.
+pub fn is_child(c: &Caller, parent: Option<&Parent>) -> bool {
+    parent.is_some_and(|p| p.machine == c.machine && p.agent.workspace == c.workspace)
 }
 
 /// Where a new child sits: its depth, and the levels its own agents may start.
@@ -125,18 +129,53 @@ pub fn may_reach_as(
     if !c.orchestrator {
         return false;
     }
-    // What the person who started it sees: their own, and for an owner-role
-    // person also the fleet owner's; started by a device, everything.
+    // What the person who started it owns: their own, and for an owner-role
+    // person also the fleet owner's. Started by a device, it is the fleet
+    // owner's: theirs only, never a person's. A viewer changes nothing.
     match &c.owner {
-        None => true,
-        Some(email) => dine_proto::profile::owns(users, email, owner),
+        None => owner.is_none(),
+        Some(email) => {
+            let viewer = dine_proto::profile::normalize_email(email)
+                .ok()
+                .and_then(|e| users.get(&e).copied())
+                == Some(dine_proto::profile::Role::Viewer);
+            !viewer && dine_proto::profile::owns(users, email, owner)
+        }
     }
 }
 
 /// Whether `c` may type into an agent with status `s`.
-pub fn may_send(c: &Caller, s: dine_proto::AgentStatus) -> Result<(), String> {
+pub fn may_send(
+    c: &Caller,
+    s: dine_proto::AgentStatus,
+    harness: &dine_proto::Harness,
+) -> Result<(), String> {
+    may_run(c, harness)?;
     if c.orchestrator && s == dine_proto::AgentStatus::NeedsInput {
         return Err("that agent waits for input (a permission prompt or a question): what you type could answer it, so ask the owner with dine ask --answer instead".into());
     }
     Ok(())
+}
+
+/// Whether `c` may start an agent running `harness`.
+/// A command line runs whatever it is given with the sandbox's
+/// credentials, so an orchestrator uses agent presets only.
+pub fn may_run(c: &Caller, harness: &dine_proto::Harness) -> Result<(), String> {
+    match (c.orchestrator, harness) {
+        (true, dine_proto::Harness::Command { .. }) => Err(
+            "an orchestrator starts and talks to agent presets only (claude, codex, pi, ...), never a command line".into(),
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// Whether another machine's word about its sandbox `c` holds, given the
+/// fleet's control plane.
+/// Orchestrators are started on the control plane only, so a caller that
+/// says it is one counts only when that machine says so.
+pub fn trusted_from(c: &Caller, control_plane: Option<&str>) -> Result<(), String> {
+    match !c.orchestrator || control_plane == Some(c.machine.as_str()) {
+        true => Ok(()),
+        false => Err("only the control plane speaks for an orchestrator".into()),
+    }
 }

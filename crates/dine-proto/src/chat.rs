@@ -55,7 +55,15 @@ pub enum Proposal {
         machine: Option<String>,
     },
     /// Type `text` into an agent that waits for input (`send_message`).
-    Answer { agent: AgentId, text: String },
+    Answer {
+        agent: AgentId,
+        text: String,
+        /// The end of the agent's screen when the orchestrator asked, as
+        /// dine read it (whatever the orchestrator sent is replaced), so the
+        /// owner sees what they are answering.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        screen: String,
+    },
 }
 
 impl Proposal {

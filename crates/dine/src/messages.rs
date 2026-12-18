@@ -33,11 +33,12 @@ pub fn ready_for(
     since: Option<u64>,
     now_ms: u64,
 ) -> bool {
-    let held = status == AgentStatus::NeedsInput
-        && inbox
-            .iter()
-            .find(|m| m.delivered_ms.is_none())
-            .is_some_and(|m| m.idle_only);
+    // A message sent to go in at once is the next one (`next`).
+    let first = inbox
+        .iter()
+        .find(|m| m.now && m.delivered_ms.is_none())
+        .or_else(|| inbox.iter().find(|m| m.delivered_ms.is_none()));
+    let held = status == AgentStatus::NeedsInput && first.is_some_and(|m| m.idle_only);
     !held && ready(status, since, now_ms)
 }
 
@@ -281,6 +282,12 @@ mod tests {
         // Once it went in, the owner's next message may answer.
         v[0].delivered_ms = Some(2_000);
         assert!(ready_for(&v, AgentStatus::NeedsInput, Some(0), 5_000));
+        // The owner's answer sent at once goes in first, held behind nothing.
+        let mut v = inbox(1);
+        v[0].idle_only = true;
+        push(&mut v, "1", "owner", 1_000, None, true).unwrap();
+        assert!(ready_for(&v, AgentStatus::NeedsInput, Some(0), 5_000));
+        assert_eq!(next(&v, 5_000, true, false), Some(2));
         // Without one waiting, waiting for input is ready as before.
         assert!(ready_for(
             &inbox(1),

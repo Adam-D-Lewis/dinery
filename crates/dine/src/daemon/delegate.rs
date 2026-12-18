@@ -8,7 +8,9 @@
 
 use super::{Daemon, now_ms};
 use crate::client::Client;
-use crate::delegate::{admit, child_of, is_live, may_reach_as, may_send};
+use crate::delegate::{
+    admit, child_of, is_child, is_live, may_reach_as, may_run, may_send, trusted_from,
+};
 use crate::model::clip;
 use crate::net;
 use crate::sandbox::As;
@@ -191,10 +193,18 @@ impl Daemon {
                 "this agent may not start other agents: its custom agent definition does not allow it"
             );
         }
+        if let SandboxRequest::New { agent, .. } | SandboxRequest::AddAgent { agent, .. } = &req {
+            may_run(caller, &agent.harness).map_err(anyhow::Error::msg)?;
+        }
         if let Some(ws) = &target
             && !self.reachable_here(caller, ws)?
         {
             return self.elsewhere(caller, ws, req, origin).await;
+        }
+        if caller.orchestrator
+            && let Some(w) = target.as_ref().and_then(|ws| self.get(ws))
+        {
+            self.orchestrator_may(caller, &w, &req)?;
         }
         // An orchestrator stops, pauses or starts any sandbox but its own.
         if let (Some(ws), true) = (&target, caller.orchestrator)
@@ -256,7 +266,18 @@ impl Daemon {
                 Ok(Response::Ok)
             }
             SandboxRequest::Stop { workspace } => self.stop(&workspace).await,
-            SandboxRequest::Start { workspace } => self.start(&workspace).await,
+            SandboxRequest::Start { workspace } => {
+                // A stopped child counts again once it runs.
+                if origin && caller.orchestrator {
+                    let child = |d: &Delegate| is_child(caller, d.parent.as_ref());
+                    let all = self.fleet_delegates(caller).await;
+                    if all.iter().any(|d| d.id == workspace && child(d)) {
+                        let live = all.iter().filter(|d| child(d) && is_live(d.state)).count();
+                        child_of(caller, live).map_err(anyhow::Error::msg)?;
+                    }
+                }
+                self.start(&workspace).await
+            }
             SandboxRequest::StopAgent { agent } => self.stop_agent(&agent).await,
             SandboxRequest::Interrupt { agent } => self.interrupt(&agent).await,
             // The chat is kept where the orchestrator runs.
@@ -264,7 +285,7 @@ impl Daemon {
                 anyhow::bail!("the chat is kept on the orchestrator's own machine")
             }
             SandboxRequest::Say { text } => self.chat_say(caller, &text),
-            SandboxRequest::Ask { proposal, why } => self.chat_ask(caller, proposal, &why),
+            SandboxRequest::Ask { proposal, why } => self.chat_ask(caller, proposal, &why).await,
             SandboxRequest::Notify {
                 title,
                 text,
@@ -353,6 +374,36 @@ impl Daemon {
         }
     }
 
+    /// What an orchestrator may not do to sandbox `w` here, which it
+    /// reaches: add an agent to a sandbox it did not start (it may hold more
+    /// than the default credentials), or wake a Fly Sprite, which costs
+    /// money while it runs (it may stop or pause one).
+    fn orchestrator_may(
+        &self,
+        caller: &Caller,
+        w: &crate::model::Workspace,
+        req: &SandboxRequest,
+    ) -> anyhow::Result<()> {
+        let mine = is_child(caller, w.parent.as_ref());
+        if matches!(req, SandboxRequest::AddAgent { .. }) && !mine {
+            anyhow::bail!(
+                "you add agents only to sandboxes you started; start a new one with dine new, or ask the owner"
+            );
+        }
+        if !w.place.is_here()
+            && !matches!(
+                req,
+                SandboxRequest::Stop { .. } | SandboxRequest::Pause { .. }
+            )
+        {
+            anyhow::bail!(
+                "{} is a Fly Sprite, which costs money while it runs: only the owner starts or uses it",
+                w.id
+            );
+        }
+        Ok(())
+    }
+
     /// Whether `caller` may reach sandbox `w` here: its children, or for
     /// an orchestrator, its owner's sandboxes, never another orchestrator.
     fn sandbox_reaches(&self, caller: &Caller, me: &str, w: &crate::model::Workspace) -> bool {
@@ -411,11 +462,7 @@ impl Daemon {
             .await
             .iter()
             // Its own children: an orchestrator lists others' too.
-            .filter(|d| {
-                d.parent.as_ref().is_some_and(|p| {
-                    p.machine == caller.machine && p.agent.workspace == caller.workspace
-                }) && is_live(d.state)
-            })
+            .filter(|d| is_child(caller, d.parent.as_ref()) && is_live(d.state))
             .count();
         child_of(caller, live).map_err(anyhow::Error::msg)?;
         let me = self.identity.public().to_string();
@@ -638,6 +685,8 @@ impl Daemon {
         if sender.map(|k| k.to_string()).as_deref() != Some(caller.machine.as_str()) {
             anyhow::bail!("a machine speaks only for its own sandboxes");
         }
+        let cp = self.control_plane().map(|m| m.id);
+        trusted_from(&caller, cp.as_deref()).map_err(anyhow::Error::msg)?;
         self.sandbox_request(&caller, request, false).await
     }
 
@@ -751,7 +800,7 @@ impl Daemon {
         if a.stopped || matches!(a.status, dine_proto::AgentStatus::Exited { .. }) {
             anyhow::bail!("{agent} has exited; start another with dine agent");
         }
-        may_send(caller, a.status).map_err(anyhow::Error::msg)?;
+        may_send(caller, a.status, &a.harness).map_err(anyhow::Error::msg)?;
         // An orchestrator's message goes in only while the agent is idle.
         self.queue_from(agent, text, &from, caller.orchestrator)?;
         Ok(Response::Ok)
