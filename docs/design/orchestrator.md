@@ -25,7 +25,7 @@ What it does on its own (checked in `crate::delegate`, refused otherwise):
 | --- | --- | --- |
 | `dine ls` | every sandbox of its owner on every machine: state, agents, status and since when, the screen's last line, stalls, unpushed work, pause, CPU, work left running | its owner's sandboxes |
 | `dine show AGENT` | an agent's status and the end of its screen | its owner's |
-| `dine new`, `dine agent` | start an agent, with the machine's default credentials only, never on a Fly Sprite | any machine of the fleet |
+| `dine new`, `dine agent` | start an agent, with the machine's default credentials only, never on a Fly Sprite; at most 16 of its own running | any machine of the fleet |
 | `dine send AGENT` | a follow-up, typed in when the agent is idle | its owner's, not while the agent waits for an answer |
 | `dine pause`, `dine stop`, `dine start`, `dine kill`, `dine interrupt` | pause or stop a sandbox, start it again, stop one agent, press Esc | its owner's |
 | `dine say` | a message in the chat | its own chat |
@@ -51,14 +51,16 @@ A full page in the web app at `/chat`: messages as bubbles, the owner's on the r
 
 ## The watch loop
 
-Every 20 s the control plane lists the owner's sandboxes on every machine and compares with the last look (`orchestrator::events`, pure and tested): an agent finished its turn, started waiting for input, stalled, exited, or its sandbox failed. New events are batched into one message for the orchestrator ("dine: k3x9ab2q (app) finished its turn; ..."), queued like any message, at most one waiting at a time, so a busy fleet costs it one turn per batch, not one per event. The first look after `dined` starts only records. The orchestrator decides what to tell the owner.
+Every 20 s the control plane lists the owner's sandboxes on every machine and compares with the last look (`crate::orchestrate::events`, pure and tested): an agent finished a turn (working then idle, or idle since a later time), started waiting for input, stalled, exited, or its sandbox failed. Agents that appeared since the last look are recorded, not told. New events are batched into one message for the orchestrator ("dine: k3x9ab2q (app) finished its turn; ..."), queued like any message, at most one waiting at a time, so a busy fleet costs it one turn per batch, not one per event. The first look after `dined` starts only records. The orchestrator decides what to tell the owner.
 
 ## Security
 
 Threat model: a prompt-injected agent, page or repository (anything the orchestrator reads) tries to make it delete work, grant credentials or approve a prompt.
 
 - Everything destructive, granting or answering is a proposal, and only the owner's app acts on one (above). A proposal is shown from its fields, not from text the orchestrator wrote.
-- Its reach is its owner's sandboxes, checked on the machine each sandbox runs on, from that machine's own record. It cannot reach another person's agents, change any policy, mount anything, touch credentials or settings.
+- Its reach is its owner's sandboxes (what the person who started it sees, `profile::owns`), checked on the machine each sandbox runs on, from that machine's own record. It never reaches another orchestrator, and never stops or pauses its own sandbox. It cannot reach another person's agents, change any policy, mount anything, touch credentials or settings. A machine too old to know the `orchestrator` flag gives it no more than any delegating sandbox.
+- Messaging an agent, or adding one to a sandbox, lets the orchestrator use what that sandbox already holds. That is the point of it, and it is limited to its owner's own sandboxes; holding more needs a `grant` proposal.
+- Links in its messages open in the app only when they are an agent's page (`/a/<machine>/<agent>`); it cannot send the owner to another screen of the app filled in by it.
 - `send` to an agent that waits for input is refused, and a message it queued earlier is not typed in while the target waits for input, so it cannot answer a permission prompt by timing.
 - It holds no credential but its model sign-in.
 

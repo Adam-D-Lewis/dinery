@@ -96,6 +96,10 @@ pub struct Workspace {
     /// Levels of agents its agents may start; 0 (the default) means none.
     #[serde(default)]
     pub delegate: u8,
+    /// Its owner's orchestrator (docs/design/orchestrator.md): its agents
+    /// reach every sandbox of its owner, and it keeps a chat.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub orchestrator: bool,
     /// A bare sandbox: none of the owner's agent profile (`dine_proto::bare`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bare: Option<dine_proto::bare::Bare>,
@@ -437,6 +441,7 @@ impl Workspace {
             new_rules: self.new_rules_since.is_some(),
             new_rules_wait: self.new_rules_wait.clone(),
             delegate: self.delegate,
+            orchestrator: self.orchestrator,
             bare: self.bare,
             oom: self.oom.clone(),
             signin: self.signin.as_ref().map(|s| s.name.clone()),

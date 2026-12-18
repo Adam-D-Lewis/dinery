@@ -16,6 +16,8 @@ pub const OFF: u8 = 0;
 pub const MAX_DEPTH: u8 = 2;
 /// Children one sandbox may have running at once, across the fleet.
 pub const MAX_LIVE_CHILDREN: usize = 4;
+/// Agents an orchestrator may have running at once, across the fleet.
+pub const MAX_ORCH_LIVE_CHILDREN: usize = 16;
 /// The most terminal text `Show` returns.
 pub const MAX_SHOW_BYTES: usize = 256 * 1024;
 /// Where `dine` inside a sandbox finds the uplink.
@@ -126,6 +128,25 @@ pub enum SandboxRequest {
     CallGet { id: String },
     /// This sandbox's calls, newest first. Replies `Calls`.
     CallList,
+    /// The orchestrator says something in its chat (`dine say`). Replies `Ok`.
+    Say { text: String },
+    /// The orchestrator asks the owner to approve something it may not do
+    /// itself (`dine ask`). Replies `ChatAsked`.
+    Ask {
+        proposal: crate::chat::Proposal,
+        #[serde(default)]
+        why: String,
+    },
+    /// The orchestrator pauses one of its owner's sandboxes. Replies `Ok`.
+    Pause { workspace: WorkspaceId },
+    /// The orchestrator stops one of its owner's sandboxes. Replies `Ok`.
+    Stop { workspace: WorkspaceId },
+    /// The orchestrator starts one of its owner's sandboxes. Replies `Ok`.
+    Start { workspace: WorkspaceId },
+    /// The orchestrator stops one agent. Replies `Ok`.
+    StopAgent { agent: AgentId },
+    /// The orchestrator presses Esc in an agent's terminal. Replies `Ok`.
+    Interrupt { agent: AgentId },
 }
 
 /// Which sandbox a request comes from, as its own machine vouches for it.
@@ -143,6 +164,12 @@ pub struct Caller {
     /// (`WorkspaceInfo::delegate`). Missing means 0: nothing.
     #[serde(default)]
     pub delegate: u8,
+    /// Its owner's orchestrator: it reaches every sandbox of its owner, not
+    /// only its children, and may pause, stop and start them
+    /// (docs/design/orchestrator.md). Missing means false, so a machine
+    /// that does not know it gives it no more than any sandbox.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub orchestrator: bool,
 }
 
 /// Who started a sandbox that an agent started.
@@ -168,6 +195,19 @@ pub struct Delegate {
     pub agents: Vec<AgentInfo>,
     /// None for the asking sandbox itself.
     pub parent: Option<Parent>,
+    /// For an orchestrator: why and since when dine paused it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<crate::Paused>,
+    /// For an orchestrator: its latest CPU and memory reading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vitals: Option<crate::Vitals>,
+    /// For an orchestrator: what its idle agents left running, as "agent
+    /// has work running: pid command line".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
+    /// For an orchestrator: the credentials it holds, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credentials: Vec<String>,
 }
 
 /// One request up the pipe, numbered so replies can come back in any order.

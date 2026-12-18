@@ -66,6 +66,7 @@ fn workspace(agents: Vec<Agent>) -> Workspace {
         new_rules_since: None,
         new_rules_wait: None,
         delegate: 0,
+        orchestrator: false,
         bare: None,
         oom: None,
         oom_seen: None,

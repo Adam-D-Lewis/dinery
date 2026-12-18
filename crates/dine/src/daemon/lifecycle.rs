@@ -110,6 +110,8 @@ pub(super) struct Extras {
     pub sign_in: bool,
     /// Here, or on a Fly.io Sprite.
     pub place: dine_proto::Place,
+    /// Its owner's orchestrator (`Request::ChatStart`).
+    pub orchestrator: bool,
 }
 
 /// A new Sprite's memory unless the asker chose one, and the most it may
@@ -164,6 +166,7 @@ impl Daemon {
             resume,
             sign_in,
             place,
+            orchestrator,
         } = extras;
         // The backend it will run on: a Sprite only when Sprites are on
         // here, and never for an agent's own child (each Sprite made uses
@@ -480,6 +483,7 @@ impl Daemon {
             new_rules_since: None,
             new_rules_wait: None,
             delegate,
+            orchestrator,
             bare,
             oom: None,
             oom_seen: None,

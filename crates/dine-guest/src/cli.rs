@@ -33,6 +33,16 @@ pub const USAGE: &str = "dine inside a sandbox: delegate work to agents in new s
                              outcome, the transcript and the recording link
   dine call show ID | dine call list
 
+Only your owner's orchestrator (docs/design/orchestrator.md):
+  dine ls [--json]           every sandbox of your owner, on every machine
+  dine say \"text\"            a message in your owner's chat (- reads stdin)
+  dine ask --remove SANDBOX | --grant CRED --to SANDBOX
+          | --new [REPO...] [--agent A] [--cred C]... [--machine M] \"prompt\"
+          | --answer AGENT \"text\"   [--why \"reason\"]
+                             ask the owner to approve it in the chat; prints
+                             its id, and the owner's answer comes as a message
+  dine pause|stop|start SANDBOX, dine kill|interrupt AGENT
+
 new, ls, show, wait, send and agent work only where the sandbox's owner turned on
 \"Allow agents to start other agents\"; notify, artifact and call work everywhere.
 REPO is an https:// git URL. --agent takes a preset id (claude, codex, ...)
@@ -84,6 +94,13 @@ fn run(args: &[&str]) -> Result<ExitCode, String> {
             created(ask(&req)?)
         }
         "ls" => match ask(&SandboxRequest::List)? {
+            Response::Delegates { delegates } if a.switch("--json") => {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&delegates).map_err(|e| e.to_string())?
+                );
+                Ok(ExitCode::SUCCESS)
+            }
             Response::Delegates { mut delegates } => {
                 // This sandbox first, then its children by id.
                 delegates
@@ -165,6 +182,33 @@ fn run(args: &[&str]) -> Result<ExitCode, String> {
                 other => unexpected(other),
             }
         }
+        "say" => {
+            let text = match a.rest.as_slice() {
+                [t] if t == "-" => read_stdin()?,
+                [t] => t.clone(),
+                _ => return Err("usage: dine say \"text\" (- reads it from stdin)".into()),
+            };
+            ok(ask(&SandboxRequest::Say { text })?)
+        }
+        "ask" => propose(a),
+        "pause" | "stop" | "start" => {
+            let workspace: WorkspaceId = match a.rest.as_slice() {
+                [ws] => ws.parse().map_err(|e| format!("{e}"))?,
+                _ => return Err(format!("usage: dine {cmd} SANDBOX")),
+            };
+            ok(ask(&match *cmd {
+                "pause" => SandboxRequest::Pause { workspace },
+                "stop" => SandboxRequest::Stop { workspace },
+                _ => SandboxRequest::Start { workspace },
+            })?)
+        }
+        "kill" | "interrupt" => {
+            let agent = one_agent(&a.rest, &format!("dine {cmd} AGENT"))?;
+            ok(ask(&match *cmd {
+                "kill" => SandboxRequest::StopAgent { agent },
+                _ => SandboxRequest::Interrupt { agent },
+            })?)
+        }
         "artifact" => artifact(a),
         "call" => call(a),
         "help" | "--help" | "-h" => {
@@ -192,9 +236,12 @@ impl Args {
             match *a {
                 // The terminal is never attached from inside a sandbox.
                 "--no-attach" => {}
-                "--email" | "--push" | "--no-wait" => switches.push(a.to_string()),
+                "--email" | "--push" | "--no-wait" | "--json" | "--new" => {
+                    switches.push(a.to_string())
+                }
                 "--agent" | "-a" | "--machine" | "--lines" | "--timeout" | "--title" | "--to"
-                | "--business" | "--for" | "--source" => {
+                | "--business" | "--for" | "--source" | "--why" | "--cred" | "--remove"
+                | "--grant" | "--answer" => {
                     let v = it.next().ok_or_else(|| format!("{a} needs a value"))?;
                     let name = if *a == "-a" { "--agent" } else { a };
                     flags.push((name.to_owned(), v.to_string()));
@@ -214,6 +261,19 @@ impl Args {
 
     fn switch(&self, name: &str) -> bool {
         self.switches.iter().any(|s| s == name)
+    }
+
+    /// Every value of a flag that may be given more than once.
+    fn take_all(&mut self, name: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        self.flags.retain(|(n, v)| {
+            let hit = n == name;
+            if hit {
+                found.push(v.clone());
+            }
+            !hit
+        });
+        found
     }
 
     fn take(&mut self, name: &str) -> Result<Option<String>, String> {
@@ -368,6 +428,76 @@ fn send_part(upload: &str, part: u32, at: &std::path::Path, size: u64) -> Result
         }
     }
     Ok(())
+}
+
+fn read_stdin() -> Result<String, String> {
+    let mut t = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut t)
+        .map_err(|e| format!("reading stdin: {e}"))?;
+    Ok(t)
+}
+
+fn ok(r: Response) -> Result<ExitCode, String> {
+    match r {
+        Response::Ok => Ok(ExitCode::SUCCESS),
+        other => unexpected(other),
+    }
+}
+
+const ASK_USAGE: &str = "usage: dine ask --remove SANDBOX | --grant CRED --to SANDBOX | --new [REPO...] [--agent A] [--cred C]... [--machine M] \"prompt\" | --answer AGENT \"text\"   [--why \"reason\"]";
+
+/// `dine ask`: one proposal for the owner to approve in the chat.
+fn propose(mut a: Args) -> Result<ExitCode, String> {
+    use dine_proto::chat::Proposal;
+    let why = a.take("--why")?.unwrap_or_default();
+    let remove = a.take("--remove")?;
+    let grant = a.take("--grant")?;
+    let to = a.take("--to")?;
+    let answer = a.take("--answer")?;
+    let new = a.switch("--new");
+    let kinds = [remove.is_some(), grant.is_some(), answer.is_some(), new];
+    if kinds.iter().filter(|k| **k).count() != 1 {
+        return Err(ASK_USAGE.into());
+    }
+    let ws = |s: &str| s.parse::<WorkspaceId>().map_err(|e| format!("{e}"));
+    let proposal = if let Some(w) = remove {
+        Proposal::Remove { workspace: ws(&w)? }
+    } else if let Some(credential) = grant {
+        let to = to.ok_or(ASK_USAGE)?;
+        Proposal::Grant {
+            workspace: ws(&to)?,
+            credential,
+        }
+    } else if let Some(agent) = answer {
+        let text = match a.rest.as_slice() {
+            [t] => t.clone(),
+            _ => return Err(ASK_USAGE.into()),
+        };
+        Proposal::Answer {
+            agent: agent.parse().map_err(|e| format!("{e}"))?,
+            text,
+        }
+    } else {
+        let harness = Harness::from_cli(&a.take("--agent")?.unwrap_or("claude".into()));
+        let credentials = a.take_all("--cred");
+        let machine = a.take("--machine")?;
+        let (projects, prompt) = split_new_args(std::mem::take(&mut a.rest));
+        Proposal::New {
+            projects,
+            harness,
+            prompt: prompt.ok_or(ASK_USAGE)?,
+            credentials,
+            machine,
+        }
+    };
+    match ask(&SandboxRequest::Ask { proposal, why })? {
+        Response::ChatAsked { id } => {
+            println!("{id}");
+            eprintln!("waiting for the owner in the chat; their answer comes to you as a message");
+            Ok(ExitCode::SUCCESS)
+        }
+        other => unexpected(other),
+    }
 }
 
 fn created(r: Response) -> Result<ExitCode, String> {

@@ -5,7 +5,7 @@
 //! this does not.
 
 use super::Daemon;
-use crate::messages::{in_turn, mark_read, next, push, ready};
+use crate::messages::{in_turn, mark_read, next, push, ready_for};
 use dine_proto::{AgentId, AgentMessage, AgentStatus, SandboxState};
 use std::sync::Arc;
 use std::time::Duration;
@@ -42,6 +42,18 @@ impl Daemon {
         not_before_ms: Option<u64>,
         now_too: bool,
     ) -> anyhow::Result<u64> {
+        self.queue_with(agent, text, from, not_before_ms, now_too, false)
+    }
+
+    fn queue_with(
+        &self,
+        agent: &AgentId,
+        text: &str,
+        from: &str,
+        not_before_ms: Option<u64>,
+        now_too: bool,
+        idle_only: bool,
+    ) -> anyhow::Result<u64> {
         let w = self.require(&agent.workspace)?;
         let a = w
             .agents
@@ -56,11 +68,29 @@ impl Daemon {
         self.update(&agent.workspace, |w| {
             if let Some(a) = w.agents.iter_mut().find(|a| a.index == agent.index) {
                 queued = push(&mut a.inbox, text, from, now, not_before_ms, now_too);
+                // Marked under the same lock, before any delivery sees it.
+                if let (Ok(id), true) = (&queued, idle_only)
+                    && let Some(m) = a.inbox.iter_mut().find(|m| m.id == *id)
+                {
+                    m.idle_only = true;
+                }
             }
         });
         let id = queued.map_err(anyhow::Error::msg)?;
         tracing::info!("{agent}: message {id} from {from} queued");
         Ok(id)
+    }
+
+    /// `queue_message`; with `idle_only`, typed in only while the agent is
+    /// idle, never while it waits for input (an orchestrator's message).
+    pub(super) fn queue_from(
+        &self,
+        agent: &AgentId,
+        text: &str,
+        from: &str,
+        idle_only: bool,
+    ) -> anyhow::Result<u64> {
+        self.queue_with(agent, text, from, None, false, idle_only)
     }
 
     pub(super) fn agent_messages(&self, agent: &AgentId) -> anyhow::Result<Vec<AgentMessage>> {
@@ -120,7 +150,7 @@ impl Daemon {
                     // A stalled agent is not stopped by dine: what its
                     // owner sends with `now` reaches it.
                     && a.unseen_since.is_none();
-                let ready = ready(a.status, a.since, now);
+                let ready = ready_for(&inbox, a.status, a.since, now);
                 let in_turn = in_turn(a.status, a.since, &a.turns);
                 let Some(id) = next(&inbox, now, ready, in_turn).filter(|_| can) else {
                     continue;

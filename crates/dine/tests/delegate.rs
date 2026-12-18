@@ -1,9 +1,13 @@
 //! What an agent inside a sandbox may reach with `dine`, and how far it may
 //! go on starting more sandboxes.
 
-use dine::delegate::{admit, check_level, child_of, may_reach};
+use dine::delegate::{admit, check_level, child_of, may_reach, may_reach_as, may_send};
 use dine_proto::SandboxState;
-use dine_proto::delegate::{Caller, MAX_DEPTH, MAX_LIVE_CHILDREN, Parent, SandboxRequest};
+use dine_proto::delegate::{
+    Caller, MAX_DEPTH, MAX_LIVE_CHILDREN, MAX_ORCH_LIVE_CHILDREN, Parent, SandboxRequest,
+};
+use dine_proto::profile::Role;
+use std::collections::BTreeMap;
 
 const HERE: &str = "machine-a";
 const THERE: &str = "machine-b";
@@ -17,7 +21,25 @@ fn allowed(depth: u8, delegate: u8) -> Caller {
         depth,
         owner: None,
         delegate,
+        orchestrator: false,
     }
+}
+
+/// An orchestrator: its owner's, `owner` the person's email when one started it.
+fn orchestrator(owner: Option<&str>) -> Caller {
+    Caller {
+        owner: owner.map(str::to_owned),
+        orchestrator: true,
+        ..allowed(0, 1)
+    }
+}
+
+fn people() -> BTreeMap<String, Role> {
+    BTreeMap::from([
+        ("alice@example.com".to_owned(), Role::Member),
+        ("bob@example.com".to_owned(), Role::Member),
+        ("carol@example.com".to_owned(), Role::Owner),
+    ])
 }
 
 fn caller(depth: u8) -> Caller {
@@ -236,4 +258,185 @@ fn a_new_sandbox_is_not_allowed_to_delegate_unless_asked() {
         panic!("{r:?}")
     };
     assert_eq!(delegate, 0);
+}
+
+#[test]
+fn an_orchestrator_reaches_every_sandbox_of_its_owner_on_any_machine() {
+    let alice = orchestrator(Some("alice@example.com"));
+    let other = "other001".parse().unwrap();
+    for machine in [HERE, THERE] {
+        assert!(may_reach_as(
+            &alice,
+            machine,
+            &other,
+            None,
+            Some("alice@example.com"),
+            &people()
+        ));
+        // Started by some other sandbox of hers.
+        let p = started_by(THERE, "sibling1");
+        assert!(may_reach_as(
+            &alice,
+            machine,
+            &other,
+            Some(&p),
+            Some("alice@example.com"),
+            &people()
+        ));
+    }
+}
+
+#[test]
+fn an_orchestrator_never_reaches_another_persons_sandboxes() {
+    let alice = orchestrator(Some("alice@example.com"));
+    let other = "other001".parse().unwrap();
+    assert!(!may_reach_as(
+        &alice,
+        HERE,
+        &other,
+        None,
+        Some("bob@example.com"),
+        &people()
+    ));
+    // Nobody's (the fleet owner's) is not hers either.
+    assert!(!may_reach_as(&alice, HERE, &other, None, None, &people()));
+    // A person no longer listed reaches nothing, not even her own.
+    let gone = orchestrator(Some("dave@example.com"));
+    assert!(!may_reach_as(
+        &gone,
+        HERE,
+        &other,
+        None,
+        Some("dave@example.com"),
+        &people()
+    ));
+}
+
+#[test]
+fn an_orchestrator_reaches_what_its_starter_sees_and_no_more() {
+    let other = "other001".parse().unwrap();
+    // An owner-role person sees the fleet owner's sandboxes and their own.
+    let carol = orchestrator(Some("carol@example.com"));
+    assert!(may_reach_as(&carol, HERE, &other, None, None, &people()));
+    assert!(!may_reach_as(
+        &carol,
+        HERE,
+        &other,
+        None,
+        Some("bob@example.com"),
+        &people()
+    ));
+    // Started by a device, it sees what a device sees: everything.
+    let fleet = orchestrator(None);
+    assert!(may_reach_as(
+        &fleet,
+        HERE,
+        &other,
+        None,
+        Some("bob@example.com"),
+        &people()
+    ));
+}
+
+#[test]
+fn a_sandbox_that_is_no_orchestrator_reaches_only_its_children_whoever_owns_them() {
+    let me = Caller {
+        owner: Some("alice@example.com".into()),
+        ..caller(0)
+    };
+    let other = "other001".parse().unwrap();
+    assert!(!may_reach_as(
+        &me,
+        HERE,
+        &other,
+        None,
+        Some("alice@example.com"),
+        &people()
+    ));
+    let child = started_by(HERE, "parent01");
+    assert!(may_reach_as(
+        &me,
+        HERE,
+        &other,
+        Some(&child),
+        Some("alice@example.com"),
+        &people()
+    ));
+}
+
+fn orchestrator_requests() -> Vec<SandboxRequest> {
+    let ws: dine_proto::WorkspaceId = "other001".parse().unwrap();
+    let agent: dine_proto::AgentId = "other001".parse().unwrap();
+    vec![
+        SandboxRequest::Say { text: "hi".into() },
+        SandboxRequest::Ask {
+            proposal: dine_proto::chat::Proposal::Remove {
+                workspace: ws.clone(),
+            },
+            why: String::new(),
+        },
+        SandboxRequest::Pause {
+            workspace: ws.clone(),
+        },
+        SandboxRequest::Stop {
+            workspace: ws.clone(),
+        },
+        SandboxRequest::Start { workspace: ws },
+        SandboxRequest::StopAgent {
+            agent: agent.clone(),
+        },
+        SandboxRequest::Interrupt { agent },
+    ]
+}
+
+#[test]
+fn only_an_orchestrator_may_chat_propose_pause_stop_or_start() {
+    for req in orchestrator_requests() {
+        // Allowed to delegate as far as any sandbox may: still refused.
+        assert!(admit(&caller(0), &req).is_err(), "{req:?}");
+        assert!(admit(&orchestrator(None), &req).is_ok(), "{req:?}");
+    }
+    // And it may delegate.
+    for req in delegation_requests() {
+        assert!(admit(&orchestrator(None), &req).is_ok(), "{req:?}");
+    }
+}
+
+/// A machine that does not know orchestrators sends no flag: none.
+#[test]
+fn a_caller_that_does_not_say_is_no_orchestrator() {
+    let c: Caller = serde_json::from_str(
+        r#"{"machine":"machine-a","workspace":"parent01","depth":0,"owner":null,"delegate":1}"#,
+    )
+    .unwrap();
+    assert!(!c.orchestrator);
+    assert!(admit(&c, &SandboxRequest::Say { text: "hi".into() }).is_err());
+}
+
+#[test]
+fn an_orchestrator_may_run_more_agents_than_a_sandbox_and_they_start_none() {
+    let o = orchestrator(None);
+    let child = child_of(&o, MAX_LIVE_CHILDREN).unwrap();
+    assert_eq!((child.depth, child.delegate), (1, 0));
+    assert!(child_of(&o, MAX_ORCH_LIVE_CHILDREN - 1).is_ok());
+    assert!(child_of(&o, MAX_ORCH_LIVE_CHILDREN).is_err());
+}
+
+/// Typing into an agent that waits for input could approve its permission
+/// prompt or answer its question: that is for the owner to approve.
+#[test]
+fn an_orchestrator_does_not_type_into_an_agent_that_waits_for_input() {
+    use dine_proto::AgentStatus;
+    let o = orchestrator(None);
+    let refused = may_send(&o, AgentStatus::NeedsInput).unwrap_err();
+    assert!(refused.contains("dine ask"), "{refused}");
+    for s in [
+        AgentStatus::Idle,
+        AgentStatus::Working,
+        AgentStatus::Starting,
+    ] {
+        assert!(may_send(&o, s).is_ok());
+    }
+    // A parent answering its own child is delegation as before.
+    assert!(may_send(&caller(0), AgentStatus::NeedsInput).is_ok());
 }

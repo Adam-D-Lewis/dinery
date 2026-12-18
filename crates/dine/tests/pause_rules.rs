@@ -398,3 +398,15 @@ fn the_last_activity_survives_a_restart_through_the_agents_status_changes() {
     assert_eq!(last_active(Some(7000), [Some(2000)], born), 7000);
     assert_eq!(last_active(None, [None], born), born);
 }
+
+/// The orchestrator answers the chat at any time: idle is its normal state,
+/// so it is never paused for that. Memory or a person may still pause it.
+#[test]
+fn an_orchestrator_is_never_paused_for_being_idle() {
+    let mut w = sandbox(&[claude("idle")]);
+    w.orchestrator = true;
+    let why = check(&facts(&w), PauseReason::Idle).unwrap_err();
+    assert!(why.contains("orchestrator"), "{why}");
+    assert_eq!(check(&facts(&w), PauseReason::Memory), Ok(()));
+    assert_eq!(check(&facts(&w), PauseReason::Asked), Ok(()));
+}

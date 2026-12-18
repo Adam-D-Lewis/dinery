@@ -97,3 +97,21 @@ fn a_domain_or_sandbox_that_is_not_one_is_refused() {
         assert!(!guide(&h, args), "{args:?}");
     }
 }
+
+/// Only the owner's orchestrator gets the orchestration guide, and a
+/// sandbox that stops being one loses it.
+#[test]
+fn the_orchestration_guide_is_written_only_for_an_orchestrator() {
+    let h = home("orchestrate");
+    let path = |place: &str| h.join(place).join("dine-orchestrate/SKILL.md");
+    assert!(guide(&h, &["--orchestrator"]));
+    for place in PLACES {
+        let text = std::fs::read_to_string(path(place)).unwrap();
+        assert!(text.starts_with("---\nname: dine-orchestrate\n"), "{text}");
+        assert!(text.contains("dine ask"), "{text}");
+    }
+    assert!(guide(&h, &[]));
+    for place in PLACES {
+        assert!(!path(place).exists(), "{place}");
+    }
+}

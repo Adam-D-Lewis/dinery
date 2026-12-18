@@ -99,6 +99,10 @@ fn delegate(id: &str, machine: &str, parent: Option<&str>, a: AgentInfo) -> Dele
             agent: p.parse().unwrap(),
             depth: 1,
         }),
+        paused: None,
+        vitals: None,
+        left: vec![],
+        credentials: vec![],
     }
 }
 
@@ -927,4 +931,187 @@ fn artifact_publish_refuses_an_image_outside_the_documents_folder_and_sends_noth
         assert!(server.join().unwrap().is_empty(), "{name}");
         let _ = std::fs::remove_file(dir.join("dined.sock"));
     }
+}
+
+/// Runs `dine <args>` and returns what the fake dined got, checking it succeeded.
+fn asked(name: &str, args: &[&str], reply: Response) -> (Vec<SandboxRequest>, String) {
+    let dir = tmpdir(name);
+    let server = fake_dined(&dir, vec![reply]);
+    let out = dine(&dir, args);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    (server.join().unwrap(), text(&out.stdout))
+}
+
+#[test]
+fn say_puts_a_message_in_the_orchestrator_chat() {
+    let (got, _) = asked(
+        "say",
+        &["say", "Two agents work: k3x9ab2q and p7m2c8rd."],
+        Response::Ok,
+    );
+    assert_eq!(
+        got,
+        vec![SandboxRequest::Say {
+            text: "Two agents work: k3x9ab2q and p7m2c8rd.".into()
+        }]
+    );
+}
+
+#[test]
+fn ask_proposes_a_typed_request_and_prints_its_id() {
+    use dine_proto::chat::Proposal;
+    let reply = || Response::ChatAsked { id: 7 };
+    let (got, out) = asked(
+        "ask-remove",
+        &[
+            "ask",
+            "--remove",
+            "k3x9ab2q",
+            "--why",
+            "finished a week ago",
+        ],
+        reply(),
+    );
+    assert_eq!(out.trim(), "7");
+    assert_eq!(
+        got,
+        vec![SandboxRequest::Ask {
+            proposal: Proposal::Remove {
+                workspace: "k3x9ab2q".parse().unwrap()
+            },
+            why: "finished a week ago".into(),
+        }]
+    );
+    let (got, _) = asked(
+        "ask-grant",
+        &["ask", "--grant", "github", "--to", "k3x9ab2q"],
+        reply(),
+    );
+    assert_eq!(
+        got,
+        vec![SandboxRequest::Ask {
+            proposal: Proposal::Grant {
+                workspace: "k3x9ab2q".parse().unwrap(),
+                credential: "github".into()
+            },
+            why: String::new(),
+        }]
+    );
+    let (got, _) = asked(
+        "ask-new",
+        &[
+            "ask",
+            "--new",
+            "https://github.com/example/app",
+            "--agent",
+            "codex",
+            "--cred",
+            "github",
+            "--cred",
+            "aws-dev",
+            "--machine",
+            "lab",
+            "fix the login form",
+        ],
+        reply(),
+    );
+    assert_eq!(
+        got,
+        vec![SandboxRequest::Ask {
+            proposal: Proposal::New {
+                projects: vec![ProjectSource::Git {
+                    url: "https://github.com/example/app".into(),
+                    branch: None
+                }],
+                harness: Harness::Codex,
+                prompt: "fix the login form".into(),
+                credentials: vec!["github".into(), "aws-dev".into()],
+                machine: Some("lab".into()),
+            },
+            why: String::new(),
+        }]
+    );
+    let (got, _) = asked(
+        "ask-answer",
+        &["ask", "--answer", "k3x9ab2q.1", "2"],
+        reply(),
+    );
+    assert_eq!(
+        got,
+        vec![SandboxRequest::Ask {
+            proposal: Proposal::Answer {
+                agent: "k3x9ab2q.1".parse().unwrap(),
+                text: "2".into()
+            },
+            why: String::new(),
+        }]
+    );
+}
+
+#[test]
+fn ask_without_exactly_one_kind_is_refused_before_asking() {
+    let dir = tmpdir("ask-none");
+    for args in [
+        &["ask", "--why", "x"][..],
+        &[
+            "ask", "--remove", "k3x9ab2q", "--grant", "github", "--to", "k3x9ab2q",
+        ][..],
+        &["ask", "--grant", "github"][..],
+    ] {
+        let out = dine(&dir, args);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(text(&out.stderr).contains("usage"), "{}", text(&out.stderr));
+    }
+}
+
+#[test]
+fn pause_stop_start_kill_and_interrupt_name_one_sandbox_or_agent() {
+    let ws = || "k3x9ab2q".parse().unwrap();
+    let agent = || "k3x9ab2q.1".parse().unwrap();
+    for (args, want) in [
+        (
+            ["pause", "k3x9ab2q"],
+            SandboxRequest::Pause { workspace: ws() },
+        ),
+        (
+            ["stop", "k3x9ab2q"],
+            SandboxRequest::Stop { workspace: ws() },
+        ),
+        (
+            ["start", "k3x9ab2q"],
+            SandboxRequest::Start { workspace: ws() },
+        ),
+        (
+            ["kill", "k3x9ab2q.1"],
+            SandboxRequest::StopAgent { agent: agent() },
+        ),
+        (
+            ["interrupt", "k3x9ab2q.1"],
+            SandboxRequest::Interrupt { agent: agent() },
+        ),
+    ] {
+        let (got, _) = asked(args[0], &args, Response::Ok);
+        assert_eq!(got, vec![want]);
+    }
+}
+
+#[test]
+fn ls_json_prints_every_field_for_a_program_to_read() {
+    let mut d = delegate(
+        "child001",
+        "attic",
+        None,
+        agent("child001", AgentStatus::Idle, 1),
+    );
+    d.left = vec!["child001 has work running: 42 cargo build".into()];
+    let (got, out) = asked(
+        "ls-json",
+        &["ls", "--json"],
+        Response::Delegates {
+            delegates: vec![d.clone()],
+        },
+    );
+    assert_eq!(got, vec![SandboxRequest::List]);
+    let back: Vec<Delegate> = serde_json::from_str(&out).unwrap();
+    assert_eq!(back, vec![d]);
 }

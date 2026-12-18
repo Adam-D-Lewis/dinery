@@ -8,7 +8,8 @@ use std::io;
 use std::path::Path;
 
 /// Each guide, by skill name.
-pub const GUIDES: [(&str, &str); 5] = [
+pub const GUIDES: [(&str, &str); 6] = [
+    (ORCHESTRATE, include_str!("orchestrate-guide.md")),
     ("dine-delegate", include_str!("delegate-guide.md")),
     ("dine-notify", include_str!("notify-guide.md")),
     ("dine-artifact", include_str!("artifact-guide.md")),
@@ -75,6 +76,8 @@ const DELEGATE: &str = "dine-delegate";
 const NOTIFY: &str = "dine-notify";
 /// Phone calls: never in a bare sandbox, which may not ask for them.
 const CALL: &str = "dine-call";
+/// Only for the owner's orchestrator (docs/design/orchestrator.md).
+const ORCHESTRATE: &str = "dine-orchestrate";
 
 /// Writes the guides into `home`, replacing older copies. Without
 /// `delegate` the delegation guide is left out, and removed if an earlier
@@ -87,12 +90,16 @@ pub fn install(
     home: &Path,
     delegate: bool,
     notify: bool,
+    orchestrator: bool,
     previews: Option<&Previews>,
 ) -> io::Result<()> {
     for place in PLACES {
         for (name, body) in GUIDES {
             let dest = home.join(place).join(name).join("SKILL.md");
-            if (name == DELEGATE && !delegate) || ((name == NOTIFY || name == CALL) && !notify) {
+            if (name == DELEGATE && !delegate)
+                || ((name == NOTIFY || name == CALL) && !notify)
+                || (name == ORCHESTRATE && !orchestrator)
+            {
                 match std::fs::remove_file(&dest) {
                     Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
                     _ => {}

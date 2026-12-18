@@ -525,6 +525,7 @@ async fn sized_sandbox(h: &Host, state: SandboxState, memory_mib: u32) -> (Works
         new_rules_since: None,
         new_rules_wait: None,
         delegate: 0,
+        orchestrator: false,
         oom: None,
         oom_seen: None,
         leftover: None,

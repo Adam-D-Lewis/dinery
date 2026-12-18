@@ -62,6 +62,10 @@ Nothing else is possible from a sandbox: it cannot remove or stop sandboxes, tou
 - **Width:** at most 4 running children per sandbox. Remove finished ones to start more.
 - A workflow whose definition does not allow delegation stays off, whatever the level.
 
+## The orchestrator
+
+Your orchestrator ([design](design/orchestrator.md)) is a sandbox started from the chat, not with these steps. Its agent uses the same `dine` command with a wider reach: `dine ls` and `dine show` cover every sandbox of its owner on every machine, `dine send` works on any of them (but is refused while an agent waits for input), and it may also `dine pause`, `dine stop`, `dine start`, `dine kill` and `dine interrupt` them, up to 16 agents of its own running at once. It talks to you with `dine say`, and asks for what it may not do (delete a sandbox, grant a credential, start an agent with more than the default credentials, answer an agent's question) with `dine ask`, which shows a card with Approve and Decline in the chat. It never reaches another person's sandboxes or another orchestrator.
+
 ## Related
 
 - [Agents](concepts/agents.md)

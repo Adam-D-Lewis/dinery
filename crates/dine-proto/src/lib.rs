@@ -8,6 +8,7 @@ pub mod bare;
 pub mod browser;
 pub mod calls;
 pub mod changes;
+pub mod chat;
 pub mod cloud;
 pub mod connectors;
 pub mod control;
@@ -400,6 +401,10 @@ pub struct AgentMessage {
     /// instead of waiting until it is ready.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub now: bool,
+    /// From an orchestrator: typed in only while the agent is idle, never
+    /// into a permission prompt or question (docs/design/orchestrator.md).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub idle_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -584,6 +589,9 @@ pub struct WorkspaceInfo {
     /// 0, the default, means they cannot use `dine` at all.
     #[serde(default)]
     pub delegate: u8,
+    /// It is its owner's orchestrator (docs/design/orchestrator.md).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub orchestrator: bool,
     /// A bare sandbox: none of the owner's profile, its output untrusted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bare: Option<bare::Bare>,
@@ -2055,6 +2063,39 @@ pub enum Request {
     ArtifactDelete {
         id: String,
     },
+    /// Starts the asker's orchestrator (docs/design/orchestrator.md) on
+    /// this machine, the control plane: one per owner. Replies `Created`.
+    ChatStart {
+        harness: Harness,
+    },
+    /// The asker's orchestrator chat: every item changed after revision
+    /// `after`, and the orchestrator as it is now. With `wait_ms`, waits up
+    /// to that long (at most `chat::MAX_WAIT_MS`) for something new.
+    /// Replies `Chat`.
+    ChatGet {
+        #[serde(default)]
+        after: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wait_ms: Option<u32>,
+    },
+    /// A message from the owner to their orchestrator, starting its
+    /// sandbox if it is not running. Replies `Ok`.
+    ChatSend {
+        text: String,
+    },
+    /// The owner's answer to a proposal. On approval it replies
+    /// `ChatProposal` with the proposal, once: the app sends its request
+    /// and reports with `ChatOutcome`. Declined: `ChatProposal` with none.
+    ChatDecide {
+        id: u64,
+        approve: bool,
+    },
+    /// What the request of an approved proposal answered. Replies `Ok`.
+    ChatOutcome {
+        id: u64,
+        ok: bool,
+        text: String,
+    },
     /// The phone calls agents asked for on this machine that the asker
     /// may see, newest first, and the calling settings. Replies `Calls`.
     CallList,
@@ -3158,6 +3199,23 @@ pub enum Response {
     /// One call.
     Call {
         call: calls::Call,
+    },
+    /// The orchestrator chat since a revision (`ChatGet`).
+    Chat {
+        items: Vec<chat::ChatItem>,
+        rev: u64,
+        /// None: the asker has no orchestrator yet.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        orchestrator: Option<chat::Orchestrator>,
+    },
+    /// The proposal the owner approved, to send (`ChatDecide`).
+    ChatProposal {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proposal: Option<chat::Proposal>,
+    },
+    /// A proposal `dine ask` put in the chat.
+    ChatAsked {
+        id: u64,
     },
     /// A call `dine call` asked for, waiting for approval at `url`.
     CallAsked {

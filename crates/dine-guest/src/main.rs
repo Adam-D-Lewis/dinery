@@ -35,7 +35,7 @@ const USAGE: &str = "usage:
   dine-guest services ready [<port>...] | attach (dined's pipe to the keeper)
   dine-guest ssh-relay       (dined holds it open: the socket the sandbox's ssh talks to)
   ssh ...                    (as /usr/local/bin/ssh: a login dined makes with a granted SSH key)
-  dine-guest guide [--no-delegate] [--no-notify] [--sandbox ID --preview-domain DOMAIN] (write the guides into $HOME as skills; the delegation one only without --no-delegate, the notification one only without --no-notify; the previews one names https://<port>-ID.DOMAIN/ when given)
+  dine-guest guide [--no-delegate] [--no-notify] [--orchestrator] [--sandbox ID --preview-domain DOMAIN] (write the guides into $HOME as skills; the delegation one only without --no-delegate, the notification one only without --no-notify, the orchestration one only with --orchestrator; the previews one names https://<port>-ID.DOMAIN/ when given)
   dine ...                   (as /usr/local/bin/dine: see dine help)";
 
 fn main() -> ExitCode {
@@ -83,13 +83,14 @@ fn main() -> ExitCode {
         }
         ["ssh-relay"] => dine_guest::ssh::relay(),
         ["guide", flags @ ..] => match guide_flags(flags) {
-            Some((delegate, notify, previews)) => std::env::var_os("HOME")
+            Some((delegate, notify, orchestrator, previews)) => std::env::var_os("HOME")
                 .ok_or_else(|| std::io::Error::other("HOME is not set"))
                 .and_then(|h| {
                     dine_guest::guide::install(
                         std::path::Path::new(&h),
                         delegate,
                         notify,
+                        orchestrator,
                         previews.as_ref(),
                     )
                 }),
@@ -263,14 +264,15 @@ fn service_ports(ports: &[&str]) -> Option<Vec<(u16, u16)>> {
 
 /// `guide`'s flags: `--no-delegate`, `--no-notify`, and `--sandbox <id>`
 /// with `--preview-domain <domain>` (both or neither). `None` for anything else.
-fn guide_flags(flags: &[&str]) -> Option<(bool, bool, Option<dine_guest::guide::Previews>)> {
-    let (mut delegate, mut notify) = (true, true);
+fn guide_flags(flags: &[&str]) -> Option<(bool, bool, bool, Option<dine_guest::guide::Previews>)> {
+    let (mut delegate, mut notify, mut orchestrator) = (true, true, false);
     let (mut sandbox, mut domain) = (None, None);
     let mut it = flags.iter();
     while let Some(f) = it.next() {
         match *f {
             "--no-delegate" => delegate = false,
             "--no-notify" => notify = false,
+            "--orchestrator" => orchestrator = true,
             "--sandbox" => sandbox = Some(*it.next()?),
             "--preview-domain" => domain = Some(*it.next()?),
             _ => return None,
@@ -281,5 +283,5 @@ fn guide_flags(flags: &[&str]) -> Option<(bool, bool, Option<dine_guest::guide::
         (Some(s), Some(d)) => Some(dine_guest::guide::Previews::new(s, d)?),
         _ => return None,
     };
-    Some((delegate, notify, previews))
+    Some((delegate, notify, orchestrator, previews))
 }

@@ -8,7 +8,7 @@
 
 use super::{Daemon, now_ms};
 use crate::client::Client;
-use crate::delegate::{admit, child_of, is_live, may_reach};
+use crate::delegate::{admit, child_of, is_live, may_reach_as, may_send};
 use crate::model::clip;
 use crate::net;
 use crate::sandbox::As;
@@ -130,7 +130,7 @@ impl Daemon {
     }
 
     /// Who the sandbox `id` on this machine is, as other machines are told.
-    fn caller_of(&self, id: &WorkspaceId) -> Option<Caller> {
+    pub(super) fn caller_of(&self, id: &WorkspaceId) -> Option<Caller> {
         let w = self.get(id)?;
         Some(Caller {
             machine: self.identity.public().to_string(),
@@ -138,6 +138,7 @@ impl Daemon {
             depth: w.parent.as_ref().map_or(0, |p| p.depth),
             owner: w.owner().map(str::to_owned),
             delegate: if w.may_delegate() { w.delegate } else { 0 },
+            orchestrator: w.orchestrator,
         })
     }
 
@@ -156,10 +157,16 @@ impl Daemon {
         // A request about one sandbox goes where that sandbox runs.
         let target = match &req {
             SandboxRequest::AddAgent { workspace, .. } => Some(workspace.clone()),
-            SandboxRequest::Show { agent, .. } | SandboxRequest::Send { agent, .. } => {
-                Some(agent.workspace.clone())
-            }
-            SandboxRequest::New { .. }
+            SandboxRequest::Show { agent, .. }
+            | SandboxRequest::Send { agent, .. }
+            | SandboxRequest::StopAgent { agent }
+            | SandboxRequest::Interrupt { agent } => Some(agent.workspace.clone()),
+            SandboxRequest::Pause { workspace }
+            | SandboxRequest::Stop { workspace }
+            | SandboxRequest::Start { workspace } => Some(workspace.clone()),
+            SandboxRequest::Say { .. }
+            | SandboxRequest::Ask { .. }
+            | SandboxRequest::New { .. }
             | SandboxRequest::List
             | SandboxRequest::Notify { .. }
             | SandboxRequest::ArtifactPublish { .. }
@@ -189,10 +196,30 @@ impl Daemon {
         {
             return self.elsewhere(caller, ws, req, origin).await;
         }
-        // A paused sandbox starts again for it, and is not paused meanwhile.
+        // An orchestrator stops, pauses or starts any sandbox but its own.
+        if let (Some(ws), true) = (&target, caller.orchestrator)
+            && *ws == caller.workspace
+            && matches!(
+                req,
+                SandboxRequest::Pause { .. }
+                    | SandboxRequest::Stop { .. }
+                    | SandboxRequest::Start { .. }
+                    | SandboxRequest::StopAgent { .. }
+            )
+        {
+            anyhow::bail!("that is your own sandbox: only the owner stops or pauses it");
+        }
+        // A paused sandbox starts again for it, and is not paused meanwhile;
+        // not for a request that pauses, stops or starts it.
+        let wakes = !matches!(
+            req,
+            SandboxRequest::Pause { .. }
+                | SandboxRequest::Stop { .. }
+                | SandboxRequest::Start { .. }
+        );
         let _held = match &target {
-            Some(ws) => Some(self.hold(ws, None).await?),
-            None => None,
+            Some(ws) if wakes => Some(self.hold(ws, None).await?),
+            _ => None,
         };
         match req {
             SandboxRequest::New {
@@ -222,9 +249,22 @@ impl Daemon {
                     .await
             }
             SandboxRequest::Show { agent, lines } => self.show(&agent, lines).await,
-            SandboxRequest::Send { agent, text } => {
-                self.send_text(&agent, &text, &format!("agent in {}", caller.workspace))
+            SandboxRequest::Send { agent, text } => self.send_text(caller, &agent, &text),
+            SandboxRequest::Pause { workspace } => {
+                self.pause(&workspace, dine_proto::PauseReason::Asked)
+                    .await?;
+                Ok(Response::Ok)
             }
+            SandboxRequest::Stop { workspace } => self.stop(&workspace).await,
+            SandboxRequest::Start { workspace } => self.start(&workspace).await,
+            SandboxRequest::StopAgent { agent } => self.stop_agent(&agent).await,
+            SandboxRequest::Interrupt { agent } => self.interrupt(&agent).await,
+            // The chat is kept where the orchestrator runs.
+            SandboxRequest::Say { .. } | SandboxRequest::Ask { .. } if !origin => {
+                anyhow::bail!("the chat is kept on the orchestrator's own machine")
+            }
+            SandboxRequest::Say { text } => self.chat_say(caller, &text),
+            SandboxRequest::Ask { proposal, why } => self.chat_ask(caller, proposal, &why),
             SandboxRequest::Notify {
                 title,
                 text,
@@ -306,11 +346,21 @@ impl Daemon {
         let Some(w) = self.get(ws) else {
             return Ok(false);
         };
-        match may_reach(caller, &me, &w.id, w.parent.as_ref()) {
+        match self.sandbox_reaches(caller, &me, &w) {
             true => Ok(true),
             // The same answer as for a sandbox that does not exist.
             false => anyhow::bail!("no agent {ws} that this sandbox started"),
         }
+    }
+
+    /// Whether `caller` may reach sandbox `w` here: its children, or for
+    /// an orchestrator, its owner's sandboxes, never another orchestrator.
+    fn sandbox_reaches(&self, caller: &Caller, me: &str, w: &crate::model::Workspace) -> bool {
+        if w.orchestrator && !(w.id == caller.workspace && me == caller.machine) {
+            return false;
+        }
+        let users = self.profile().users;
+        may_reach_as(caller, me, &w.id, w.parent.as_ref(), w.owner(), &users)
     }
 
     /// Passes a request about a sandbox on another machine to that machine.
@@ -360,7 +410,12 @@ impl Daemon {
             .fleet_delegates(caller)
             .await
             .iter()
-            .filter(|d| d.parent.is_some() && is_live(d.state))
+            // Its own children: an orchestrator lists others' too.
+            .filter(|d| {
+                d.parent.as_ref().is_some_and(|p| {
+                    p.machine == caller.machine && p.agent.workspace == caller.workspace
+                }) && is_live(d.state)
+            })
             .count();
         child_of(caller, live).map_err(anyhow::Error::msg)?;
         let me = self.identity.public().to_string();
@@ -457,15 +512,25 @@ impl Daemon {
             .lock()
             .unwrap()
             .values()
-            .filter(|w| may_reach(caller, &me, &w.id, w.parent.as_ref()))
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .filter(|w| self.sandbox_reaches(caller, &me, w))
             .map(|w| (w.id.clone(), w.parent.clone()))
             .collect();
+        let seen = caller.orchestrator.then(|| self.seen());
         self.infos()
             .into_iter()
             .filter_map(|w| {
                 let parent = parents.get(&w.id)?.clone();
                 // The caller is no child of itself, whatever started it.
                 let parent = parent.filter(|_| w.id != caller.workspace || me != caller.machine);
+                // What an orchestrator needs to tell idle from unused.
+                let left = seen.as_ref().map(|s| s.left_of(&w.id)).unwrap_or_default();
+                let (paused, vitals, credentials) = match caller.orchestrator {
+                    true => (w.paused, w.vitals, w.policy.credentials),
+                    false => (None, None, Vec::new()),
+                };
                 Some(Delegate {
                     machine: me.clone(),
                     machine_name: name.clone(),
@@ -476,13 +541,17 @@ impl Daemon {
                     projects: w.projects,
                     agents: w.agents,
                     parent,
+                    paused,
+                    vitals,
+                    left,
+                    credentials,
                 })
             })
             .collect()
     }
 
     /// The caller and its children on every machine that answers.
-    async fn fleet_delegates(self: &Arc<Self>, caller: &Caller) -> Vec<Delegate> {
+    pub(super) async fn fleet_delegates(self: &Arc<Self>, caller: &Caller) -> Vec<Delegate> {
         let mut all = self.local_delegates(caller);
         let me = self.identity.public();
         let others: Vec<MachineInfo> = self
@@ -613,6 +682,9 @@ impl Daemon {
         if !w.may_delegate() {
             argv.push("--no-delegate");
         }
+        if w.orchestrator {
+            argv.push("--orchestrator");
+        }
         // A bare sandbox tells its owner nothing unless that was granted.
         if w.bare.is_some_and(|b| !b.notify) {
             argv.push("--no-notify");
@@ -662,7 +734,11 @@ impl Daemon {
 
     /// Queues a follow-up prompt for an agent (`daemon::messages`): it is
     /// typed in once the agent is ready, also after a dined restart.
-    fn send_text(&self, agent: &AgentId, text: &str, from: &str) -> anyhow::Result<Response> {
+    fn send_text(&self, caller: &Caller, agent: &AgentId, text: &str) -> anyhow::Result<Response> {
+        let from = match caller.orchestrator {
+            true => format!("orchestrator in {}", caller.workspace),
+            false => format!("agent in {}", caller.workspace),
+        };
         if text.len() > MAX_SEND {
             anyhow::bail!("the text is longer than {MAX_SEND} bytes");
         }
@@ -675,7 +751,9 @@ impl Daemon {
         if a.stopped || matches!(a.status, dine_proto::AgentStatus::Exited { .. }) {
             anyhow::bail!("{agent} has exited; start another with dine agent");
         }
-        self.queue_message(agent, text, from, None)?;
+        may_send(caller, a.status).map_err(anyhow::Error::msg)?;
+        // An orchestrator's message goes in only while the agent is idle.
+        self.queue_from(agent, text, &from, caller.orchestrator)?;
         Ok(Response::Ok)
     }
 }

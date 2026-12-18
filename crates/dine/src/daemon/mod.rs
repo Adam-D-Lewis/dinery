@@ -40,6 +40,7 @@ mod messages;
 mod netaudit;
 pub mod notify;
 mod oauth;
+mod orchestrator;
 mod pause;
 mod previews;
 mod profile;
@@ -223,6 +224,8 @@ pub struct Daemon {
     artifacts: crate::artifacts::Store,
     /// Phone calls agents asked for here (`crate::calls`).
     calls: crate::calls::Store,
+    /// Orchestrator chats kept here (`daemon::orchestrator`).
+    chats: orchestrator::Chats,
     /// Each sandbox's last failure, in full (`fail`).
     failures: crate::failure::Logs,
     /// Sandboxes in a live state whose VM is down and whose boot admission
@@ -470,6 +473,7 @@ pub async fn run(
         },
         artifacts: crate::artifacts::Store::new(paths.data.join("artifacts")),
         calls: crate::calls::Store::new(paths.data.join("calls")),
+        chats: orchestrator::Chats::new(paths.data.join("chat")),
         failures: crate::failure::Logs::new(paths.data.join("failures")),
         unadmitted: Mutex::default(),
         repo_lists: crate::github::RepoLists::open(paths.data.join("github-repos.json")),
@@ -775,6 +779,7 @@ pub async fn run(
     tokio::spawn(d.clone().checkpoint_loop());
     tokio::spawn(d.clone().watchdog_loop());
     tokio::spawn(d.clone().messages_loop());
+    tokio::spawn(d.clone().orchestrator_loop());
     tokio::spawn(d.clone().idle_loop());
     tokio::spawn(d.clone().reclaim_loop());
     tokio::spawn(d.clone().rollout_loop());
@@ -1821,6 +1826,11 @@ impl Daemon {
                     media: piece.media,
                 }
             }
+            Request::ChatStart { harness } => self.chat_start(p, harness).await?,
+            Request::ChatGet { after, wait_ms } => self.chat_get(p, after, wait_ms).await?,
+            Request::ChatSend { text } => self.chat_send(p, &text).await?,
+            Request::ChatDecide { id, approve } => self.chat_decide(p, id, approve)?,
+            Request::ChatOutcome { id, ok, text } => self.chat_outcome(p, id, ok, &text)?,
             Request::CallList => self.call_list(p),
             Request::CallDecide { id, approve } => self.call_decide(&id, approve, p)?,
             Request::CallHangUp { id } => self.call_hang_up(&id, p).await?,

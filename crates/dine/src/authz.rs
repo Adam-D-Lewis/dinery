@@ -584,6 +584,13 @@ pub fn authorize(p: &Principal, r: &Request, now: u64) -> bool {
             | CallLimitsSet { .. }
             | CallConnect { .. }
             | CallDisconnect
+            // The person's own orchestrator chat; approving a proposal is
+            // the app sending its ordinary request, checked as any other.
+            | ChatStart { .. }
+            | ChatGet { .. }
+            | ChatSend { .. }
+            | ChatDecide { .. }
+            | ChatOutcome { .. }
             // Bring back or read what is already the device's to start and see.
             | Recover { .. }
             | Checkpoints { .. }

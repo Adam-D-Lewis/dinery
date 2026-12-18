@@ -58,6 +58,7 @@ fn workspace(id: &str, state: SandboxState, memory_mib: u32) -> Workspace {
         new_rules_since: None,
         new_rules_wait: None,
         delegate: 0,
+        orchestrator: false,
         oom: None,
         oom_seen: None,
         leftover: None,

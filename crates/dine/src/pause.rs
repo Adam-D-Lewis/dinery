@@ -154,6 +154,10 @@ pub fn check(f: &Facts, why: PauseReason) -> Result<(), String> {
     if w.signin.is_some() {
         return no("it is a Chrome profile sign-in".into());
     }
+    // Idle is its normal state: it answers the chat at any time.
+    if why == PauseReason::Idle && w.orchestrator {
+        return no("it is its owner's orchestrator, kept ready for the chat".into());
+    }
     for a in &w.agents {
         let id = w.agent_id(a);
         if matches!(a.status, AgentStatus::Exited { .. }) {

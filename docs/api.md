@@ -366,6 +366,22 @@ Credential values never leave the machine and never enter a sandbox; sandboxes g
 
 Agents publish artifacts and ask for calls from inside their sandbox (`dine artifact publish`, `dine call`), through `from_sandbox`, not through these requests.
 
+### 5.10a The orchestrator chat
+
+A person's orchestrator ([design](design/orchestrator.md)): one sandbox per owner on the control plane, and the chat they talk to it in. Each request acts on the asker's own orchestrator: the signed-in person's, or for the owner at the machine and devices, the one nobody signed in started.
+
+| op | fields | response | who | CLI |
+|---|---|---|---|---|
+| `chat_start` | `harness: Harness` (a preset, not a command line) | `created {agent}`: its sandbox, on this machine (the control plane), with its model sign-in and no other credential. Refused when the asker has one | edit | |
+| `chat_get` | `after: u64` (a revision), `wait_ms?: u32` (at most 25000) | `chat {items, rev, orchestrator?}`: every item changed after `after` (merge by `id`), the revision now, and the orchestrator's agent, state, status and activity line (none: not started). With `wait_ms` it answers as soon as something changed, else at the timeout | edit | |
+| `chat_send` | `text` | `ok`: kept in the chat and queued for the orchestrator's agent; its sandbox starts if it was stopped or paused | edit | |
+| `chat_decide` | `id: u64`, `approve: bool` | `chat_proposal {proposal?}`: on approval the proposal, once (the app then sends its request with the asker's own rights and reports with `chat_outcome`); declined: none, and the orchestrator is told | edit | |
+| `chat_outcome` | `id`, `ok: bool`, `text` | `ok`: the approved proposal's result, kept in the chat and told to the orchestrator | edit | |
+
+`ChatItem`: `{"id":3,"rev":9,"at_ms":1764331200000,"from":"owner"|"orchestrator"|"dine","text":"...","proposal"?:Proposal,"decision"?:Decision}`. `Proposal`, tagged by `kind`: `remove {workspace}`, `grant {workspace, credential}`, `new {projects, harness, prompt, credentials, machine?}`, `answer {agent, text}`. `Decision`, tagged by `state`: `pending`, `approved {at_ms}`, `declined {at_ms}`, `expired` (24 hours unanswered), `done {at_ms, ok, text}`.
+
+The orchestrator itself speaks through its sandbox (`dine say`, `dine ask`, `from_sandbox`), never through these requests.
+
 ### 5.11 Notifications
 
 | op | fields | response | who | CLI |
@@ -465,7 +481,7 @@ These come only from other machines (or a joining one). Owner, devices, LanOpen 
 | `run_check` | `run` | `run_report` | control plane |
 | `run_cleanup` | `workspaces` | | control plane |
 
-That is 165 ops in all.
+That is 170 ops in all.
 
 ## 6. Examples
 

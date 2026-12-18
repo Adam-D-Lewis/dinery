@@ -108,6 +108,15 @@ pub(super) struct Seen {
 }
 
 impl Seen {
+    /// What sandbox `id`'s idle agents left running, as last seen; empty
+    /// when nothing or not known.
+    pub(super) fn left_of(&self, id: &WorkspaceId) -> Vec<String> {
+        match self.left.get(id) {
+            Some(Ok(work)) => work.clone(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Ports listening in `w`, besides its Chrome's DevTools port.
     fn serving(&self, w: &Workspace) -> Vec<u16> {
         let chrome = w.browser.then_some(crate::base::CHROME_PORT);

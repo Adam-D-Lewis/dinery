@@ -20,6 +20,26 @@ fn every_request() -> Vec<Request> {
             tune: Default::default(),
         },
         Request::List,
+        // The orchestrator chat: a person's own, so a member's too, never a viewer's.
+        Request::ChatStart {
+            harness: Harness::Claude,
+        },
+        Request::ChatGet {
+            after: 0,
+            wait_ms: None,
+        },
+        Request::ChatSend {
+            text: "status?".into(),
+        },
+        Request::ChatDecide {
+            id: 1,
+            approve: true,
+        },
+        Request::ChatOutcome {
+            id: 1,
+            ok: true,
+            text: "deleted".into(),
+        },
         Request::Attach {
             agent: "abcd1234".parse().unwrap(),
         },
@@ -375,6 +395,7 @@ fn from_sandbox() -> Request {
             depth: 0,
             owner: None,
             delegate: 1,
+            orchestrator: false,
         },
         request: dine_proto::delegate::SandboxRequest::List,
     }

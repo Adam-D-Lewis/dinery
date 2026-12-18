@@ -2,7 +2,9 @@
 //! reach and how deep and wide its tree of children may grow. The requests
 //! themselves (`SandboxRequest`) cannot name anything else.
 
-use dine_proto::delegate::{Caller, MAX_DEPTH, MAX_LIVE_CHILDREN, OFF, Parent, SandboxRequest};
+use dine_proto::delegate::{
+    Caller, MAX_DEPTH, MAX_LIVE_CHILDREN, MAX_ORCH_LIVE_CHILDREN, OFF, Parent, SandboxRequest,
+};
 use dine_proto::{SandboxState, WorkspaceId};
 
 /// Whether the sandbox `c` may see and talk to sandbox `id` on machine
@@ -40,6 +42,18 @@ pub fn admit(c: &Caller, req: &SandboxRequest) -> Result<(), String> {
         | SandboxRequest::Call { .. }
         | SandboxRequest::CallGet { .. }
         | SandboxRequest::CallList => false,
+        SandboxRequest::Say { .. }
+        | SandboxRequest::Ask { .. }
+        | SandboxRequest::Pause { .. }
+        | SandboxRequest::Stop { .. }
+        | SandboxRequest::Start { .. }
+        | SandboxRequest::StopAgent { .. }
+        | SandboxRequest::Interrupt { .. } => {
+            return match c.orchestrator {
+                true => Ok(()),
+                false => Err("only your owner's orchestrator may do that".into()),
+            };
+        }
     };
     match !delegating || c.delegate > OFF {
         true => Ok(()),
@@ -61,9 +75,13 @@ pub fn child_of(c: &Caller, live_children: usize) -> Result<Child, String> {
             c.depth
         ));
     }
-    if live_children >= MAX_LIVE_CHILDREN {
+    let most = match c.orchestrator {
+        true => MAX_ORCH_LIVE_CHILDREN,
+        false => MAX_LIVE_CHILDREN,
+    };
+    if live_children >= most {
         return Err(format!(
-            "this sandbox already has {live_children} children running and the limit is {MAX_LIVE_CHILDREN}: wait for one to finish (see dine ls), or ask the owner to remove finished ones"
+            "this sandbox already has {live_children} children running and the limit is {most}: wait for one to finish (see dine ls), or ask the owner to remove finished ones"
         ));
     }
     Ok(Child {
@@ -90,4 +108,35 @@ pub fn is_live(s: SandboxState) -> bool {
         s,
         SandboxState::Creating | SandboxState::Running | SandboxState::Restarting
     )
+}
+
+/// `may_reach`, or for an orchestrator, any sandbox of its owner.
+pub fn may_reach_as(
+    c: &Caller,
+    here: &str,
+    id: &WorkspaceId,
+    parent: Option<&Parent>,
+    owner: Option<&str>,
+    users: &std::collections::BTreeMap<String, dine_proto::profile::Role>,
+) -> bool {
+    if may_reach(c, here, id, parent) {
+        return true;
+    }
+    if !c.orchestrator {
+        return false;
+    }
+    // What the person who started it sees: their own, and for an owner-role
+    // person also the fleet owner's; started by a device, everything.
+    match &c.owner {
+        None => true,
+        Some(email) => dine_proto::profile::owns(users, email, owner),
+    }
+}
+
+/// Whether `c` may type into an agent with status `s`.
+pub fn may_send(c: &Caller, s: dine_proto::AgentStatus) -> Result<(), String> {
+    if c.orchestrator && s == dine_proto::AgentStatus::NeedsInput {
+        return Err("that agent waits for input (a permission prompt or a question): what you type could answer it, so ask the owner with dine ask --answer instead".into());
+    }
+    Ok(())
 }

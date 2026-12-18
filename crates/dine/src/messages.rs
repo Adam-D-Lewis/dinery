@@ -24,6 +24,23 @@ pub fn ready(status: AgentStatus, since: Option<u64>, now_ms: u64) -> bool {
         && since.is_none_or(|s| now_ms.saturating_sub(s) >= SETTLE_MS)
 }
 
+/// `ready`, except that a message only for an idle agent
+/// (`AgentMessage::idle_only`), when it is the next to go in, waits while
+/// the agent waits for input.
+pub fn ready_for(
+    inbox: &[AgentMessage],
+    status: AgentStatus,
+    since: Option<u64>,
+    now_ms: u64,
+) -> bool {
+    let held = status == AgentStatus::NeedsInput
+        && inbox
+            .iter()
+            .find(|m| m.delivered_ms.is_none())
+            .is_some_and(|m| m.idle_only);
+    !held && ready(status, since, now_ms)
+}
+
 /// Whether an agent is mid-turn: at work since it was idle or waiting, or
 /// on the prompt it was launched with (`Turns::started`). Working straight
 /// after its program started otherwise is it drawing itself, which may
@@ -144,6 +161,7 @@ pub fn push(
         read_ms: None,
         answer_due: false,
         now,
+        idle_only: false,
     });
     trim(inbox);
     Ok(id)
@@ -248,6 +266,27 @@ mod tests {
             AgentStatus::Working,
             Some(3_000),
             &turn_started(3_000)
+        ));
+    }
+
+    /// An orchestrator's message could answer a permission prompt or a
+    /// question; it waits until the agent is idle, and what follows waits
+    /// behind it.
+    #[test]
+    fn an_idle_only_message_is_not_typed_into_an_agent_waiting_for_input() {
+        let mut v = inbox(2);
+        v[0].idle_only = true;
+        assert!(!ready_for(&v, AgentStatus::NeedsInput, Some(0), 5_000));
+        assert!(ready_for(&v, AgentStatus::Idle, Some(0), 5_000));
+        // Once it went in, the owner's next message may answer.
+        v[0].delivered_ms = Some(2_000);
+        assert!(ready_for(&v, AgentStatus::NeedsInput, Some(0), 5_000));
+        // Without one waiting, waiting for input is ready as before.
+        assert!(ready_for(
+            &inbox(1),
+            AgentStatus::NeedsInput,
+            Some(0),
+            5_000
         ));
     }
 
