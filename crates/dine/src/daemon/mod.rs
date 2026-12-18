@@ -1157,8 +1157,8 @@ impl Daemon {
             );
             return Ok(self.msb.with_net(Arc::new(plan)));
         }
-        let (_, env) = crate::policy::secret_args(&w.policy, &held)?;
-        let msb = self.msb.with_secrets(env);
+        let (host, guest) = crate::policy::msb_env(&w.policy, &held)?;
+        let msb = self.msb.with_secrets(host, guest);
         Ok(match self.net_audit_of(w)? {
             Some(a) => msb.with_audit(&a),
             None => msb,

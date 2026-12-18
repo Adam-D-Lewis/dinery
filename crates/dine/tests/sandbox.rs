@@ -63,7 +63,8 @@ async fn a_hanging_command_times_out() {
 #[tokio::test]
 async fn secrets_reach_msb_only_through_its_environment() {
     let fake = fake_msb("env", r#"printf '%s|%s' "$GH_TOKEN" "$*""#);
-    let msb = MsbCli::with_bin(&fake).with_secrets(vec![("GH_TOKEN".into(), "real-value".into())]);
+    let msb = MsbCli::with_bin(&fake)
+        .with_secrets(vec![("GH_TOKEN".into(), "real-value".into())], Vec::new());
     let out = msb
         .exec("dine-abcd1234", As::Agent, &["env"])
         .await

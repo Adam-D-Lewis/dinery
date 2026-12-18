@@ -16,6 +16,7 @@ mod sshd;
 mod activity;
 mod admission;
 mod agent_defs;
+mod agent_login;
 mod agentdef;
 mod antigravity;
 mod antigravity_session;

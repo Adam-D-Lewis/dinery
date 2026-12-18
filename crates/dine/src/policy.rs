@@ -725,6 +725,17 @@ pub fn secret_args(
     Ok((rules.args(), env))
 }
 
+/// What msb needs to run programs in a sandbox with policy `p`: the real
+/// values for its own environment, and the variables each program gets
+/// (`SecretRules::env`).
+pub fn msb_env(
+    p: &Policy,
+    vault: &[Credential],
+) -> Result<(SecretEnv, Vec<(String, String)>), PolicyError> {
+    let (rules, env) = generate(p, vault)?;
+    Ok((env, rules.env))
+}
+
 /// The secret rules dine gives a sandbox with policy `p` today.
 pub fn secret_rules(p: &Policy, vault: &[Credential]) -> Result<SecretRules, PolicyError> {
     generate(p, vault).map(|(rules, _)| rules)

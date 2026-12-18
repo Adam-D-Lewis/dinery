@@ -128,8 +128,10 @@ async fn msb_is_never_asked_to_boot_without_a_value_for_every_saved_rule() {
     .unwrap();
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-msb.sh");
     // The stand-in finds its state through FAKE_MSB, in msb's environment.
-    let msb =
-        MsbCli::with_bin(script).with_secrets(vec![("FAKE_MSB".into(), dir.display().to_string())]);
+    let msb = MsbCli::with_bin(script).with_secrets(
+        vec![("FAKE_MSB".into(), dir.display().to_string())],
+        Vec::new(),
+    );
     msb.start("dine-gone", 512)
         .await
         .expect("msb start refused a saved rule dine has no value for");

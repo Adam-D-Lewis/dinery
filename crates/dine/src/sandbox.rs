@@ -149,10 +149,16 @@ impl Backend {
     }
 
     /// The same backend, with the real secret values msb needs in its
-    /// environment. gVisor sandboxes never hold credentials (see `check`).
-    pub fn with_secrets(&self, env: Vec<(String, String)>) -> Backend {
+    /// environment (`host`) and the variables every program it runs in the
+    /// sandbox is given (`guest`: placeholders and plain values). gVisor
+    /// sandboxes get theirs from dine-net's plan (`with_net`).
+    pub fn with_secrets(
+        &self,
+        host: Vec<(String, String)>,
+        guest: Vec<(String, String)>,
+    ) -> Backend {
         match self {
-            Backend::Msb(m) => Backend::Msb(m.with_secrets(env)),
+            Backend::Msb(m) => Backend::Msb(m.with_secrets(host, guest)),
             other => other.clone(),
         }
     }
@@ -757,6 +763,11 @@ pub struct MsbCli {
     /// Real credential values for the sandbox's `--secret` entries. msb reads
     /// them from its own environment whenever it may boot the sandbox.
     env: Vec<(String, String)>,
+    /// The variables the sandbox was granted (each holding its placeholder,
+    /// or a plain value), given with `-e` to every program run in it. msb's
+    /// saved `--env` reached the first agent but not those launched later
+    /// in the same sandbox, which then had no sign-in.
+    guest_env: Vec<(String, String)>,
 }
 
 impl MsbCli {
@@ -767,6 +778,7 @@ impl MsbCli {
                 .unwrap_or_else(|| "msb".into()),
             units: Units::from_env(),
             env: Vec::new(),
+            guest_env: Vec::new(),
         }
     }
 
@@ -795,6 +807,7 @@ impl MsbCli {
             bin: bin.into(),
             units: Units::Inline,
             env: Vec::new(),
+            guest_env: Vec::new(),
         }
     }
 
@@ -806,10 +819,17 @@ impl MsbCli {
         }
     }
 
-    /// The same backend, with the secrets a sandbox's policy grants.
-    pub fn with_secrets(&self, env: Vec<(String, String)>) -> MsbCli {
+    /// The same backend, with the secrets a sandbox's policy grants: their
+    /// real values for msb (`host`) and the variables its programs get
+    /// (`guest`).
+    pub fn with_secrets(
+        &self,
+        host: Vec<(String, String)>,
+        guest: Vec<(String, String)>,
+    ) -> MsbCli {
         MsbCli {
-            env,
+            env: host,
+            guest_env: guest,
             ..self.clone()
         }
     }
@@ -1154,7 +1174,7 @@ impl MsbCli {
         self.run(&args).await.map(drop)
     }
 
-    fn exec_args(name: &str, who: As, cwd: Option<&str>, extra: &[&str]) -> Vec<OsString> {
+    fn exec_args(&self, name: &str, who: As, cwd: Option<&str>, extra: &[&str]) -> Vec<OsString> {
         let mut a = os(&["exec", "-q"]);
         a.extend(os(extra));
         if let As::Agent = who {
@@ -1168,6 +1188,9 @@ impl MsbCli {
             ]));
         }
         a.extend(os(&["-e", "LANG=C.UTF-8", "-e", BUN_DNS_TTL]));
+        for (k, v) in &self.guest_env {
+            a.extend(["-e".into(), format!("{k}={v}").into()]);
+        }
         if let Some(cwd) = cwd {
             a.extend(os(&["-w", cwd]));
         }
@@ -1189,7 +1212,7 @@ impl MsbCli {
         timeout: Option<Duration>,
     ) -> anyhow::Result<String> {
         Box::pin(self.up(name, timeout)).await?;
-        let mut a = Self::exec_args(name, who, None, &["--no-tty"]);
+        let mut a = self.exec_args(name, who, None, &["--no-tty"]);
         a.extend(os(argv));
         self.run_limited(&a, timeout).await
     }
@@ -1203,7 +1226,7 @@ impl MsbCli {
         argv: &[String],
     ) -> anyhow::Result<String> {
         Box::pin(self.up(name, None)).await?;
-        let mut a = Self::exec_args(name, who, Some(cwd), &["-d"]);
+        let mut a = self.exec_args(name, who, Some(cwd), &["-d"]);
         a.extend(argv.iter().map(OsString::from));
         Ok(self.run(&a).await?.trim().to_owned())
     }
@@ -1222,7 +1245,7 @@ impl MsbCli {
     /// A byte-faithful pipe to a command in the guest, for attach and tunnels.
     pub async fn exec_stream(&self, name: &str, who: As, argv: &[&str]) -> std::io::Result<Child> {
         Box::pin(self.up(name, None)).await?;
-        let mut a = Self::exec_args(name, who, None, &["--stream"]);
+        let mut a = self.exec_args(name, who, None, &["--stream"]);
         a.extend(os(argv));
         self.cmd()
             .args(a)
