@@ -30,13 +30,13 @@ fn vm(w: &World, id: &AgentId) -> PathBuf {
     w.msb.join("vms").join(id.workspace.sandbox_name())
 }
 
-/// What msb's proxy puts in place of the placeholder of `ENV` in the
-/// running VM in `vm`.
-fn swapped(vm: &Path) -> Option<String> {
+/// What msb's proxy puts in place of the placeholder of variable `env` in
+/// the running VM in `vm`.
+fn swapped(vm: &Path, env: &str) -> Option<String> {
     let active = std::fs::read_to_string(vm.join("active")).ok()?;
     let secret = active.lines().find_map(|l| {
         let f: Vec<&str> = l.split('\t').collect();
-        (f.len() >= 3 && f[0] == "E" && f[1] == ENV)
+        (f.len() >= 3 && f[0] == "E" && f[1] == env)
             .then(|| f[2].trim_start_matches("$MSB_").to_owned())
     })?;
     let values = std::fs::read_to_string(vm.join("values")).ok()?;
@@ -47,16 +47,16 @@ fn swapped(vm: &Path) -> Option<String> {
         .map(|(_, v)| v.to_owned())
 }
 
-async fn until_swapped(vm: &Path, want: &str, log: impl Fn() -> String) {
+async fn until_swapped(vm: &Path, env: &str, want: &str, log: impl Fn() -> String) {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
-        if swapped(vm).as_deref() == Some(want) {
+        if swapped(vm, env).as_deref() == Some(want) {
             return;
         }
         assert!(
             Instant::now() < deadline,
-            "the running sandbox swaps {:?}, not the new value\n{}",
-            swapped(vm),
+            "the running sandbox swaps {:?} for ${env}, not the new value\n{}",
+            swapped(vm, env),
             log()
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -138,13 +138,13 @@ async fn a_new_value_replaces_the_old_in_place_and_reaches_a_running_sandbox() {
         w.d.new_agent(&[PROMPT, "--agent", common::SHELL, "--cred", "anthropic"]);
     running(&w.d, &id).await;
     let vm = vm(&w, &id);
-    until_swapped(&vm, OLD, || w.d.log()).await;
+    until_swapped(&vm, ENV, OLD, || w.d.log()).await;
     let boots = std::fs::read_to_string(w.msb.join("events")).unwrap_or_default();
 
     let r = w.d.request(set_value("anthropic", NEW)).await;
     assert_eq!(r, Response::Ok, "{}", w.d.log());
 
-    until_swapped(&vm, NEW, || w.d.log()).await;
+    until_swapped(&vm, ENV, NEW, || w.d.log()).await;
     let (ws, _) = w.d.agent(&id).await;
     assert_eq!(ws.state, SandboxState::Running);
     assert_eq!(ws.policy.credentials, ["anthropic"], "the grant was kept");
@@ -263,12 +263,12 @@ async fn replaced_from_a_worker_it_changes_on_the_control_plane_and_reaches_the_
             f.cp.d.log()
         )
     };
-    until_swapped(&vm, OLD, logs).await;
+    until_swapped(&vm, ENV, OLD, logs).await;
 
     let r = f.worker.d.request(set_value("anthropic", NEW)).await;
     assert_eq!(r, Response::Ok, "{}", logs());
 
-    until_swapped(&vm, NEW, logs).await;
+    until_swapped(&vm, ENV, NEW, logs).await;
     let (ws, _) = f.worker.d.agent(&id).await;
     assert_eq!(ws.policy.credentials, ["anthropic"]);
     let stored = dine::vault::Vault::on(common::state_db(&f.cp.d.home))
@@ -325,4 +325,51 @@ async fn the_cli_replaces_a_value_read_from_stdin_only() {
         .unwrap();
     assert_eq!(stored.value, NEW);
     assert_eq!(stored.env, ENV);
+}
+
+/// A `claude setup-token` token reaches a sandbox as two secrets: the
+/// whole token, and the part after its public prefix for agents that read
+/// the prefix themselves (`presets::SPLIT_SECRETS`). Both swap in the new
+/// token's parts.
+#[tokio::test]
+async fn a_replaced_claude_token_reaches_both_of_its_secrets() {
+    let w = World::start();
+    let add = w.d.run(
+        &["cred", "add", "claude", "--preset", "claude"],
+        "sk-ant-oat01-old-placeholder-7d1e\n",
+    );
+    assert!(
+        add.status.success(),
+        "{}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    let id =
+        w.d.new_agent(&[PROMPT, "--agent", common::SHELL, "--cred", "claude"]);
+    running(&w.d, &id).await;
+    let vm = vm(&w, &id);
+    until_swapped(
+        &vm,
+        "REST_OF_CLAUDE_CODE_OAUTH_TOKEN",
+        "old-placeholder-7d1e",
+        || w.d.log(),
+    )
+    .await;
+    let r =
+        w.d.request(set_value("claude", "sk-ant-oat01-new-placeholder-02bf"))
+            .await;
+    assert_eq!(r, Response::Ok, "{}", w.d.log());
+    until_swapped(
+        &vm,
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "sk-ant-oat01-new-placeholder-02bf",
+        || w.d.log(),
+    )
+    .await;
+    until_swapped(
+        &vm,
+        "REST_OF_CLAUDE_CODE_OAUTH_TOKEN",
+        "new-placeholder-02bf",
+        || w.d.log(),
+    )
+    .await;
 }

@@ -1268,19 +1268,31 @@ pub fn placeholder(name: &str) -> String {
 }
 
 /// Flags for `msb modify` that give a running sandbox a new value for
-/// credential `c`, live: the secret's name and hosts only, so msb keeps
+/// credential `c`, live: each secret's name and hosts only, so msb keeps
 /// its placeholder and where it substitutes it, and rotates the value it
-/// reads from its environment (`secret_args` puts it there).
+/// reads from its environment (`secret_args` puts it there). A split
+/// secret (`presets::SPLIT_SECRETS`) rotates its rest too, as `generate`
+/// gives it.
 pub fn rotate_args(c: &Credential) -> Vec<String> {
-    let var = account_var(c).unwrap_or_else(|| c.env.clone());
     let hosts = unguarded(&c.hosts);
     if hosts.is_empty() {
         return Vec::new();
     }
-    vec![
-        "--secret".into(),
-        format!("{}@{}", secret_name(&var), hosts.join(",")),
-    ]
+    let mut vars = vec![account_var(c).unwrap_or_else(|| c.env.clone())];
+    let split = crate::presets::SPLIT_SECRETS
+        .iter()
+        .any(|(var, prefix)| *var == c.env && c.value.starts_with(prefix));
+    if split && account_var(c).is_none() {
+        vars.push(format!("REST_OF_{}", c.env));
+    }
+    vars.iter()
+        .flat_map(|v| {
+            [
+                "--secret".to_owned(),
+                format!("{}@{}", secret_name(v), hosts.join(",")),
+            ]
+        })
+        .collect()
 }
 
 /// For an account connected to a provider (Settings > Connectors, or an
