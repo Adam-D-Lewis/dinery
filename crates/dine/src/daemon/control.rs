@@ -1549,9 +1549,19 @@ impl Daemon {
             .filter(|w| w.policy.credentials.iter().any(|c| names.contains(c)))
             .cloned()
             .collect();
+        // One sandbox the control plane refuses does not keep the rest on
+        // the old values; the first refusal is the answer.
+        let mut failed = None;
         for w in &affected {
             let before = self.held.lock().unwrap().get(&w.id).cloned();
-            let got = self.hold_credentials(w).await?;
+            let got = match self.hold_credentials(w).await {
+                Ok(got) => got,
+                Err(e) => {
+                    tracing::warn!("loading the changed credentials of {}: {e:#}", w.id);
+                    failed.get_or_insert(e);
+                    continue;
+                }
+            };
             if !matches!(w.state, dine_proto::SandboxState::Running) {
                 continue;
             }
@@ -1569,7 +1579,10 @@ impl Daemon {
             }
         }
         self.oauth_wake.notify_one();
-        Ok(Response::Ok)
+        match failed {
+            Some(e) => Err(e),
+            None => Ok(Response::Ok),
+        }
     }
 
     /// Running sandbox `w` swaps `c`'s current value in from its next

@@ -80,7 +80,7 @@ A fleet is a list of machines and devices that trust each other: an append-only 
 ## Known limits
 
 - The database key protects copies of the data directory, not a running control plane: a process running as your user can read the key file or `dined`'s memory. A backup of your whole home directory holds both the data and the key.
-- A compromised worker holds the credentials of the sandboxes it runs, and can ask the control plane for listings and settings in the name of whoever it says asked. It cannot get any other credential's value.
+- A compromised worker holds the credentials of the sandboxes it runs, and can ask the control plane for listings and settings in the name of whoever it says asked. In that name it can also add a credential or change one (its value, or its hosts with `--keep-value`): only a grant needs the asker's signature. New hosts send the value, from the sandboxes holding it, to wherever the worker chose. It cannot read any other credential's value itself.
 - Linux machines without KVM (gVisor) refuse host folder mounts and per-host network rules, and refuse credentials unless `DINE_GVISOR_CREDS=1` (experimental) gives each sandbox microsandbox's proxy as its only way out; even then only header credentials ([design](design/credential-proxy.md)).
 - A compromised web app host can serve code that steals a device key. Serve the app with `dine app` or from a host you control.
 - The preview origin is shared by all previews in one browser, and serves one preview at a time.

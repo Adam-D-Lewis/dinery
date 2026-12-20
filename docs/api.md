@@ -275,7 +275,7 @@ Credential values never leave the machine and never enter a sandbox; sandboxes g
 | `cred_default` | `name`, `on: bool` | `ok` | edit | `dine cred default NAME on/off` |
 | `cred_tags` | `name`, `tags: string[]` | `ok` | edit | `dine cred tag` |
 | `cred_rename` | `name`, `label?` | `ok` | edit | `dine cred rename` |
-| `cred_set_value` | `name`, `value`. Replaces a token's value in place: id, variable, hosts, headers, name, tags, default and grants stay; running sandboxes holding it send the new value from their next connection on, with no restart. Refused for connected accounts, OAuth, SSH keys, clusters, databases, cloud accounts and plug-ins, which sign in again or are added anew. | `ok` | edit (a person's own credentials only) | `dine cred update` |
+| `cred_set_value` | `name`, `value`. Replaces a token's value in place: id, variable, hosts, headers, name, tags, default and grants stay; running sandboxes holding it send the new value from their next connection on, with no restart. Refused for connected accounts, OAuth, SSH keys, clusters, databases, cloud accounts and plug-ins, which sign in again or are added anew. | `ok` | edit (the credentials the asker sees, as for `cred_rename`) | `dine cred update` |
 | `ssh_key_add` | `name`, `label?`, `private_key?` (left out: a new Ed25519 key), `passphrase?`, `hosts` | `ssh_key {key}` | edit | `dine ssh-key add`, `dine ssh-key gen` |
 | `ssh_key_hosts` | `name`, `hosts` | `ok` | edit | `dine ssh-key hosts` |
 | `ssh_key_pin` | `name`, `host`, `port: u16`, `keys: string[]`, `from?` | `ok` | edit +machine | `dine ssh-key pin` |
