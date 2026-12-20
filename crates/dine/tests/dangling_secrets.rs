@@ -160,9 +160,10 @@ async fn msb_is_never_asked_to_boot_without_a_value_for_every_saved_rule() {
 /// The exact sequence, across machines: a worker's sandbox is granted a
 /// credential and stopped; the control plane removes the credential (it
 /// refuses only while its own sandboxes hold one); the worker's dined
-/// restarts; the sandbox is started. It starts, without the credential,
-/// and its policy no longer names it. Before, the start failed asking for
-/// a credential that no longer existed, and every later start did too.
+/// restarts; the sandbox is started. It starts, without the credential's
+/// value. Before, the start failed asking for a credential that no longer
+/// existed, and every later start did too. The grant stays: only a revoke
+/// or removing the sandbox ends one (docs/design/grants.md).
 #[tokio::test]
 async fn a_sandbox_whose_credential_was_removed_while_it_was_stopped_starts_without_it() {
     let mut f = fleet_with(|_| {}, |_| {});
@@ -210,11 +211,7 @@ async fn a_sandbox_whose_credential_was_removed_while_it_was_stopped_starts_with
     assert_eq!(r, Response::Ok, "{}", f.worker.d.log());
     until_state(&f.worker, &id, SandboxState::Running).await;
     let (ws, _) = f.worker.d.agent(&id).await;
-    assert!(
-        !ws.policy.credentials.iter().any(|c| c == "anthropic"),
-        "{:?}",
-        ws.policy.credentials
-    );
+    assert_eq!(ws.policy.credentials, ["anthropic"]);
     assert!(
         !saved(&f.worker, &id).contains("ANTHROPIC_API_KEY"),
         "{}",

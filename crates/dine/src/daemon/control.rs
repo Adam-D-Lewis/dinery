@@ -57,6 +57,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Why `tell_gone_grants` told: a granted credential's value did not come.
+const MISSING: &str = "missing";
+
 /// The database, in the data directory. Its key is not (`crate::state`).
 pub const DB_FILE: &str = "state.db";
 
@@ -1357,54 +1360,46 @@ impl Daemon {
                 got
             }
         };
-        self.drop_gone_grants(w, &got).await;
+        self.tell_gone_grants(w, &got);
         self.held.lock().unwrap().insert(w.id.clone(), got.clone());
         self.held_stale.lock().unwrap().remove(&w.id);
         self.save_held();
         Ok(got)
     }
 
-    /// Credentials sandbox `w` is granted that the vault no longer has
-    /// (`got` is what it answered for them): removed while the sandbox was
-    /// stopped, or on another machine, which refuses only while its own
-    /// sandboxes hold one. They are dropped from its policy, so it starts
-    /// without them; otherwise every start asked for a credential that is
-    /// gone and failed. Callers read the sandbox again after holding.
-    async fn drop_gone_grants(&self, w: &Workspace, got: &[Credential]) {
-        let mut gone: Vec<String> = w
+    /// Credentials sandbox `w` is granted whose values did not come (`got`
+    /// is what came): deleted, not yet on a control plane just taken over,
+    /// or withheld by the control plane. The sandbox starts without them and
+    /// keeps the grants, which only a revoke or its removal ends; the
+    /// owners are told once (docs/design/grants.md).
+    fn tell_gone_grants(&self, w: &Workspace, got: &[Credential]) {
+        let gone: Vec<&String> = w
             .policy
             .credentials
             .iter()
             .filter(|n| !got.iter().any(|c| &c.name == *n))
-            .cloned()
             .collect();
-        if gone.is_empty() {
-            return;
+        // One back again is told again the next time it goes.
+        let back: Vec<String> = got
+            .iter()
+            .map(|c| format!("{}:{MISSING}", c.name))
+            .collect();
+        if w.grant_notices.iter().any(|k| back.contains(k)) {
+            self.update(&w.id, |w| w.grant_notices.retain(|k| !back.contains(k)));
         }
-        // On a worker, one the control plane did not grant this sandbox
-        // but still has stays named: it is withheld, not gone.
-        if !self.is_control_plane() {
-            let Ok(known) = self.known_credentials().await else {
-                return;
-            };
-            gone.retain(|n| !known.iter().any(|c| &c.name == n));
-            if gone.is_empty() {
-                tracing::warn!(
-                    "{}: the control plane withheld some of its credentials",
-                    w.id
-                );
-                return;
-            }
+        for c in gone {
+            self.tell_grant(
+                w,
+                c,
+                MISSING,
+                format!(
+                    "Sandbox {} ({}) was given {c}, but {} could not get its value, so it runs without it. The grant is kept: it works again once the credential is back. Revoke it in the sandbox's settings if it is gone for good.",
+                    w.id,
+                    w.name,
+                    self.name()
+                ),
+            );
         }
-        tracing::warn!(
-            "{}: granted {} that no longer exist; dropped from it, so it starts without them",
-            w.id,
-            gone.join(", ")
-        );
-        self.update(&w.id, |w| {
-            w.policy.credentials.retain(|n| !gone.contains(n))
-        });
-        self.changed();
     }
 
     /// On a worker: keeps what its sandboxes hold, sealed under the key
@@ -1479,9 +1474,12 @@ impl Daemon {
                 .filter(|c| names.contains(&c.name))
                 .collect());
         }
+        // What the last hold got, which may lack a granted value the
+        // control plane did not give (`tell_gone_grants`): the sandbox runs
+        // without that one, never fails for it.
         match self.held.lock().unwrap().get(&w.id) {
-            Some(h) if names.iter().all(|n| h.iter().any(|c| &c.name == n)) => Ok(h.clone()),
-            _ => {
+            Some(h) => Ok(h.clone()),
+            None => {
                 let cp = self.control_plane().map_or_else(|| "?".into(), |m| m.name);
                 anyhow::bail!(
                     "the credentials of {} are not loaded yet: they come from the control plane {cp}, \

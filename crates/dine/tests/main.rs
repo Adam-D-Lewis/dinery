@@ -109,6 +109,7 @@ mod github_app;
 mod github_app_daemon;
 mod github_calls;
 mod github_usage_daemon;
+mod grants_durable;
 mod guest_rollout;
 mod guest_services;
 mod gvisor;

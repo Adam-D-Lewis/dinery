@@ -123,6 +123,11 @@ pub struct Workspace {
     /// granted it yet (`crate::grants`), handed on at its next hold.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proofs: Vec<dine_proto::control::GrantProof>,
+    /// Grants dined believed wrong and told the owners about, as
+    /// "credential:reason", so each is told once (docs/design/grants.md).
+    /// The grants themselves are never changed for it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grant_notices: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

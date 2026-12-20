@@ -344,6 +344,7 @@ impl Daemon {
         policy = apply(&policy, &PolicyChange::NetSet { network })?;
         // Fail now, not in the background, if a credential is missing or two
         // clash, or if this machine's backend cannot enforce the policy.
+        crate::policy::require_held(&policy.credentials, known)?;
         secret_args(&policy, known)?;
         backend.check_credentials(&policy, known)?;
         if let Err(e) = backend.check(&policy) {
@@ -490,6 +491,7 @@ impl Daemon {
             leftover: None,
             paused: None,
             proofs: proof.into_iter().collect(),
+            grant_notices: Vec::new(),
         };
         let agent_id = w.agent_id(&w.agents[0]);
         {
@@ -883,20 +885,7 @@ impl Daemon {
             }
             SandboxState::Stopped | SandboxState::Failed => self.repair_rules(id.clone()).await,
         }
-        after.revoke_foreign(&id).await;
-    }
-
-    /// Takes back from sandbox `id` every credential of another person
-    /// it holds (`foreign_grants`), as a revoke by its owner would.
-    pub(super) async fn revoke_foreign(self: &Arc<Self>, id: &WorkspaceId) {
-        let Some(w) = self.get(id) else { return };
-        for credential in self.foreign_grants(&w) {
-            tracing::warn!("{id}: holds {credential}, another person's credential; taking it back");
-            let change = PolicyChange::Revoke { credential };
-            if let Err(e) = self.update_policy(id, &change).await {
-                tracing::error!("{id}: taking back another person's credential: {e:#}");
-            }
-        }
+        after.tell_doubtful_grants(&id);
     }
 
     /// Refuses a sandbox `id` of `memory_mib` that the host cannot back
@@ -1713,6 +1702,9 @@ impl Daemon {
                 ..w.clone()
             })
             .await?;
+        if let PolicyChange::Grant { credential } = change {
+            crate::policy::require_held(std::slice::from_ref(credential), &granted)?;
+        }
         secret_args(&policy, &granted)?;
         self.msb.check_credentials(&policy, &granted)?;
         self.msb.check(&policy)?;

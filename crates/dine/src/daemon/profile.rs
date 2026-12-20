@@ -413,16 +413,17 @@ impl Daemon {
         Ok(())
     }
 
-    /// On a worker: the control plane's profile is here, so what a sandbox
-    /// may no longer hold can be judged (`foreign_grants`), and is.
+    /// On a worker: the control plane's profile is here, so grants can be
+    /// judged (`doubtful_grants`); the owners are told of doubtful ones,
+    /// which stay as they are (docs/design/grants.md).
     pub(super) fn profile_reached(self: &Arc<Self>) {
-        // Once: later changes to the list of people take back on their own
+        // Once: later changes to the list of people are judged on their own
         // (`start_profile_task`).
         if !self
             .cp_profile
             .swap(true, std::sync::atomic::Ordering::SeqCst)
         {
-            self.take_back_foreign();
+            self.tell_all_doubtful_grants();
         }
     }
 
@@ -517,7 +518,7 @@ impl Daemon {
                     tokio::select! {
                         () = d.profile_changed.notified() => {
                             d.write_into_running();
-                            d.take_back_foreign();
+                            d.tell_all_doubtful_grants();
                         }
                         _ = every.tick() => {
                             // Each sandbox's starter decides (`learn_from`).
@@ -550,20 +551,12 @@ impl Daemon {
     }
 
     /// After the list of people changes (an owner added, demoted or
-    /// removed), takes back at once what a sandbox may no longer hold,
-    /// instead of at the next start.
-    fn take_back_foreign(self: &Arc<Self>) {
-        let ids: Vec<_> = self
-            .workspaces
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|w| !self.foreign_grants(w).is_empty())
-            .map(|w| w.id.clone())
-            .collect();
+    /// removed): tells the owners of every grant now doubtful. No grant
+    /// changes (docs/design/grants.md).
+    fn tell_all_doubtful_grants(self: &Arc<Self>) {
+        let ids: Vec<_> = self.workspaces.lock().unwrap().keys().cloned().collect();
         for id in ids {
-            let d = self.clone();
-            tokio::spawn(async move { d.revoke_foreign(&id).await });
+            self.tell_doubtful_grants(&id);
         }
     }
 

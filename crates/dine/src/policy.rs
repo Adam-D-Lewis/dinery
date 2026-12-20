@@ -675,10 +675,10 @@ pub fn net_serves(c: &Credential) -> bool {
 /// for, since gVisor sandboxes have no services pipe to them yet.
 pub fn net_secrets(p: &Policy, vault: &[Credential]) -> Result<NetSecrets, PolicyError> {
     for name in &p.credentials {
-        let c = vault
-            .iter()
-            .find(|c| &c.name == name)
-            .ok_or_else(|| PolicyError::NoCredential(name.clone()))?;
+        // Granted, but its value is not here (`require_held`).
+        let Some(c) = vault.iter().find(|c| &c.name == name) else {
+            continue;
+        };
         if !net_serves(c) {
             return Err(PolicyError::NotOnGvisor(plain_name(&c.name)));
         }
@@ -711,6 +711,15 @@ pub fn net_secrets(p: &Policy, vault: &[Credential]) -> Result<NetSecrets, Polic
 
 /// Real credential values, as (variable, value), for msb's environment.
 pub type SecretEnv = Vec<(String, String)>;
+
+/// Refuses granting any of `names` that `vault` (the values this grant
+/// would get) does not have: checked when a grant is made, never later.
+pub fn require_held(names: &[String], vault: &[Credential]) -> Result<(), PolicyError> {
+    match names.iter().find(|n| !vault.iter().any(|c| &c.name == *n)) {
+        Some(n) => Err(PolicyError::NoCredential(n.clone())),
+        None => Ok(()),
+    }
+}
 
 /// Flags for `msb modify`: for each granted variable a secret under its own
 /// name ([`secret_name`]) bound to the credential's hosts, and `--env` giving
@@ -888,10 +897,13 @@ fn generate_all(p: &Policy, vault: &[Credential]) -> Result<(SecretRules, Secret
     // gets the cloud's plain variables.
     let mut clouds: Vec<&str> = Vec::new();
     for name in &p.credentials {
-        let c = vault
-            .iter()
-            .find(|c| &c.name == name)
-            .ok_or_else(|| PolicyError::NoCredential(name.clone()))?;
+        // A grant outlives a moment its value is not here (a control plane
+        // just taken over, a credential being replaced): the sandbox runs
+        // without it and keeps the grant (docs/design/grants.md). Whether
+        // it exists is checked once, when it is granted (`require_held`).
+        let Some(c) = vault.iter().find(|c| &c.name == name) else {
+            continue;
+        };
         // A cloud account's tokens, minted on the control plane, go
         // through msb; the account's own secret never does.
         if let Some(spec) = &c.cloud {

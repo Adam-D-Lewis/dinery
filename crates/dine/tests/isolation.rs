@@ -892,10 +892,11 @@ async fn the_owner_at_the_machine_never_gets_a_members_credential() {
 }
 
 /// A sandbox the owner started before credentials were scoped may hold
-/// bob's token. When dined starts it takes back every credential under a
-/// person's prefix that is not the sandbox owner's own, and leaves the rest.
+/// bob's token. A grant is a person's decision: dined never takes it back
+/// on its own (docs/design/grants.md). At its next start it keeps the
+/// grant, and the owners get one notice naming the sandbox and credential.
 #[tokio::test]
-async fn a_grant_of_someone_elses_credential_made_before_is_taken_back() {
+async fn a_grant_believed_wrong_is_kept_and_the_owners_are_told() {
     let (mut w, bobs) = two_claude_tokens().await;
     let agent = match w.d.request(new_with(Some(vec!["claude".into()]))).await {
         Response::Created { agent, .. } => agent,
@@ -909,18 +910,44 @@ async fn a_grant_of_someone_elses_credential_made_before_is_taken_back() {
             .unwrap()
             .push(held.clone().into());
     });
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
+    let both = vec!["claude".to_owned(), bobs.clone()];
+    told(&w, &agent.workspace.to_string(), &bobs).await;
+    // Kept, also after the notice and another restart.
+    w.d.restart();
+    let until = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < until {
         let (ws, _) = w.d.agent(&agent).await;
-        if ws.policy.credentials == vec!["claude".to_owned()] {
-            break;
+        assert_eq!(ws.policy.credentials, both, "{}", w.d.log());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let n = inbox(&w, ALICE)
+        .await
+        .into_iter()
+        .filter(|i| i.notice.text.contains(&bobs))
+        .count();
+    assert_eq!(n, 1, "one notice per grant and reason");
+}
+
+/// alice's bell on `w`.
+async fn inbox(w: &common::fake::World, who: &str) -> Vec<dine_proto::notify::InboxItem> {
+    match as_lan(w, who, Request::Inbox).await {
+        Response::Inbox { items } => items,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Waits until alice's bell names sandbox `ws` and credential `cred`.
+async fn told(w: &common::fake::World, ws: &str, cred: &str) {
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        let items = inbox(w, ALICE).await;
+        if items
+            .iter()
+            .any(|i| i.notice.text.contains(ws) && i.notice.text.contains(cred))
+        {
+            return;
         }
-        assert!(
-            Instant::now() < deadline,
-            "it still holds {:?}\n{}",
-            ws.policy.credentials,
-            w.d.log()
-        );
+        assert!(Instant::now() < until, "{items:?}\n{}", w.d.log());
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
 }
@@ -997,8 +1024,8 @@ async fn only_a_credentials_own_person_replaces_its_value() {
 /// own CLI, and the schedules and delegated agents that run as it (which
 /// others can save or start), see only the machine's credentials. alice,
 /// the owner, may give her own to a sandbox no one person owns, as her
-/// devices may (tests/control_plane.rs), and it is taken back when a
-/// second owner means nobody's devices act for her.
+/// devices may (tests/control_plane.rs), and it stays lent when a second
+/// owner means nobody's devices act for her: the owners are told.
 #[tokio::test]
 async fn the_machine_never_uses_the_owners_own_credentials_but_she_may_lend_them() {
     let w = common::fake::World::start_activated_with(vec![(
@@ -1089,8 +1116,8 @@ async fn the_machine_never_uses_the_owners_own_credentials_but_she_may_lend_them
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
 
-    // With a second owner devices act for neither: the sandbox gives
-    // alice's back at once, not at the next start.
+    // With a second owner devices act for neither, so dined would not
+    // let alice lend it now. Her grant stays hers; the owners are told.
     let r = as_lan(
         &w,
         ALICE,
@@ -1103,17 +1130,11 @@ async fn the_machine_never_uses_the_owners_own_credentials_but_she_may_lend_them
     )
     .await;
     assert!(!matches!(r, Response::Error { .. }), "{r:?}");
-    let until = Instant::now() + Duration::from_secs(30);
-    loop {
-        let (ws, _) = w.d.agent(&agent).await;
-        if !ws.policy.credentials.contains(&alices) {
-            break;
-        }
-        assert!(
-            Instant::now() < until,
-            "still holds {:?}",
-            ws.policy.credentials
-        );
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
+    told(&w, &agent.workspace.to_string(), &alices).await;
+    let (ws, _) = w.d.agent(&agent).await;
+    assert!(
+        ws.policy.credentials.contains(&alices),
+        "{:?}",
+        ws.policy.credentials
+    );
 }

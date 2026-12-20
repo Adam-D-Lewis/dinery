@@ -707,19 +707,25 @@ fn two_accounts_for_the_same_variable_cannot_share_a_sandbox() {
         secret_args(&p, &vault),
         Err(PolicyError::Conflict { .. })
     ));
+    // A credential that does not exist is refused when granted...
     assert!(matches!(
-        secret_args(
-            &apply(
-                &Policy::default(),
-                &PolicyChange::Grant {
-                    credential: "missing".into()
-                }
-            )
-            .unwrap(),
-            &vault
-        ),
+        dine::policy::require_held(&["missing".into()], &vault),
         Err(PolicyError::NoCredential(_))
     ));
+    // ...while a grant whose value is not here later gives no secret and
+    // no error: the sandbox runs without it, keeping the grant.
+    let (args, env) = secret_args(
+        &apply(
+            &Policy::default(),
+            &PolicyChange::Grant {
+                credential: "missing".into(),
+            },
+        )
+        .unwrap(),
+        &vault,
+    )
+    .unwrap();
+    assert!(args.is_empty() && env.is_empty(), "{args:?}");
 }
 
 #[test]

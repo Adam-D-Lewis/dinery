@@ -12,6 +12,9 @@ use std::time::Duration;
 /// it refuses a person it does not know.
 const ASK_CP: Duration = Duration::from_secs(3);
 
+/// Why `tell_doubtful_grants` told: another person's by today's rules.
+const FOREIGN: &str = "foreign";
+
 /// The start of the error a person who is not on the list gets; the app
 /// shows its "ask the owner to add you" page when it sees it.
 pub const NOT_LISTED: &str = "not_listed";
@@ -243,13 +246,13 @@ impl Daemon {
     }
 
     /// The credentials sandbox `w` holds under a person's prefix that are
-    /// not its owner's own: given before credentials were scoped to their
-    /// person, or by an older dined. Unprefixed ones stay: their owner may
-    /// lend them.
-    pub(super) fn foreign_grants(&self, w: &crate::model::Workspace) -> Vec<String> {
+    /// not its owner's own by today's rules: given before credentials were
+    /// scoped to their person, or by an older dined. Only ever told to the
+    /// owners (`tell_doubtful_grants`), never taken back: a grant is a
+    /// person's decision, and these rules have changed (docs/design/grants.md).
+    pub(super) fn doubtful_grants(&self, w: &crate::model::Workspace) -> Vec<String> {
         // A worker keeps the list of people in memory only: until the
-        // control plane's reaches it after a start, it cannot tell whose a
-        // credential is, and taking one back rebuilds the sandbox.
+        // control plane's reaches it after a start, it cannot judge.
         if !self.is_control_plane() && !self.profile_from_cp() {
             return Vec::new();
         }
@@ -259,6 +262,57 @@ impl Daemon {
             .filter(|c| self.foreign(w.owner(), c))
             .cloned()
             .collect()
+    }
+
+    /// Tells the fleet's owners, once per grant and reason, of each
+    /// doubtful grant of sandbox `id`. Changes no grant.
+    pub(super) fn tell_doubtful_grants(&self, id: &WorkspaceId) {
+        let Some(w) = self.get(id) else { return };
+        for c in self.doubtful_grants(&w) {
+            self.tell_grant(
+                &w,
+                &c,
+                FOREIGN,
+                format!(
+                    "Sandbox {id} ({}) holds {c}, which by today's rules belongs to a person other than the one who started it. dine left the grant as it is. If it should not have it, revoke it in the sandbox's settings.",
+                    w.name
+                ),
+            );
+        }
+    }
+
+    /// Tells the fleet's owners `text` about sandbox `w`'s grant of
+    /// `credential`, once per grant and `reason`, across restarts. A grant
+    /// dined has doubts about is told, never changed (docs/design/grants.md).
+    pub(super) fn tell_grant(
+        &self,
+        w: &crate::model::Workspace,
+        credential: &str,
+        reason: &str,
+        text: String,
+    ) {
+        let key = format!("{credential}:{reason}");
+        let id = &w.id;
+        // Claimed under the lock, so two holds at once tell it once.
+        let mut claimed = false;
+        self.update(id, |w| {
+            if !w.grant_notices.contains(&key) {
+                w.grant_notices.push(key.clone());
+                claimed = true;
+            }
+        });
+        if !claimed {
+            return;
+        }
+        tracing::warn!("{id}: {text}");
+        let n = self.notice_now(
+            format!("grant:{id}:{key}"),
+            dine_proto::notify::EventKind::NeedsInput,
+            format!("Sandbox {id}: a credential it was given"),
+            text,
+            format!("/h/{}", self.identity.public()),
+        );
+        self.notice(n, crate::notify::Audience::Owners);
     }
 
     /// Whether the credential stored as `name` is a person's that a
