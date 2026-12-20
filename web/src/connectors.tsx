@@ -323,7 +323,8 @@ function ConnectionRow({ c, mark, busy, canReconnect, onReconnect, onDisconnect,
 	const zones = zoneLine(conn.zones);
 	// A token about to stop working, or stopped: what to do, under its name.
 	const end = conn.needs_reconnect ? null : credLabel(c).note;
-	const e = useCredEdit(c, conn.account);
+	// An account that signs in (OAuth) runs its sign-in again from its editor too.
+	const e = useCredEdit(c, conn.account, c.oauth ? { run: onReconnect, why: canReconnect ? undefined : "Needs the OAuth client set from this address" } : undefined);
 	return (
 		<SettingsRow
 			mark={mark ?? <CredFace c={c} />}

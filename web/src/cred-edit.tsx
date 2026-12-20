@@ -1,12 +1,14 @@
 // Edit on any credential or connected account row: a pencil beside its
-// title (on hover, always on touch) opens its own name and tags inline. The
-// page gives the save and the fleet's tags through CredEditProvider, so every
-// kind of row gets the same control.
+// title (on hover, always on touch) opens its own name and tags inline, with
+// a field to paste a replacement token (never filled, never shown back) or,
+// for an account that signs in, Sign in again. The page gives the save and
+// the fleet's tags through CredEditProvider, so every kind of row gets the
+// same control.
 
 import type { ComponentChildren } from "preact";
 import { createContext } from "preact";
 import { useContext, useRef, useState } from "preact/hooks";
-import { addTag, changes, shownName, suggestions } from "./cred-edit-logic";
+import { addTag, editRequests, replaceLabel, shownName, suggestions } from "./cred-edit-logic";
 import { allTags } from "./cred-tags";
 import type { Dine } from "./dine";
 import { TagBadges } from "./tag-badges";
@@ -15,31 +17,36 @@ import { Button, Icon, toast } from "./ui";
 
 interface Edit {
 	tags: string[];
-	save: (c: CredInfo, label: string, tags: string[]) => Promise<boolean>;
+	save: (c: CredInfo, label: string, tags: string[], value: string) => Promise<boolean>;
+}
+
+/** An account's own sign-in, run again from its row; `why` says why it cannot run from here. */
+export interface SignIn {
+	run: () => void;
+	why?: string;
 }
 
 const EditContext = createContext<Edit | null>(null);
 
 /** Gives the rows under it Edit, saving on `machine` and calling `reload` after. */
 export function CredEditProvider({ dine, machine, creds, reload, children }: { dine: Dine; machine: MachineInfo; creds: CredInfo[]; reload: () => Promise<unknown>; children: ComponentChildren }) {
-	const save = async (c: CredInfo, label: string, tags: string[]) => {
-		const name = c.id || c.name;
-		const ch = changes(c, label, tags);
+	const save = async (c: CredInfo, label: string, tags: string[], value: string) => {
+		const reqs = editRequests(c, label, tags, value);
+		let replaced = false;
 		try {
-			if (ch.label !== undefined) {
-				const r = await dine.request(machine, { op: "cred_rename", name, ...(ch.label ? { label: ch.label } : {}) });
+			for (const req of reqs) {
+				const r = await dine.request(machine, req);
 				if (r.result === "error") throw new Error(r.message);
+				replaced ||= req.op === "cred_set_value";
 			}
-			if (ch.tags) {
-				const r = await dine.request(machine, { op: "cred_tags", name, tags: ch.tags });
-				if (r.result === "error") throw new Error(r.message);
-			}
-			if (ch.label !== undefined || ch.tags) toast("Saved");
+			// The machine asked whose the new value is before answering: the reload shows it.
+			if (reqs.length) toast(replaced ? `Replaced the value of ${shownName(c, c.name).title}` : "Saved");
 			await reload();
 			return true;
 		} catch (e) {
 			const m = e instanceof Error ? e.message : String(e);
-			toast(m.includes("unknown variant") ? `${machine.name} runs an older dine that cannot rename; update dine there.` : m, "bad");
+			toast(m.includes("unknown variant") ? `${machine.name} runs an older dine that cannot do this; update dine there.` : m, "bad");
+			if (replaced) await reload();
 			return false;
 		}
 	};
@@ -51,22 +58,26 @@ export function CredEditProvider({ dine, machine, creds, reload, children }: { d
  * for its actions, and the editor while open (the row's `editor`). `fallback`
  * is what the row calls it otherwise.
  */
-export function useCredEdit(c: CredInfo, fallback: string): { title: string; sub: string | null; tags: ComponentChildren; pencil: ComponentChildren; editor: ComponentChildren } {
+export function useCredEdit(c: CredInfo, fallback: string, signIn?: SignIn): { title: string; sub: string | null; tags: ComponentChildren; pencil: ComponentChildren; editor: ComponentChildren } {
 	const edit = useContext(EditContext);
 	const [open, setOpen] = useState(false);
 	const named = shownName(c, fallback);
 	const pencil =
 		edit && !open ? (
-			<button type="button" class="icon-btn cred-edit-btn" aria-label={`Edit the name and tags of ${named.title}`} title="Edit name and tags" onClick={() => setOpen(true)}>
+			<button type="button" class="icon-btn cred-edit-btn" aria-label={`Edit ${named.title}`} title={replaceLabel(c) ? "Edit name, tags and value" : "Edit name and tags"} onClick={() => setOpen(true)}>
 				<Icon.pencil size={15} />
 			</button>
 		) : null;
-	const editor = edit && open ? <CredEditor c={c} fallback={fallback} edit={edit} onClose={() => setOpen(false)} /> : null;
+	const editor = edit && open ? <CredEditor c={c} fallback={fallback} edit={edit} signIn={signIn} onClose={() => setOpen(false)} /> : null;
 	return { title: named.title, sub: named.sub, tags: <TagBadges tags={c.tags} />, pencil, editor };
 }
 
-function CredEditor({ c, fallback, edit, onClose }: { c: CredInfo; fallback: string; edit: Edit; onClose: () => void }) {
+/** The open editor of one row. Exported for its tests. */
+export function CredEditor({ c, fallback, edit, signIn, onClose }: { c: CredInfo; fallback: string; edit: Edit; signIn?: SignIn; onClose: () => void }) {
 	const [name, setName] = useState(c.label ?? "");
+	// Only ever what is typed here: the stored value never reaches the app.
+	const [value, setValue] = useState("");
+	const replace = replaceLabel(c);
 	const [tags, setTags] = useState<string[]>(c.tags ?? []);
 	const [typed, setTyped] = useState("");
 	const [error, setError] = useState<string | null>(null);
@@ -90,13 +101,16 @@ function CredEditor({ c, fallback, edit, onClose }: { c: CredInfo; fallback: str
 			all = r.tags!;
 		}
 		setBusy(true);
-		const ok = await edit.save(c, name, all);
+		const ok = await edit.save(c, name, all, value);
 		setBusy(false);
-		if (ok) onClose();
+		if (ok) {
+			setValue("");
+			onClose();
+		}
 	};
 	const id = c.id || c.name;
 	return (
-		<div class="cred-edit" role="group" aria-label={`Name and tags of ${fallback}`} onKeyDown={(e) => e.key === "Escape" && onClose()}>
+		<div class="cred-edit" role="group" aria-label={`Edit ${fallback}`} onKeyDown={(e) => e.key === "Escape" && onClose()}>
 			<label class="cred-edit-field">
 				<span class="cred-edit-label">Name</span>
 				<input class="input" value={name} placeholder={fallback} maxLength={80} autoFocus onInput={(e) => setName(e.currentTarget.value)} onKeyDown={(e) => e.key === "Enter" && void save()} />
@@ -146,6 +160,39 @@ function CredEditor({ c, fallback, edit, onClose }: { c: CredInfo; fallback: str
 					</div>
 				)}
 			</div>
+			{replace && (
+				<label class="cred-edit-field">
+					<span class="cred-edit-label">{replace}</span>
+					<input
+						class="input mono"
+						type="password"
+						name={`replace-${id}`}
+						autoComplete="new-password"
+						autoCapitalize="off"
+						autoCorrect="off"
+						spellcheck={false}
+						value={value}
+						placeholder="Paste the new value"
+						aria-describedby={`replace-${id}-hint`}
+						onInput={(e) => setValue(e.currentTarget.value)}
+						onKeyDown={(e) => e.key === "Enter" && void save()}
+					/>
+					<span class="cred-edit-hint" id={`replace-${id}-hint`}>
+						Leave empty to keep the current one. Sandboxes holding it keep it and switch to the new value without a restart.
+					</span>
+				</label>
+			)}
+			{signIn && (
+				<div class="cred-edit-field">
+					<span class="cred-edit-label">Sign-in</span>
+					<div class="cred-edit-signin">
+						<Button type="button" class="btn-quiet" icon={Icon.refresh} why={signIn.why} disabled={busy} onClick={signIn.run}>
+							Sign in again
+						</Button>
+						{signIn.why && <span class="cred-edit-hint">{signIn.why}</span>}
+					</div>
+				</div>
+			)}
 			{error && (
 				<p class="error-text" role="alert">
 					{error}

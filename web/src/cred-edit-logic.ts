@@ -1,8 +1,9 @@
-// A credential's own name and tags as its row edits them: what the row
-// shows, which tags to suggest, and what to send. The rules are the
-// machine's (dine_proto::cred_label, dine_proto::cred_tags).
+// A credential's own name, tags and value as its row edits them: what the
+// row shows, which tags to suggest, and what to send. The rules are the
+// machine's (dine_proto::cred_label, dine_proto::cred_tags,
+// Request::CredSetValue).
 
-import type { CredInfo } from "./types.ts";
+import type { CredInfo, Request } from "./types.ts";
 
 const MAX_TAGS = 16;
 const MAX_TAG = 32;
@@ -38,5 +39,31 @@ export function changes(c: CredInfo, name: string, tags: string[]): { label?: st
 	const now = name.trim() || null;
 	if (was !== now) out.label = now;
 	if ((c.tags ?? []).join(",") !== tags.join(",")) out.tags = tags;
+	return out;
+}
+
+/**
+ * What the field for a new value is called, in the words of its kind, or
+ * null when the credential takes no pasted value: connected accounts and
+ * OAuth sign in again, and SSH keys, clusters, databases, cloud accounts and
+ * plug-ins are added anew.
+ */
+export function replaceLabel(c: CredInfo): string | null {
+	if (c.oauth || c.connection || c.ssh || c.kube || c.db || c.cloud || c.plugin) return null;
+	if (c.env.endsWith("_PASSWORD")) return "Replace password";
+	if (c.env.endsWith("_SECRET")) return "Replace secret";
+	if (c.env.endsWith("_KEY")) return "Replace key";
+	return "Replace token";
+}
+
+/** What Save sends, in order: the new value (when one was pasted), then the name and tags that changed. */
+export function editRequests(c: CredInfo, name: string, tags: string[], value: string): Request[] {
+	const id = c.id || c.name;
+	const out: Request[] = [];
+	const v = value.trim();
+	if (v) out.push({ op: "cred_set_value", name: id, value: v });
+	const ch = changes(c, name, tags);
+	if (ch.label !== undefined) out.push({ op: "cred_rename", name: id, ...(ch.label ? { label: ch.label } : {}) });
+	if (ch.tags) out.push({ op: "cred_tags", name: id, tags: ch.tags });
 	return out;
 }

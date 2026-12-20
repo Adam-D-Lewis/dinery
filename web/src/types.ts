@@ -302,6 +302,7 @@ export type Request =
 	| { op: "cred_default"; name: string; on: boolean }
 	| { op: "cred_tags"; name: string; tags: string[] }
 	| { op: "cred_rename"; name: string; label?: string }
+	| { op: "cred_set_value"; name: string; value: string }
 	| { op: "kube_add"; name?: string; kubeconfig: string; context?: string; namespaces: string[]; read_only: boolean }
 	| { op: "kube_limits"; name: string; namespaces: string[]; read_only: boolean }
 	| { op: "db_add"; name: string; engine: string; host: string; port: number; database: string; user: string; password: string; network: string; sslmode: string; tls_name?: string; ca?: string; read_only: boolean; statement_timeout_ms?: number; tags: string[] }
@@ -1112,6 +1113,8 @@ export interface CredInfo {
 	ssh?: SshKeyInfo;
 	/** Set for an AWS, Google Cloud or Azure account: never its secret. */
 	cloud?: CloudSpec;
+	/** Set for a credential a plug-in serves: its fields and the names of its secrets, never their values. */
+	plugin?: { plugin: string; fields: Record<string, string>; secrets: string[] };
 }
 
 /** Where an AWS account's IAM Roles Anywhere session comes from; `expires` is when dine's certificate ends, Unix seconds. */

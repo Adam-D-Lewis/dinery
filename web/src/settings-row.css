@@ -767,6 +767,8 @@
 }
 
 .cred-edit {
+	/* Wide enough for "Replace password" on one line. */
+	--cred-edit-label: 7.5rem;
 	display: grid;
 	gap: var(--s3);
 	padding: var(--s3) var(--s4);
@@ -777,7 +779,7 @@
 
 .cred-edit-field {
 	display: grid;
-	grid-template-columns: 56px minmax(0, 1fr);
+	grid-template-columns: var(--cred-edit-label) minmax(0, 1fr);
 	align-items: start;
 	gap: var(--s1) var(--s3);
 }
@@ -861,7 +863,26 @@
 
 .cred-edit > .error-text {
 	margin: 0;
-	padding-left: calc(56px + var(--s3));
+	padding-left: calc(var(--cred-edit-label) + var(--s3));
+}
+
+.cred-edit-hint {
+	grid-column: 2;
+	max-width: 420px;
+	color: var(--ink-3);
+	font-size: var(--fs-xs);
+	line-height: 1.4;
+}
+
+.cred-edit-signin {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--s1) var(--s3);
+}
+
+.cred-edit-signin > .cred-edit-hint {
+	grid-column: auto;
 }
 
 .cred-edit-actions {
@@ -884,6 +905,10 @@
 	}
 
 	.cred-edit-offer {
+		grid-column: 1;
+	}
+
+	.cred-edit-hint {
 		grid-column: 1;
 	}
 
