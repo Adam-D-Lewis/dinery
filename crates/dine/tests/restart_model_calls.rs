@@ -206,11 +206,7 @@ async fn model_calls_keep_the_real_token_across_restarts_while_the_control_plane
         .unwrap()
         .as_nanos();
     let token = format!("sk-ant-oat01-test-{}-{nanos}", std::process::id());
-    let env = vec![
-        ("DINE_WATCHDOG_MS".into(), "150".into()),
-        ("DINE_RULES_QUIET_MS".into(), "100".into()),
-        ("DINE_RULES_DEADLINE_MS".into(), "200".into()),
-    ];
+    let env = vec![("DINE_WATCHDOG_MS".into(), "150".into())];
     let mut f = fleet_env(env, |_| {}, |_| {});
     let add = f.worker.d.run(
         &["cred", "add", "claude", "--preset", "claude"],

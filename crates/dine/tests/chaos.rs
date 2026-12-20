@@ -492,14 +492,11 @@ async fn came_back_idle(sc: &mut Scenario, w: &World, id: &AgentId, launches: us
 async fn secret_rules_rotate_while_dined_is_down() {
     let mut sc = Scenario::new(
         "secret rules rotate while dined is down",
-        "the VM runs with old rules that refuse placeholders (403) and its agent waits for input; dined restarts",
+        "the VM runs with old rules that refuse placeholders (403) and its agent waits for input; dined restarts, later its owner stops and starts it",
     );
-    let (mut w, id) = up(vec![
-        ("DINE_RULES_QUIET_MS".into(), "300".into()),
-        ("DINE_RULES_DEADLINE_MS".into(), "300".into()),
-    ])
-    .await;
+    let (mut w, id) = up(Vec::new()).await;
     set_status(&w, &id, "needs_input").await;
+    let launches = w.launches().len();
     w.d.crash();
     for f in ["saved", "active"] {
         let p = vm(&w, &id).join(f);
@@ -507,12 +504,42 @@ async fn secret_rules_rotate_while_dined_is_down() {
         std::fs::write(&p, rules.replace(",passthrough=*", "")).unwrap();
     }
     w.d.come_back();
-    came_back(&mut sc, &w, &id, 2).await;
+    // A restart of dined never restarts the sandbox: the new rules wait.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !w.d.agent(&id).await.0.new_rules {
+        assert!(
+            Instant::now() < deadline,
+            "never shown waiting: {}",
+            w.d.log()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    kept_running(&mut sc, &w, &id, launches);
+    files_intact(&mut sc, &w, &id);
+    conversation_intact(&mut sc, &w, &id);
+    status_truthful(&mut sc, &w, &id).await;
+    // Its next start, its owner's, takes them.
+    for r in [
+        Request::Stop {
+            workspace: id.workspace.clone(),
+        },
+        Request::Start {
+            workspace: id.workspace.clone(),
+        },
+    ] {
+        let r = w.d.request(r).await;
+        assert!(matches!(r, Response::Ok), "{r:?}");
+    }
+    w.wait_running(&id).await;
+    no_403(&mut sc, &w, &id, true);
     sc.checking(Invariant::StatusTruthful);
-    assert!(
-        !w.d.agent(&id).await.0.new_rules,
-        "still says new rules wait"
-    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while w.d.agent(&id).await.0.new_rules {
+        assert!(Instant::now() < deadline, "still says new rules wait");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_secrets_never_logged(&w);
 }
 
 async fn update_policy(w: &World, id: &AgentId, change: PolicyChange) {

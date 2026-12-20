@@ -195,7 +195,7 @@ impl Daemon {
                         d.boot(&msb, &w, super::lifecycle::Fresh::No).await?;
                         let why =
                             super::lifecycle::cut_off("Your sandbox restarted with new sizes");
-                        d.resume_agents(&msb, &id, Some(&why), false).await
+                        d.resume_agents(&msb, &id, Some(&why)).await
                     }
                     .await;
                     d.finish(&id, result).await;

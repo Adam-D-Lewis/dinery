@@ -6,74 +6,21 @@
 //!
 //! - before every boot of a stopped VM, with `msb modify` (saved for the
 //!   start that follows);
-//! - for a VM that runs when dined starts, by restarting it at a safe
-//!   moment, through the same path as a crash restart: its work is
-//!   checkpointed and each agent resumes its own conversation. A safe moment
-//!   is one where no agent is in a turn: each is idle, waiting for input
-//!   (an agent the old rules blocked waits there), or exited. Until
-//!   `DEADLINE` it must also have lasted `QUIET`; after it, any will do.
-//!   A working agent is never interrupted.
+//! - for a VM that runs, never: dine does not stop or restart a running
+//!   sandbox, and so its agents' programs, for rules. A VM found running
+//!   with other rules (a build that generates them differently, after an
+//!   upgrade or a rollback) keeps them until it next boots, and the app
+//!   shows that new rules wait for that. Before, dined restarted it at the
+//!   first moment no agent was in a turn, so every upgrade that changed
+//!   the rules, and the rollback after it, rebooted every idle sandbox and
+//!   launched each of its agents again.
 
 use super::Daemon;
-use super::lifecycle::Resume;
 use crate::model::Workspace;
 use crate::policy::secret_rules;
 use crate::sandbox::{Backend, Modify};
-use dine_proto::{AgentStatus, SandboxState, WorkspaceId};
+use dine_proto::{SandboxState, WorkspaceId};
 use std::sync::Arc;
-use std::time::Duration;
-
-/// How long every agent must have been out of a turn before its sandbox
-/// restarts, so a person answering a question is not cut off.
-const QUIET: Duration = Duration::from_secs(60);
-/// After this long waiting, a pending change takes the first safe moment.
-const DEADLINE: Duration = Duration::from_secs(10 * 60);
-
-/// `default`, or the milliseconds in `var` (for tests).
-fn wait(var: &str, default: Duration) -> Duration {
-    std::env::var(var)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .map_or(default, Duration::from_millis)
-}
-
-/// No agent in `w` is in a turn, and when `quiet` is given, none has
-/// changed state for that long.
-fn safe(w: &Workspace, now_ms: u64, quiet: Option<Duration>) -> bool {
-    let quiet = quiet.map_or(0, |q| q.as_millis() as u64);
-    w.agents.iter().all(|a| match a.status {
-        AgentStatus::Exited { .. } => true,
-        AgentStatus::Idle | AgentStatus::NeedsInput => {
-            a.since.is_some_and(|t| now_ms.saturating_sub(t) >= quiet)
-        }
-        AgentStatus::Starting | AgentStatus::Working => false,
-    })
-}
-
-/// Why `w` is not ready for its restart, in words: it does not run, or
-/// an agent is mid-turn or changed state less than `quiet` ago.
-fn not_ready(w: &Workspace, now_ms: u64, quiet: Duration) -> String {
-    if w.state != SandboxState::Running {
-        return "it is not running".into();
-    }
-    let quiet_ms = quiet.as_millis() as u64;
-    for a in &w.agents {
-        let id = w.agent_id(a);
-        match a.status {
-            AgentStatus::Starting | AgentStatus::Working => return format!("{id} is mid-turn"),
-            AgentStatus::Idle | AgentStatus::NeedsInput
-                if a.since.is_none_or(|t| now_ms.saturating_sub(t) < quiet_ms) =>
-            {
-                return format!(
-                    "{id} changed state less than {} s ago",
-                    quiet.as_secs().max(1)
-                );
-            }
-            _ => {}
-        }
-    }
-    "an agent changed state".into()
-}
 
 impl Daemon {
     /// Flags for `msb modify` that make the rules msb saved for `w` the
@@ -178,24 +125,9 @@ impl Daemon {
         }
     }
 
-    /// Records, for the app and the journal, what sandbox `id`'s restart
-    /// for new rules waits for now (`None`: nothing).
-    fn waits_for(&self, id: &WorkspaceId, why: Option<&str>) {
-        if self
-            .get(id)
-            .is_none_or(|w| w.new_rules_wait.as_deref() == why)
-        {
-            return;
-        }
-        if let Some(why) = why {
-            tracing::info!("{id}: its restart for new rules waits: {why}");
-        }
-        self.update(id, |w| w.new_rules_wait = why.map(str::to_owned));
-        self.changed();
-    }
-
     /// For a VM that runs: when it booted with other rules than dine
-    /// generates now, marks it and restarts it once its agents are idle.
+    /// generates now, marks it as waiting for them until its next boot.
+    /// Nothing in it is stopped or started again.
     pub(super) async fn check_rules(self: &Arc<Self>, id: &WorkspaceId) {
         let stale = async {
             let w = self.require(id)?;
@@ -213,7 +145,7 @@ impl Daemon {
                 return Ok(false);
             }
             tracing::info!(
-                "{id}: runs with secret rules {}, not {}; restarting it when no agent is mid-turn",
+                "{id}: runs with secret rules {}, not {}; they wait for its next boot",
                 active.fingerprint(),
                 want.fingerprint()
             );
@@ -221,83 +153,16 @@ impl Daemon {
         }
         .await;
         match stale {
-            Ok(true) => {
+            Ok(true) if self.get(id).is_some_and(|w| w.new_rules_since.is_none()) => {
                 let now = super::now_ms();
                 self.update(id, |w| {
                     w.new_rules_since.get_or_insert(now);
                 });
                 self.changed();
-                tokio::spawn(self.clone().restart_when_idle(id.clone()));
             }
+            Ok(true) => {}
             Ok(false) => self.rules_current(id),
             Err(e) => tracing::warn!("{id}: checking its secret rules: {e:#}"),
-        }
-    }
-
-    /// Waits for a safe moment, then saves the sandbox's work, stops its VM
-    /// and starts it again as after a crash, which applies the new rules
-    /// before it boots. Ends when another boot applied them, or the sandbox
-    /// was stopped or removed (its next start applies them).
-    async fn restart_when_idle(self: Arc<Self>, id: WorkspaceId) {
-        let quiet = wait("DINE_RULES_QUIET_MS", QUIET);
-        let deadline = wait("DINE_RULES_DEADLINE_MS", DEADLINE).as_millis() as u64;
-        let every = (quiet.min(Duration::from_millis(deadline)) / 4)
-            .clamp(Duration::from_millis(50), Duration::from_secs(5));
-        loop {
-            tokio::time::sleep(every).await;
-            let ready = |w: &Workspace| {
-                let now = super::now_ms();
-                let overdue = w
-                    .new_rules_since
-                    .is_some_and(|t| now.saturating_sub(t) >= deadline);
-                w.state == SandboxState::Running && safe(w, now, (!overdue).then_some(quiet))
-            };
-            let Some(w) = self.get(&id) else { return };
-            if w.new_rules_since.is_none()
-                || self.draining()
-                || matches!(w.state, SandboxState::Stopped | SandboxState::Failed)
-            {
-                return;
-            }
-            // An agent out of a turn may have left work running.
-            let why = match ready(&w) {
-                false => Some(not_ready(&w, super::now_ms(), quiet)),
-                true => self.work_running(&w, None).await,
-            };
-            self.waits_for(&id, why.as_deref());
-            if why.is_some() {
-                continue;
-            }
-            if let Err(e) = self.checkpoint_now(&id).await {
-                tracing::warn!("checkpoint of {id} before its restart: {e:#}");
-            }
-            let lock = self.lock_for(&id);
-            let held = lock.lock().await;
-            // Checked again under the lock: an agent may have started a turn.
-            let Some(w) = self
-                .get(&id)
-                .filter(|w| w.new_rules_since.is_some() && ready(w))
-            else {
-                continue;
-            };
-            if self.work_running(&w, None).await.is_some() {
-                continue;
-            }
-            self.stop_monitors(&id);
-            self.set_state(
-                &id,
-                SandboxState::Restarting,
-                Some("restarting to pick up new rules".into()),
-            );
-            let stopped = async { self.msb_for(&w)?.stop(&id.sandbox_name()).await }.await;
-            drop(held);
-            if let Err(e) = stopped {
-                tracing::error!("{id}: stopping it for new credential rules: {e:#}");
-                self.set_state(&id, SandboxState::Running, None);
-                self.start_monitors(&id);
-                return;
-            }
-            return self.resume(id, Resume::NewRules).await;
         }
     }
 }

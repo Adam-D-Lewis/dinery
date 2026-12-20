@@ -621,7 +621,7 @@ impl Daemon {
         self.place_unplaced(&msb, id, progress).await?;
         self.apply_resume(&msb, id).await?;
         let why = cut_off("dine restarted while it was setting up your sandbox");
-        self.resume_agents(&msb, id, Some(&why), false).await?;
+        self.resume_agents(&msb, id, Some(&why)).await?;
         self.set_state(id, SandboxState::Running, None);
         self.start_monitors(id);
         Ok(())
@@ -1136,9 +1136,7 @@ impl Daemon {
                     Resume::Start | Resume::Wake | Resume::Unfinished => {
                         self.set_state(&id, w.state, Some(format!("{e:#}")))
                     }
-                    Resume::Reconcile | Resume::Crash | Resume::NewRules => {
-                        self.fail(&id, &e).await
-                    }
+                    Resume::Reconcile | Resume::Crash => self.fail(&id, &e).await,
                 }
             }
         }
@@ -1164,7 +1162,7 @@ impl Daemon {
             Resume::Wake | Resume::Unfinished => {
                 w.state == SandboxState::Stopped && w.paused.is_some()
             }
-            Resume::Reconcile | Resume::Crash | Resume::NewRules => {
+            Resume::Reconcile | Resume::Crash => {
                 matches!(w.state, SandboxState::Running | SandboxState::Restarting)
             }
         };
@@ -1183,7 +1181,7 @@ impl Daemon {
         }
         // Under memory pressure a sandbox that must come back (it crashed,
         // or dined found it down) waits for it to ease instead of failing.
-        let comes_back = matches!(why, Resume::Crash | Resume::Reconcile | Resume::NewRules);
+        let comes_back = matches!(why, Resume::Crash | Resume::Reconcile);
         if comes_back && self.pressure() == dine_proto::MemoryPressure::High {
             self.wait_for_memory(
                 id,
@@ -1195,7 +1193,6 @@ impl Daemon {
         }
         let detail = match why {
             Resume::Crash => "the sandbox stopped unexpectedly; starting it again",
-            Resume::NewRules => "restarting to pick up new rules",
             _ => "starting the sandbox",
         };
         match self.admit_boot(id, detail) {
@@ -1248,23 +1245,20 @@ impl Daemon {
                 }
                 self.boot(&msb, &w, Fresh::No).await?;
             }
-            self.resume_agents(&msb, &id, said.as_deref(), why == Resume::NewRules)
-                .await
+            self.resume_agents(&msb, &id, said.as_deref()).await
         }
         .await;
         self.finish(&id, result).await;
     }
 
     /// Starts each agent that should run and does not, after its projects.
-    /// One whose session ended mid-turn is told `said` once it waits, and
-    /// with `waiting_too` so is one that was waiting for input. With no
-    /// `said`, nothing is typed into any.
+    /// One whose session ended mid-turn is told `said` once it waits. With
+    /// no `said`, nothing is typed into any.
     pub(super) async fn resume_agents(
         self: &Arc<Self>,
         msb: &Backend,
         id: &WorkspaceId,
         said: Option<&str>,
-        waiting_too: bool,
     ) -> anyhow::Result<()> {
         // An agent never starts in a sandbox whose projects are missing.
         self.prepare_projects(msb, id).await?;
@@ -1303,7 +1297,6 @@ impl Daemon {
             // Its session ended mid-turn, or before it answered a message:
             // the resumed one waits, so tell it to go on.
             let told = a.status == AgentStatus::Working
-                || (waiting_too && a.status == AgentStatus::NeedsInput)
                 || matches!(
                     crate::messages::unfinished(&a.inbox, a.turns.ended),
                     Some(crate::messages::Unfinished::Unanswered(_))
@@ -1743,7 +1736,7 @@ impl Daemon {
             let msb = self.msb_for(&w)?;
             self.rebuild_vm(&msb, &w).await?;
             let why = cut_off("Your sandbox restarted to apply new settings");
-            self.resume_agents(&msb, &id, Some(&why), false).await
+            self.resume_agents(&msb, &id, Some(&why)).await
         }
         .await;
         self.finish(&id, result).await;
@@ -2196,8 +2189,6 @@ pub(super) enum Resume {
     Reconcile,
     /// Its VM went down on its own while dined ran.
     Crash,
-    /// dined stopped its VM to boot it with new secret rules (see `rules`).
-    NewRules,
     /// Something needs a paused sandbox (see `pause`). Only from paused,
     /// and nothing is typed into its agents: none was working.
     Wake,
@@ -2215,9 +2206,6 @@ impl Resume {
             Resume::Reconcile => "Your sandbox went down with dine and was started again",
             Resume::Crash => {
                 "Your sandbox stopped unexpectedly (it crashed or ran out of memory) and dine started it again"
-            }
-            Resume::NewRules => {
-                "Your sandbox restarted to pick up new credential rules (requests refused with 403 Request blocked by secret policy may work now)"
             }
             Resume::Unfinished => {
                 "Your sandbox was paused to free this machine's memory and dine started it again"

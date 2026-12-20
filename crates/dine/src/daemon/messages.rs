@@ -141,8 +141,6 @@ impl Daemon {
                 }
                 let can = w.state == SandboxState::Running
                     && !self.pausing(&w.id)
-                    // Secret rules wait for a quiet moment to restart it.
-                    && w.new_rules_since.is_none()
                     && !a.stopped
                     && !matches!(a.status, AgentStatus::Exited { .. })
                     // Its program is being started again on a new dine-guest.

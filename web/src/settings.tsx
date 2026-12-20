@@ -137,8 +137,7 @@ export function Settings({ dine, row, onAgent }: { dine: Dine; row: Row; onAgent
 				)}
 				{w.new_rules && !restarting && (
 					<p class="banner settings-status" role="status">
-						Waiting to pick up new rules. It restarts on the same disk once no agent is mid-turn (waiting for input counts), and each agent resumes its conversation. A working agent is never interrupted.
-						{w.new_rules_wait && <> Now waiting: {w.new_rules_wait}.</>}
+						New credential rules wait for its next start. dine never restarts a running sandbox for them; stop and start it to apply them now.
 					</p>
 				)}
 				{failed && (

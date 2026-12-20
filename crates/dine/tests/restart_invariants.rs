@@ -113,9 +113,15 @@ fn env() -> Vec<(String, String)> {
 impl Crew {
     /// The agents on a machine of their own.
     async fn start() -> Crew {
+        Crew::start_with(Vec::new()).await
+    }
+
+    /// The agents on a machine of their own, its dined also given `extra`.
+    async fn start_with(extra: Vec<(String, String)>) -> Crew {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let clouds = fake_gcp().await;
         let mut env = env();
+        env.extend(extra);
         env.push(("DINE_GCP_RESOURCE_MANAGER".into(), clouds.clone()));
         Crew::on(Host::Solo(World::start_activated_with(env)), &clouds).await
     }
@@ -655,6 +661,44 @@ async fn twenty_restarts_of_every_kind_leave_every_agent_undisturbed() {
             .collect();
         assert_eq!(mine.len(), 1, "{launches:?}");
     }
+    c.assert_watchdog_idle().await;
+}
+
+/// A secret rule this build of dine does not make: what a build that
+/// generates other rules (an older or a newer one) left in msb.
+const OTHER_BUILDS_RULE: &str = "S\tOTHER_BUILD_SECRET\t\texample.com\n";
+
+/// dine is upgraded to a build that generates other secret rules than
+/// the one that booted the agents' VMs: every VM runs with rules the new
+/// dined would not make. It takes every VM over as it runs, all agents
+/// idle long enough for any restart to find a safe moment, and no agent
+/// is disturbed, then or on later watchdog passes. The new rules wait for
+/// each sandbox's next boot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_upgrade_that_makes_other_secret_rules_leaves_every_agent_undisturbed() {
+    let mut c = Crew::start_with(vec![
+        ("DINE_RULES_QUIET_MS".into(), "100".into()),
+        ("DINE_RULES_DEADLINE_MS".into(), "100".into()),
+    ])
+    .await;
+    c.print("before the upgrade");
+    let before = c.settled().await;
+    for a in &c.agents {
+        let vm = c.w().msb.join("vms").join(a.id.workspace.sandbox_name());
+        for f in ["saved", "active"] {
+            let mut rules = std::fs::read_to_string(vm.join(f)).unwrap();
+            rules.push_str(OTHER_BUILDS_RULE);
+            std::fs::write(vm.join(f), rules).unwrap();
+        }
+    }
+    for (n, how) in [Restart::Graceful, Restart::Killed].into_iter().enumerate() {
+        c.print(&format!("after upgrade {n} ({how:?})"));
+        c.restart(how).await;
+        c.assert_undisturbed(&before).await;
+        // Past many rule checks of the watchdog (every 20 passes).
+        c.assert_kept_for(&before, Duration::from_secs(8)).await;
+    }
+    c.assert_undisturbed(&before).await;
     c.assert_watchdog_idle().await;
 }
 
