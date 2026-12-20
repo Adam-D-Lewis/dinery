@@ -1,16 +1,18 @@
 // /chat: the owner's conversation with their orchestrator agent
-// (docs/design/orchestrator.md). A full page with nothing but the messages and
-// a text box: the owner's words on the right, the orchestrator's on the left as
+// (docs/design/orchestrator.md), a page of the app's shell like Agents: the
+// messages and a text box: the owner's words on the right, the orchestrator's on the left as
 // Markdown, dine's own notes small in the middle, and proposal cards that only
 // the owner's tap acts on. One long poll keeps it live while the page is open.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Dine } from "./dine";
 import { Button, Icon } from "./ui";
-import { Link, goToPath } from "./link";
+import { goToPath } from "./link";
+import { HeaderSub } from "./page-header";
 import { renderMarkdown } from "./markdown";
 import { useGrow } from "./grow";
-import { agentFor, knownPresets, presetName } from "./presets";
+import { agentFor, presetName } from "./presets";
+import { AgentField, usePresets } from "./agent-fields";
 import { appLink, approve, strayLink, cardOf, mergeItems, outgoing, settleSent, typingOf, type Fleet, type Part, type Sent } from "./chat-model";
 import type { ChatItem, Decision, Harness, MachineInfo, Orchestrator, Response } from "./types";
 import "./chat.css";
@@ -89,52 +91,44 @@ export function ChatPage({ dine }: { dine: Dine }) {
 	const chat = useChat(dine, cp);
 	const fleet = fleetOf(dine);
 	const typing = typingOf(chat.orch);
-	const scroller = useRef<HTMLDivElement>(null);
-	// Follow new messages unless the person scrolled up to read.
+	// Follow new messages unless the person scrolled up to read. The page scrolls in the window, as every page of the app.
 	const stick = useRef(true);
-	const onScroll = () => {
-		const el = scroller.current;
-		if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-	};
+	useEffect(() => {
+		const on = () => {
+			const el = document.scrollingElement;
+			if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+		};
+		window.addEventListener("scroll", on, { passive: true });
+		return () => window.removeEventListener("scroll", on);
+	}, []);
 	useLayoutEffect(() => {
-		const el = scroller.current;
+		const el = document.scrollingElement;
 		if (el && stick.current) el.scrollTop = el.scrollHeight;
 	}, [chat.items, chat.sent, typing, chat.loaded]);
 
-	const head = (
-		<header class="chat-top">
-			<Link to={{ name: "list" }} class="chat-back" label="All agents">
-				<Icon.back size={18} />
-				<span>Agents</span>
-			</Link>
-			{chat.orch && (
-				<span class="chat-who">
-					<span class={`chat-dot is-${chat.orch.state === "running" ? chat.orch.status.state : chat.orch.state}`} aria-hidden="true" />
-					{harnessLabel(chat.orch.harness)}
-				</span>
-			)}
-		</header>
+	// The orchestrator and what it is doing, under the page's name in the app's header.
+	const who = chat.orch && (
+		<HeaderSub>
+			<span class="chat-who">
+				<span class={`chat-dot is-${chat.orch.state === "running" ? chat.orch.status.state : chat.orch.state}`} aria-hidden="true" />
+				{harnessLabel(chat.orch.harness)}
+			</span>
+		</HeaderSub>
 	);
 
 	if (!cp)
 		return (
-			<div class="chat">
-				{head}
-				<div class="chat-scroll">
-					<p class="chat-quiet">Waiting for your machines to answer.</p>
-				</div>
-			</div>
+			<main class="chat">
+				<p class="chat-quiet">Waiting for your machines to answer.</p>
+			</main>
 		);
 	if (!chat.loaded)
 		return (
-			<div class="chat">
-				{head}
-				<div class="chat-scroll">
-					<p class={`chat-quiet${chat.error ? "" : " is-loading"}`}>{chat.error ? `The chat could not be read: ${chat.error}` : "Loading the chat."}</p>
-				</div>
-			</div>
+			<main class="chat">
+				<p class={`chat-quiet${chat.error ? "" : " is-loading"}`}>{chat.error ? `The chat could not be read: ${chat.error}` : "Loading the chat."}</p>
+			</main>
 		);
-	if (!chat.orch) return <div class="chat">{head}<Start dine={dine} cp={cp} onStarted={chat.refresh} /></div>;
+	if (!chat.orch) return <Start dine={dine} cp={cp} onStarted={chat.refresh} />;
 
 	const send = async (text: string) => {
 		const key = ++sends;
@@ -154,9 +148,9 @@ export function ChatPage({ dine }: { dine: Dine }) {
 	};
 
 	return (
-		<div class="chat">
-			{head}
-			<div class="chat-scroll" ref={scroller} onScroll={onScroll}>
+		<main class="chat">
+			{who}
+			<div class="chat-scroll">
 				<div class="chat-col" role="log" aria-live="polite" aria-label="Chat with your orchestrator">
 					{chat.items.length === 0 && chat.sent.length === 0 && <p class="chat-quiet">Ask for anything across your agents: "status?", "start an agent on example/app to fix the login bug", "what is waiting for me?"</p>}
 					{chat.items.map((i) => (
@@ -181,9 +175,11 @@ export function ChatPage({ dine }: { dine: Dine }) {
 					)}
 				</div>
 			</div>
-			{chat.error && <p class="chat-note-bar">Reconnecting: {chat.error}</p>}
-			<Composer onSend={send} />
-		</div>
+			<div class="chat-dock">
+				{chat.error && <p class="chat-note-bar">Reconnecting: {chat.error}</p>}
+				<Composer onSend={send} />
+			</div>
+		</main>
 	);
 }
 
@@ -391,17 +387,21 @@ function Composer({ onSend }: { onSend: (text: string) => Promise<string | null>
 	);
 }
 
-/** No orchestrator yet: one choice, the agent it runs, and Start. */
+/** No orchestrator yet: the New agent form's own fields, the agent it runs, and Start in the action bar. */
 function Start({ dine, cp, onStarted }: { dine: Dine; cp: MachineInfo; onStarted: () => void }) {
-	const presets = (knownPresets(cp.id) ?? []).filter((p) => p.id !== "command");
-	const choices = presets.length ? presets : [{ id: "claude", name: "Claude Code", ready: true, not_ready: null }];
 	const [pick, setPick] = useState("claude");
+	const { presets, preset } = usePresets(dine, dine.states.get(cp.id), pick);
+	// It runs an agent preset, never a command line.
+	const choices = presets && presets.filter((p) => p.id !== "command");
+	const chosen = preset?.id === "command" ? choices?.find((p) => p.ready) : preset;
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const start = async () => {
+	const start = async (e: Event) => {
+		e.preventDefault();
+		if (!chosen) return;
 		setBusy(true);
 		setError(null);
-		const { harness } = agentFor({ id: pick, prompt: false }, "", "");
+		const { harness } = agentFor(chosen, "", "");
 		try {
 			const r = await dine.request(cp, { op: "chat_start", harness });
 			if (r.result === "created") onStarted();
@@ -412,29 +412,28 @@ function Start({ dine, cp, onStarted }: { dine: Dine; cp: MachineInfo; onStarted
 		setBusy(false);
 	};
 	return (
-		<div class="chat-scroll">
-			<div class="chat-start">
-				<h1>Your orchestrator</h1>
-				<p>One agent that runs your other agents for you. It starts them with a good prompt, watches them, tells you what they did and answers "status?". Anything that deletes work, gives out a credential or answers another agent waits for your tap here.</p>
-				<label class="chat-start-pick">
-					<span>It runs on</span>
-					<select class="input" value={pick} onChange={(e) => setPick(e.currentTarget.value)}>
-						{choices.map((p) => (
-							<option key={p.id} value={p.id} disabled={!p.ready}>
-								{p.name}
-								{!p.ready && p.not_ready ? ` (${p.not_ready})` : ""}
-							</option>
-						))}
-					</select>
-				</label>
-				<Button class="btn-primary" busy={busy} disabled={busy} onClick={() => void start()}>
-					Start
-				</Button>
-				{error && (
-					<p class="chat-card-error" role="alert">
-						{error}
+		<div class="screen">
+			<form class="content form chat-setup" id="chat-setup" onSubmit={(e) => void start(e)}>
+				<h1>Set up your orchestrator</h1>
+				<p class="lead">One agent that runs your other agents for you. It starts them with a good prompt, watches them, tells you what they did and answers "status?". Anything that deletes work, gives out a credential or answers another agent waits for your approval here.</p>
+				<AgentField presets={choices} preset={chosen} machineName={cp.name} onPick={setPick} command="" onCommand={() => {}} />
+			</form>
+			<div class="actionbar always start-bar">
+				{error ? (
+					<p class="start-error" role="alert">
+						<Icon.alert size={18} />
+						<span>
+							<strong>Could not start the orchestrator.</strong> {error}
+						</span>
+					</p>
+				) : (
+					<p class="start-summary">
+						<strong>{chosen?.name ?? "No agent"}</strong> on {cp.name}, the control plane
 					</p>
 				)}
+				<Button class="btn-primary btn-large" type="submit" form="chat-setup" disabled={busy || !chosen} busy={busy}>
+					{busy ? "Starting…" : "Start orchestrator"}
+				</Button>
 			</div>
 		</div>
 	);

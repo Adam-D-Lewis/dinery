@@ -244,8 +244,6 @@ function App({ dine }: { dine: Dine }) {
 	const denied = [...dine.states.values()].find((m) => m.error?.startsWith("not_listed"))?.error;
 	if (denied) return <NotListed message={denied} />;
 	if (view.name === "preview-auth") return <PreviewAuth dine={dine} host={view.host} path={view.path} />;
-	// The chat is a page of its own: no sidebar or bars, only a quiet link back to the agents.
-	if (view.name === "chat") return <ChatPage dine={dine} />;
 	const open = (machine: string, agent: string) => setView({ name: "agent", machine, agent });
 	/** An agent's row opens the agent; a sandbox's own row its shell, a new one, or Start. */
 	const openRow = (r: Row) => {
@@ -327,6 +325,7 @@ function App({ dine }: { dine: Dine }) {
 	if (view.name === "connect-callback") return inShell({ kind: "config" }, <ConnectCallback dine={dine} />);
 	if (view.name === "schedule-run") return inShell({ kind: "schedules" }, <RunPage dine={dine} schedule={view.id} run={view.run} onOpenAgent={open} />);
 	if (view.name === "workflow-run") return inShell({ kind: "none" }, <DefRunPage dine={dine} def={view.id} run={view.run} onOpenAgent={open} />);
+	if (view.name === "chat") return inShell({ kind: "none" }, <ChatPage dine={dine} />);
 	if (view.name === "workflows") return inShell({ kind: "none" }, <WorkflowsPage dine={dine} />);
 	if (view.name === "artifacts") return inShell({ kind: "none" }, <ArtifactsPage dine={dine} />);
 	if (view.name === "artifact") return inShell({ kind: "none" }, <ArtifactPage key={view.id} dine={dine} id={view.id} />);

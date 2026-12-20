@@ -51,6 +51,8 @@ export const pages = [
 	{ name: "artifacts", open: (p) => go(p, { name: "artifacts" }) },
 	{ name: "artifact", open: (p) => go(p, { name: "artifact", id: "0a1b2c3d4e5f6071" }) },
 	{ name: "agents", open: async () => {} },
+	// The orchestrator chat sits in the shell like every page: its text box at the panel's foot.
+	{ name: "chat", open: (p) => go(p, { name: "chat" }), foot: true },
 	{ name: "github-needs", open: (p) => go(p, { name: "github", list: "needs" }) },
 	{ name: "github-prs", open: (p) => go(p, { name: "github", list: "mine" }) },
 	{
@@ -302,12 +304,14 @@ async function connectorTree(p) {
 }
 
 /** Every layout fault on the page, as sentences. */
-function faults({ bar, full }) {
+function faults({ bar, full, foot }) {
 	const px = (n) => Math.round(n);
 	const bad = [];
 	if (document.documentElement.scrollWidth > innerWidth + 1) bad.push(`the page scrolls sideways by ${document.documentElement.scrollWidth - innerWidth}px`);
-	// A page opened from a link further down another page starts at its own top.
-	if (scrollY > 0) bad.push(`the page opens scrolled down by ${px(scrollY)}px`);
+	// A page opened from a link further down another page starts at its own top; a conversation at its latest message.
+	const below = document.documentElement.scrollHeight - innerHeight - scrollY;
+	if (foot && below > 2) bad.push(`the conversation opens ${px(below)}px above its latest message`);
+	if (!foot && scrollY > 0) bad.push(`the page opens scrolled down by ${px(scrollY)}px`);
 	// The page header and the terminal's footer: nothing spills out of its box, and the page's own name stays readable.
 	for (const e of document.querySelectorAll(".page-bar, .page-bar *, .term-foot, .term-foot > *")) {
 		if (e.clientWidth > 0 && getComputedStyle(e).overflowX === "visible" && e.scrollWidth > e.clientWidth + 1) bad.push(`${e.className || e.tagName} spills ${e.scrollWidth - e.clientWidth}px out of its box`);
@@ -335,7 +339,7 @@ function faults({ bar, full }) {
 	}
 	if (full) return bad;
 	const panel = document.querySelector(".shell-body")?.getBoundingClientRect();
-	const content = document.querySelector(".shell-body :is(.content, .main)");
+	const content = document.querySelector(".shell-body :is(.content, .main, .chat-col)");
 	if (!panel || !content) return [...bad, "no main panel or content column"];
 	const c = content.getBoundingClientRect();
 	if (Math.abs(c.left - panel.left - (panel.right - c.right)) > 4) bad.push(`content column off centre: ${px(c.left - panel.left)}px left, ${px(panel.right - c.right)}px right`);
@@ -510,7 +514,10 @@ for (const v of variants) {
 		await page.waitForTimeout(700);
 		await page.evaluate(() => Promise.all(document.getAnimations().filter((a) => a.effect?.getComputedTiming().iterations !== Infinity).map((a) => a.finished.catch(() => {}))));
 		const drove = s.drive ? await s.drive(page) : [];
-		const bad = [...drove, ...(await page.evaluate(faults, { bar: !!s.bar, full: !!s.full })), ...(await page.evaluate(generic)), ...(s.check ? await page.evaluate(s.check) : [])];
+		const found = await page.evaluate(faults, { bar: !!s.bar, full: !!s.full, foot: !!s.foot });
+		// The checks of bars over the page's top start from its top.
+		if (s.foot) await page.evaluate(() => scrollTo({ top: 0, behavior: "instant" }));
+		const bad = [...drove, ...found, ...(await page.evaluate(generic)), ...(s.check ? await page.evaluate(s.check) : [])];
 		await page.screenshot({ path: `${out}/${v.name}-${s.name}.png` });
 		for (const b of bad) failures.push(`${v.name} ${s.name}: ${b}`);
 		console.log(`${bad.length ? "FAIL" : "ok  "} ${v.name} ${s.name}${bad.length ? `: ${bad.join("; ")}` : ""}`);

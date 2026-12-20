@@ -52,11 +52,11 @@ const ICON: Record<CrumbIcon, (p: { size?: number }) => JSX.Element> = {
 
 /**
  * Pages where Escape goes back: forms and pages that stand in for a dialog. Not the lists, nor the terminal
- * or the browser, whose Escape is the program's.
+ * or the browser, whose Escape is the program's, nor the chat, whose Escape is its text box's.
  */
 function escapes(r: Route): boolean {
 	const n = r.view.name;
-	return n !== "agent" && n !== "browser" && n !== "list" && n !== "schedules" && n !== "profile";
+	return n !== "agent" && n !== "browser" && n !== "list" && n !== "schedules" && n !== "profile" && n !== "chat";
 }
 
 
@@ -87,7 +87,7 @@ export function HeaderSub({ children }: { children: ComponentChildren }) {
 }
 
 /** The pages the sidebar lists: on a phone their bar opens the menu rather than going back. */
-const TOP = new Set(["list", "workflows", "schedules", "artifacts", "network", "hosts", "github", "calls", "config", "profile"]);
+const TOP = new Set(["chat", "list", "workflows", "schedules", "artifacts", "network", "hosts", "github", "calls", "config", "profile"]);
 
 /**
  * The page with its header. Leaving by Back, a segment or Escape asks first

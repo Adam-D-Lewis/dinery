@@ -4,46 +4,32 @@
    at the bottom. Only the app's tokens, so both themes follow. */
 
 .chat {
-	--chat-col: 46rem;
+	/* The guide's text column: wide enough for a table, narrow enough to read. */
+	--chat-col: 48rem;
 	display: flex;
 	flex-direction: column;
-	height: 100vh;
-	height: 100dvh;
-	background: var(--canvas);
-	color: var(--ink);
+	flex: 1 0 auto;
+	min-width: 0;
 }
 
-.chat-top {
+/* The chat fills the panel under the header, so the text box sits at the panel's foot even before any message. */
+.shell-body:has(.chat),
+.shell-body:has(.chat) :is(.page, .page-frame) {
 	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	gap: var(--s3);
-	padding: calc(var(--s3) + var(--safe-t, 0px)) calc(var(--s4) + var(--safe-r, 0px)) var(--s3) calc(var(--s4) + var(--safe-l, 0px));
+	flex-direction: column;
 }
 
-.chat-back {
-	display: inline-flex;
-	align-items: center;
-	gap: var(--s1);
-	min-height: 32px;
-	padding: 0 var(--s2) 0 var(--s1);
-	border-radius: 999px;
-	color: var(--ink-3);
-	font-size: var(--fs-sm);
-	text-decoration: none;
-}
-
-.chat-back:hover {
-	color: var(--ink);
-	background: var(--surface-2);
+.shell-body:has(.chat) :is(.page, .page-frame) {
+	flex: 1 0 auto;
 }
 
 .chat-who {
 	display: inline-flex;
 	align-items: center;
 	gap: var(--s2);
-	color: var(--ink-3);
-	font-size: var(--fs-sm);
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 .chat-dot {
@@ -67,10 +53,8 @@
 }
 
 .chat-scroll {
-	flex: 1;
-	overflow-y: auto;
-	overscroll-behavior: contain;
-	padding: var(--s6) calc(var(--s4) + var(--safe-r, 0px)) var(--s6) calc(var(--s4) + var(--safe-l, 0px));
+	flex: 1 0 auto;
+	padding: var(--s8, 32px) var(--col-pad) var(--s4);
 }
 
 .chat-col {
@@ -79,6 +63,15 @@
 	gap: var(--s5);
 	max-width: var(--chat-col);
 	margin: 0 auto;
+}
+
+/* The text box stays at the bottom of the window while the messages scroll under it. */
+.chat-dock {
+	position: sticky;
+	bottom: 0;
+	z-index: 5;
+	padding: var(--s4) var(--col-pad) calc(var(--s4) + var(--safe-b, 0px));
+	background: linear-gradient(to bottom, transparent, var(--panel-bg, var(--canvas)) var(--s4));
 }
 
 .chat-quiet {
@@ -373,9 +366,6 @@
 	text-align: center;
 }
 
-.chat-compose {
-	padding: var(--s2) calc(var(--s4) + var(--safe-r, 0px)) calc(var(--s4) + var(--safe-b, 0px)) calc(var(--s4) + var(--safe-l, 0px));
-}
 .chat-compose-error {
 	max-width: var(--chat-col);
 	margin: 0 auto var(--s2);
@@ -435,30 +425,8 @@
 	outline-offset: 2px;
 }
 
-.chat-start {
-	display: flex;
-	flex-direction: column;
-	align-items: flex-start;
-	gap: var(--s4);
-	max-width: 32rem;
-	margin: 12vh auto 0;
-}
-.chat-start h1 {
-	margin: 0;
-	font-size: var(--fs-2xl);
-	font-weight: var(--weight-medium);
-}
-.chat-start p {
-	margin: 0;
+.chat-setup .lead {
+	margin: var(--s2) 0 var(--s6);
 	color: var(--ink-2);
 	line-height: 1.6;
-}
-.chat-start-pick {
-	display: flex;
-	flex-direction: column;
-	gap: var(--s1);
-	width: 100%;
-	max-width: 20rem;
-	color: var(--ink-3);
-	font-size: var(--fs-sm);
 }
