@@ -958,6 +958,41 @@ async fn a_removed_members_credentials_can_be_deleted_by_the_owner() {
     assert_eq!(listed(w.d.request(Request::CredList).await), ["claude"]);
 }
 
+/// Only a credential's own person replaces its value: bob his own, never
+/// the machine's of the same name, and the owner at the machine never his.
+#[tokio::test]
+async fn only_a_credentials_own_person_replaces_its_value() {
+    let (w, bobs) = two_claude_tokens().await;
+    let set = |name: &str, value: &str| Request::CredSetValue {
+        name: name.into(),
+        value: dine_proto::control::Secret(value.into()),
+    };
+    let r = as_lan(&w, BOB, set("claude", "sk-ant-oat01-bob-over-owner")).await;
+    assert!(
+        matches!(&r, Response::Error { message } if message.contains("no credential named")),
+        "{r:?}"
+    );
+    let r = w.d.request(set(&bobs, "sk-ant-oat01-owner-over-bob")).await;
+    assert!(
+        matches!(&r, Response::Error { message } if message.contains("no credential named")),
+        "{r:?}"
+    );
+    let r = as_lan(&w, BOB, set(&bobs, "sk-ant-oat01-bob-new-placeholder")).await;
+    assert_eq!(r, Response::Ok);
+    let vault = dine::vault::Vault::on(common::state_db(&w.d.home));
+    let value = |n: &str| {
+        vault
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.name == n)
+            .unwrap()
+            .value
+    };
+    assert_eq!(value(&bobs), "sk-ant-oat01-bob-new-placeholder");
+    assert_eq!(value("claude"), "sk-ant-oat01-owner-placeholder");
+}
+
 /// The machine itself never acts for the fleet's one owner person: its
 /// own CLI, and the schedules and delegated agents that run as it (which
 /// others can save or start), see only the machine's credentials. alice,

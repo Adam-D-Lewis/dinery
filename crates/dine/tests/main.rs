@@ -61,6 +61,7 @@ mod cookie_proxy;
 mod cred_display;
 mod cred_plugin_host;
 mod cred_plugin_sandbox;
+mod cred_set_value;
 mod dangling_secrets;
 mod databases;
 mod db_sandbox;

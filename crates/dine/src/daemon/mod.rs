@@ -1588,6 +1588,9 @@ impl Daemon {
             Request::CredDefault { name, on } => self.cred_default(&name, on, p)?,
             Request::CredTags { name, tags } => self.cred_tags(&name, &tags, p)?,
             Request::CredRename { name, label } => self.cred_rename(&name, label, p)?,
+            Request::CredSetValue { name, value } => {
+                self.cred_set_value(&name, &value.0, p).await?
+            }
             Request::SshKeyAdd {
                 name,
                 label,

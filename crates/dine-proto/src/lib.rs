@@ -1580,6 +1580,17 @@ pub enum Request {
         name: String,
         tags: Vec<String>,
     },
+    /// Replaces the value of token credential `name` (a `CredentialInfo`
+    /// id) in place: its id, variable, hosts, headers, name, tags, default
+    /// and every grant stay, and sandboxes holding it send `value` from
+    /// their next connection on, with no restart. Refused for kinds that
+    /// sign in again instead (connected accounts, OAuth, SSH keys,
+    /// clusters, databases, cloud accounts, plug-ins). The value is never
+    /// sent back. Replies `Ok`; `CredList` then shows whose it is.
+    CredSetValue {
+        name: String,
+        value: control::Secret,
+    },
     /// Gives credential `name` a name of its person's own, shown instead of
     /// its id ("aws-personal"); `None` goes back to its own words. Its id,
     /// which grants and workflows hold, does not change. Replies `Ok`.

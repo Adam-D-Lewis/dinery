@@ -55,6 +55,14 @@ pub enum CredCmd {
         #[arg(long, default_value = "GOOGLE_WORKSPACE_CLI_TOKEN")]
         env: String,
     },
+    /// Replace a stored token's value, as when it expires or is rotated.
+    /// Reads the new value from stdin. Everything else stays: its variable,
+    /// hosts, headers, name, tags, default and every sandbox's grant; those
+    /// sandboxes send the new value from their next connection on, with no
+    /// restart. Connected accounts sign in again in the app instead.
+    Update {
+        name: String,
+    },
     /// List stored credentials (names, variables and hosts, never values).
     Ls,
     Rm {
@@ -369,6 +377,22 @@ pub async fn cred(paths: &Paths, cmd: CredCmd) -> anyhow::Result<()> {
             }
             other => ok(other)?,
         },
+        CredCmd::Update { name } => {
+            let value = read_secret(&format!(
+                "Paste the new value for {name}, then press Enter: "
+            ))?;
+            ok(request(
+                paths,
+                Request::CredSetValue {
+                    name: name.clone(),
+                    value: dine_proto::control::Secret(value),
+                },
+            )
+            .await?)?;
+            println!(
+                "replaced the value of {name}; sandboxes holding it send the new one from now on"
+            );
+        }
         CredCmd::Rm { name } => ok(request(paths, Request::CredRemove { name }).await?)?,
         CredCmd::Default { name, on } => {
             let on = matches!(on, OnOff::On);

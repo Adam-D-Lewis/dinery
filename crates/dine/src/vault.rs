@@ -558,6 +558,8 @@ pub enum VaultError {
     NotKube(String),
     #[error("{0} is not a database")]
     NotDb(String),
+    #[error("{0} is not a pasted token: sign it in again where it was connected, or add it again")]
+    NotToken(String),
     #[error("an OAuth token endpoint must be an https:// address")]
     BadTokenUrl,
     #[error(transparent)]
@@ -860,6 +862,28 @@ impl Vault {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
         );
+        self.write(&c)
+    }
+
+    /// Replaces token credential `name`'s value in place: everything else
+    /// stays. Whose it is is found again for the new value. Refused for a
+    /// credential that signs in again instead of taking a pasted value.
+    pub fn set_value(&self, name: &str, value: &str) -> Result<(), VaultError> {
+        let mut c = self.get(name)?;
+        if c.oauth.is_some() || c.connection.is_some() || c.brokered() {
+            return Err(VaultError::NotToken(name.into()));
+        }
+        if c.value == value {
+            return Ok(());
+        }
+        c.value = value.to_owned();
+        c.identity = None;
+        c.stored = Some(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
+        );
+        check(&c)?;
         self.write(&c)
     }
 

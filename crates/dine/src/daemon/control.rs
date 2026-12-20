@@ -910,6 +910,7 @@ pub(super) fn for_control_plane(r: &Request) -> bool {
             | CredDefault { .. }
             | CredTags { .. }
             | CredRename { .. }
+            | CredSetValue { .. }
             | SshKeyAdd { .. }
             | SshKeyHosts { .. }
             | KubeAdd { .. }
@@ -1551,10 +1552,40 @@ impl Daemon {
             .cloned()
             .collect();
         for w in &affected {
-            self.hold_credentials(w).await?;
+            let before = self.held.lock().unwrap().get(&w.id).cloned();
+            let got = self.hold_credentials(w).await?;
+            if !matches!(w.state, dine_proto::SandboxState::Running) {
+                continue;
+            }
+            // A token its owner replaced: msb swaps in the new one live.
+            // OAuth access tokens come through `oauth_loop`.
+            let replaced = got.iter().filter(|c| {
+                c.oauth.is_none()
+                    && before
+                        .iter()
+                        .flatten()
+                        .any(|b| b.name == c.name && b.value != c.value)
+            });
+            for c in replaced {
+                self.give_value(w, c).await;
+            }
         }
         self.oauth_wake.notify_one();
         Ok(Response::Ok)
+    }
+
+    /// Running sandbox `w` swaps `c`'s current value in from its next
+    /// connection on, with no restart. A failure is logged: the sandbox
+    /// gets the value when it next starts.
+    pub(super) async fn give_value(&self, w: &Workspace, c: &Credential) {
+        match self.rotate(w, c).await {
+            Ok(how) => tracing::info!("{} has the new value of {}, {how}", w.id, c.name),
+            Err(e) => tracing::warn!(
+                "giving {} the new value of {}: {e:#}; it gets it when it next starts",
+                w.id,
+                c.name
+            ),
+        }
     }
 
     /// Running sandboxes holding any of `names` get what their services

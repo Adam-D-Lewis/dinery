@@ -214,6 +214,10 @@ fn every_request() -> Vec<Request> {
             },
         },
         Request::CredRemove { name: "n".into() },
+        Request::CredSetValue {
+            name: "n".into(),
+            value: dine_proto::control::Secret("v".into()),
+        },
         Request::CredDefault {
             name: "n".into(),
             on: true,

@@ -726,12 +726,10 @@ impl Daemon {
         } else {
             self.vault.add(c.clone())?;
         }
-        // A new token may see other repositories.
-        self.repo_lists.forget(&c.name);
-        self.pulls.forget(&c.name);
-        self.warm_repos(&c);
-        // So the list read back after storing says whose it is.
-        self.check_identity(&c.name).await;
+        // A new token may see other repositories, and running sandboxes
+        // holding it send it from now on; the list read back after storing
+        // says whose it is.
+        self.revalued(&c.name).await;
         Ok(Response::Ok)
     }
 
@@ -1272,6 +1270,56 @@ impl Daemon {
             r => r?,
         }
         Ok(Response::Ok)
+    }
+
+    pub(super) async fn cred_set_value(
+        &self,
+        name: &str,
+        value: &str,
+        p: &Principal,
+    ) -> anyhow::Result<Response> {
+        if !self.scope_of(p).sees(name) {
+            anyhow::bail!("no credential named {name}");
+        }
+        match self.vault.set_value(name, value.trim()) {
+            Err(crate::vault::VaultError::Missing(_)) => {
+                anyhow::bail!("no credential named {name}")
+            }
+            r => r?,
+        }
+        self.revalued(name).await;
+        Ok(Response::Ok)
+    }
+
+    /// After credential `name` got a new value: what was learned with the
+    /// old one is forgotten, this machine's running sandboxes holding it
+    /// swap in the new one live (workers' do when told, `creds_changed`),
+    /// and whose it is is asked again.
+    async fn revalued(&self, name: &str) {
+        self.repo_lists.forget(name);
+        self.pulls.forget(name);
+        let Some(c) = self
+            .vault
+            .list()
+            .ok()
+            .and_then(|l| l.into_iter().find(|c| c.name == name))
+        else {
+            return;
+        };
+        self.warm_repos(&c);
+        let holders: Vec<crate::model::Workspace> = self
+            .workspaces
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|w| matches!(w.state, dine_proto::SandboxState::Running))
+            .filter(|w| w.policy.credentials.iter().any(|n| n == name))
+            .cloned()
+            .collect();
+        for w in &holders {
+            self.give_value(w, &c).await;
+        }
+        self.check_identity(name).await;
     }
 
     pub(super) fn cred_tags(

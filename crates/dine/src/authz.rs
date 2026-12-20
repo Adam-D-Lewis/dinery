@@ -478,6 +478,7 @@ pub fn authorize(p: &Principal, r: &Request, now: u64) -> bool {
             | CredDefault { .. }
             | CredTags { .. }
             | CredRename { .. }
+            | CredSetValue { .. }
             | SshKeyAdd { .. }
             | SshKeyHosts { .. }
             | KubeAdd { .. }

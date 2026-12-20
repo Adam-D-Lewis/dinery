@@ -244,9 +244,9 @@ impl Daemon {
         }
     }
 
-    /// Hands one running sandbox `c`'s current access token, live. Says
-    /// which way it went.
-    async fn rotate(
+    /// Hands one running sandbox `c`'s current value (an access token, or
+    /// a token its owner replaced), live. Says which way it went.
+    pub(super) async fn rotate(
         &self,
         w: &crate::model::Workspace,
         c: &Credential,

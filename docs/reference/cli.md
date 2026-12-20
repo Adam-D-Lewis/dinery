@@ -175,6 +175,7 @@ Every credential is stored once on the fleet's control plane. A sandbox gets onl
 | Command | What it does |
 | --- | --- |
 | `dine cred add NAME` | Store a token, read from stdin. |
+| `dine cred update NAME` | Replace a token's value, read from stdin (when it expires or is rotated). Everything else stays, and sandboxes holding it send the new value from their next connection on, with no restart. |
 | `dine cred ls` | List stored credentials: names, variables and hosts, never values. |
 | `dine cred rm NAME` | Delete a stored credential. |
 | `dine cred default NAME on\|off` | Whether new agents get it when none are chosen (`dine new` without `--cred`, schedules, agents started from inside a sandbox). |

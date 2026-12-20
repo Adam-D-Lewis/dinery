@@ -72,6 +72,7 @@ Bulk actions (`web/src/bulk-view.tsx`) send the same lifecycle ops for many sele
 | New agents get it by default (`web/src/my-credentials.tsx`) | `cred_default` | `dine cred default NAME on/off` | no |
 | Edit tags (`web/src/cred-edit.tsx`) | `cred_tags` | `dine cred tag NAME TAGS...` | no |
 | Rename (label) (`web/src/cred-edit.tsx`) | `cred_rename` | `dine cred rename NAME NEW` | no |
+| Replace a token's value (`web/src/cred-edit.tsx`) | `cred_set_value` | `dine cred update NAME` (value on stdin) | no |
 | Connectors page: providers and clients (`web/src/connectors.tsx`) | `connector_list` | `dine connect client ls [PROVIDER]` | no |
 | Add or edit an OAuth client (`web/src/connectors.tsx`) | `connector_client_set` | `dine connect client add PROVIDER --client-id --redirect-uri [--label]` (secret on stdin) | no |
 | Rename an OAuth client (`web/src/connectors.tsx`) | `connector_client_rename` | none | yes |
