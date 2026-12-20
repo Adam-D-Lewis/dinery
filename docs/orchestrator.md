@@ -16,6 +16,15 @@ At the end of this guide you talk to one agent, your orchestrator, in a plain ch
 
 **What you should see:** its answers in the chat, with links to each agent it names (tap one to open that agent), and while it works, a line saying what it is doing.
 
+## The text box
+
+- **Enter** sends, **Shift+Enter** starts a new line. On a phone, Enter starts a new line and the arrow button sends.
+- The box grows to five lines, then scrolls. An empty box suggests a question; **Tab** takes it.
+- **@** names one of your agents in the sentence; **/** at the start, or **+**, offers the actions: attach files, ask for status, stop its turn, open Agents, New agent.
+- Files: pick them with **+**, drop them anywhere on the page, or paste them. A long pasted text goes in as a file. They land in the orchestrator's sandbox and the message lists their paths.
+- While it works, the empty box's button is **Stop** (Esc in its terminal). You can still send: your message waits until its turn ends.
+- The microphone, in the empty box's button, types what you say.
+
 ## What it does on its own, and what it asks
 
 It starts agents with your default credentials, sends them follow-ups, reads their screens, and pauses, stops or starts your sandboxes. When an agent finishes, waits for input or stalls, dine tells it, and it tells you.

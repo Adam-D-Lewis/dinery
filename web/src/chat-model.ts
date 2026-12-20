@@ -80,7 +80,7 @@ function placeOf(fleet: Fleet, workspace: string, agent?: string): Place | undef
 }
 
 /** The workspace an agent id names: `<workspace>` or `<workspace>.<n>`. */
-const workspaceOfAgent = (agent: string) => agent.split(".")[0];
+export const workspaceOfAgent = (agent: string) => agent.split(".")[0];
 
 function machineNamed(fleet: Fleet, idOrName: string): MachineInfo | undefined {
 	return fleet.machines.find((m) => m.id === idOrName) ?? fleet.machines.find((m) => m.name === idOrName);

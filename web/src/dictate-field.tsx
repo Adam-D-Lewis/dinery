@@ -59,7 +59,19 @@ function TailMark({ field, end, tail }: { field: Field; end: number; tail: strin
  * `foot` is the field's own tools, left of the mic in the footer row. `onValue` takes the field's text with the words
  * in; `onSend` sends what the field is for (by default its form is submitted; with neither there is no Send).
  * `disabled` hides the mic. */
-export function Dictate({ dine, onValue, onSend, disabled, foot, children }: { dine: Dine; onValue: (v: string) => void; onSend?: () => void; disabled?: boolean; foot?: ComponentChildren; children: ComponentChildren }) {
+export function Dictate({ dine, onValue, onSend, disabled, foot, action, class: cls, onRecording, children }: {
+	dine: Dine;
+	onValue: (v: string) => void;
+	onSend?: () => void;
+	disabled?: boolean;
+	foot?: ComponentChildren;
+	/** Shown in the mic's place while not recording: the box's one button turned into Send or Stop (the chat's composer). */
+	action?: ComponentChildren;
+	class?: string;
+	/** Hears when a recording starts and ends. */
+	onRecording?: (on: boolean) => void;
+	children: ComponentChildren;
+}) {
 	const wrap = useRef<HTMLDivElement>(null);
 	// The field as it was when the words started, and where they go: the words show in it as they are recognised.
 	const base = useRef({ value: "", start: 0, end: 0 });
@@ -77,6 +89,9 @@ export function Dictate({ dine, onValue, onSend, disabled, foot, children }: { d
 	});
 	useMicError(mic);
 	const on = isRecording(mic);
+	const told = useRef(onRecording);
+	told.current = onRecording;
+	useEffect(() => told.current?.(on), [on]);
 	const [byKey, setByKey] = useState(false);
 	// Send runs once the words are in and the page has drawn them: the newest `onSend` then sees them.
 	const send = useRef(onSend);
@@ -111,7 +126,7 @@ export function Dictate({ dine, onValue, onSend, disabled, foot, children }: { d
 	return (
 		<div
 			ref={wrap}
-			class={`dictate${on ? " recording" : ""}${disabled ? " off" : ""}`}
+			class={`dictate${on ? " recording" : ""}${disabled ? " off" : ""}${cls ? ` ${cls}` : ""}`}
 			onKeyDown={(e) => {
 				// Escape stops a recording first; the next one closes what the field is in.
 				if (e.key !== "Escape" || !on) return;
@@ -130,6 +145,8 @@ export function Dictate({ dine, onValue, onSend, disabled, foot, children }: { d
 						<div class="dictate-mic">
 							{on ? (
 								<MicRecording mic={mic} focusStop={byKey} onStop={() => finish(false)} onSend={onSend || form ? () => finish(true) : undefined} />
+							) : action ? (
+								action
 							) : (
 								<button
 									type="button"

@@ -128,6 +128,8 @@ export interface CheckpointInfo {
 export interface WorkspaceInfo {
 	id: string;
 	name: string;
+	/** Its owner's orchestrator, which the chat talks to (docs/design/orchestrator.md); absent: not one. */
+	orchestrator?: boolean;
 	state: SandboxState;
 	detail: string | null;
 	projects: string[];

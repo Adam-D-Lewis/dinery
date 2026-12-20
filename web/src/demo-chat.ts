@@ -1,13 +1,16 @@
 // The orchestrator chat in the demo: a canned orchestrator on the first
 // machine that answers "status?" with a short summary linking a demo agent,
 // and one proposal waiting for the owner. &chat=new starts with none, to see
-// the Start screen.
+// the Start screen; &chat=empty with one never asked anything.
 
 import type { ChatItem, Orchestrator, Proposal, Request, Response } from "./types";
 
 const MACHINE = "m-workstation";
 /** Read as the page loads: the app rewrites the address to its own once it shows /chat. */
-const FRESH = new URLSearchParams(globalThis.location?.search ?? "").get("chat") === "new";
+const ASKED = new URLSearchParams(globalThis.location?.search ?? "").get("chat");
+const FRESH = ASKED === "new";
+/** &chat=empty: an orchestrator that started and was never asked anything, to see the empty chat. */
+const EMPTY = ASKED === "empty";
 
 const SUMMARY = `Three agents on **workstation** need a look:
 
@@ -35,6 +38,7 @@ function seed(fresh: boolean): State {
 	if (fresh) return s;
 	s.orch = { agent: "h0h1h2h3", harness: { kind: "claude" }, state: "running", status: { state: "idle" } };
 	post(s, "dine", "Your orchestrator started with Claude Code.", now - 9 * 60_000);
+	if (EMPTY) return s;
 	post(s, "owner", "status?", now - 3 * 60_000);
 	post(s, "orchestrator", SUMMARY, now - 3 * 60_000 + 20_000);
 	post(s, "orchestrator", "The migration only touches staging, and your prompt said staging is fine to change.", now - 3 * 60_000 + 25_000, ANSWER);
@@ -61,13 +65,16 @@ function update(s: State, id: number, change: Partial<ChatItem>) {
 }
 
 /** The orchestrator's turn: working for a moment, with its live line, then its answer. */
+let stopped = false;
+
 function reply(s: State, activity: string, text: string) {
 	setTimeout(() => {
 		if (!s.orch) return;
+		stopped = false;
 		s.orch = { ...s.orch, status: { state: "working" }, activity };
 		changed(s);
 		setTimeout(() => {
-			if (!s.orch) return;
+			if (!s.orch || stopped) return;
 			s.orch = { ...s.orch, status: { state: "idle" }, activity: undefined };
 			post(s, "orchestrator", text);
 			changed(s);
@@ -77,6 +84,14 @@ function reply(s: State, activity: string, text: string) {
 
 /** The reply to a chat request, or null for other requests. */
 export async function demoChat(req: Request): Promise<Response | null> {
+	if (req.op === "interrupt" && state?.orch && req.agent === state.orch.agent) {
+		// Stop its turn: the answer it was writing never comes.
+		const s = state;
+		s.orch = { ...s.orch!, status: { state: "idle" }, activity: undefined };
+		stopped = true;
+		changed(s);
+		return { result: "ok" };
+	}
 	if (!req.op.startsWith("chat_")) return null;
 	const s = (state ??= seed(FRESH));
 	switch (req.op) {

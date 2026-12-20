@@ -4,16 +4,24 @@
 // Markdown, dine's own notes small in the middle, and proposal cards that only
 // the owner's tap acts on. One long poll keeps it live while the page is open.
 
+import { Fragment } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Dine } from "./dine";
-import { Button, Icon } from "./ui";
-import { goToPath } from "./link";
+import { Button, Icon, toast } from "./ui";
+import { goTo, goToPath } from "./link";
 import { HeaderSub } from "./page-header";
 import { renderMarkdown } from "./markdown";
-import { useGrow } from "./grow";
 import { agentFor, presetName } from "./presets";
 import { AgentField, usePresets } from "./agent-fields";
-import { appLink, approve, strayLink, cardOf, mergeItems, outgoing, settleSent, typingOf, type Fleet, type Part, type Sent } from "./chat-model";
+import { appLink, approve, strayLink, cardOf, mergeItems, settleSent, typingOf, workspaceOfAgent, type Fleet, type Part, type Sent } from "./chat-model";
+import { fileLabel, splitFiles, suggestionOf, timeBreaks, unseenCount, welcomeOf } from "./chat-compose";
+import { ChatComposer, type ComposerAction } from "./chat-composer";
+import type { Option } from "./combobox";
+import { agentHeading, rows, status } from "./model";
+import { useMe } from "./use-me";
+import { useAvatar } from "./avatar-view";
+import { copy } from "./copy";
+import { ownerZone, showTime } from "./schedules-view";
 import type { ChatItem, Decision, Harness, MachineInfo, Orchestrator, Response } from "./types";
 import "./chat.css";
 
@@ -41,7 +49,7 @@ function useChat(dine: Dine, cp: MachineInfo | undefined) {
 	const [orch, setOrch] = useState<Orchestrator | undefined>(undefined);
 	const [loaded, setLoaded] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const [sent, setSent] = useState<Sent[]>([]);
+	const [sent, setSent] = useState<Sending[]>([]);
 	const [kick, setKick] = useState(0);
 	const shown = useRef<ChatItem[]>([]);
 	const after = useRef(0);
@@ -85,26 +93,65 @@ function useChat(dine: Dine, cp: MachineInfo | undefined) {
 	return { items, orch, loaded, error, sent, setSent, refresh: () => setKick((k) => k + 1) };
 }
 
+/** A message sent from this page that no poll has brought back yet; `error` once the machine refused it. */
+interface Sending extends Sent {
+	error?: string;
+}
+
+const isTalk = (i: ChatItem) => i.from !== "dine" || !!i.proposal;
+
 /** /chat. */
 export function ChatPage({ dine }: { dine: Dine }) {
-	const cp = dine.fleetMachine()?.machine;
+	const st = dine.fleetMachine();
+	const cp = st?.machine;
 	const chat = useChat(dine, cp);
 	const fleet = fleetOf(dine);
 	const typing = typingOf(chat.orch);
-	// Follow new messages unless the person scrolled up to read. The page scrolls in the window, as every page of the app.
-	const stick = useRef(true);
+	const me = useMe(dine, cp);
+	const avatar = useAvatar(dine);
+	const page = useRef<HTMLElement>(null);
+	const dock = useRef<HTMLDivElement>(null);
+	const attach = useRef<(() => void) | null>(null);
+	// Before the first word the box sits in the middle of the empty page, under a welcome; after it, at the foot.
+	const empty = !chat.items.some(isTalk) && chat.sent.length === 0;
+
+	// Follow new messages while the owner is at the foot; when they scrolled up to read, count what arrived instead.
+	const [atFoot, setAtFoot] = useState(true);
+	const seen = useRef(0);
+	const lastId = chat.items.at(-1)?.id ?? 0;
 	useEffect(() => {
 		const on = () => {
 			const el = document.scrollingElement;
-			if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+			if (el) setAtFoot(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
 		};
 		window.addEventListener("scroll", on, { passive: true });
 		return () => window.removeEventListener("scroll", on);
 	}, []);
-	useLayoutEffect(() => {
+	const toFoot = (smooth: boolean) => {
 		const el = document.scrollingElement;
-		if (el && stick.current) el.scrollTop = el.scrollHeight;
-	}, [chat.items, chat.sent, typing, chat.loaded]);
+		if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth && !reducedMotion() ? "smooth" : "instant" });
+	};
+	useLayoutEffect(() => {
+		if (atFoot) {
+			toFoot(false);
+			seen.current = lastId;
+		}
+	}, [chat.items, chat.sent, typing, chat.loaded, empty]);
+	useEffect(() => {
+		if (atFoot) seen.current = lastId;
+	}, [atFoot]);
+
+	// The box slides from the middle to the foot when the first message goes.
+	const dockTop = useRef<number | null>(null);
+	const wasEmpty = useRef(empty);
+	useLayoutEffect(() => {
+		const el = dock.current;
+		if (!el) return;
+		const top = el.getBoundingClientRect().top;
+		if (wasEmpty.current && !empty && dockTop.current !== null && !reducedMotion()) el.animate([{ transform: `translateY(${dockTop.current - top}px)` }, { transform: "none" }], { duration: 280, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" });
+		wasEmpty.current = empty;
+		dockTop.current = top;
+	});
 
 	// The orchestrator and what it is doing, under the page's name in the app's header.
 	const who = chat.orch && (
@@ -129,57 +176,140 @@ export function ChatPage({ dine }: { dine: Dine }) {
 			</main>
 		);
 	if (!chat.orch) return <Start dine={dine} cp={cp} onStarted={chat.refresh} />;
+	const orch = chat.orch;
 
-	const send = async (text: string) => {
-		const key = ++sends;
-		stick.current = true;
-		chat.setSent((s) => [...s, { key, text }]);
+	const deliver = async (key: number, text: string) => {
 		let r: Response;
 		try {
 			r = await dine.request(cp, { op: "chat_send", text });
 		} catch (e) {
 			r = { result: "error", message: errorOf(e) };
 		}
-		if (r.result === "error") {
-			chat.setSent((s) => s.filter((x) => x.key !== key));
-			return r.message;
-		}
-		return null;
+		// Refused: the bubble stays, marked, with Retry.
+		if (r.result === "error") chat.setSent((s) => s.map((x) => (x.key === key ? { ...x, error: (r as { message: string }).message } : x)));
+	};
+	const send = (text: string) => {
+		const key = ++sends;
+		setAtFoot(true);
+		chat.setSent((s) => [...s, { key, text }]);
+		void deliver(key, text);
+	};
+	const retry = (m: Sending) => {
+		chat.setSent((s) => s.map((x) => (x.key === m.key ? { key: x.key, text: x.text } : x)));
+		void deliver(m.key, m.text);
+	};
+	const stop = async () => {
+		const r = await dine.request(cp, { op: "interrupt", agent: orch.agent }).catch((e) => ({ result: "error" as const, message: errorOf(e) }));
+		if (r.result === "error") toast(`Could not stop it: ${r.message}`, "bad");
 	};
 
+	// The owner's agents, the orchestrator's own left out: what "@" names and what the empty box suggests about.
+	const theirs = rows(dine).filter((r) => !r.workspace.orchestrator && !r.sandbox);
+	const tones = theirs.map((r) => status(r).tone);
+	const suggestion = suggestionOf({ needs: tones.filter((t) => t === "needs" || t === "stalled").length, working: tones.filter((t) => t === "working").length });
+	const agents: Option[] = theirs.map((r) => ({ value: r.agent.id, label: agentHeading(r).title, detail: `${r.workspace.name} on ${r.machine.name}`, tag: r.agent.id }));
+	const working = orch.state === "running" && orch.status.state === "working";
+	const actions: ComposerAction[] = [
+		{ id: "attach", label: "Attach files", detail: "They go into its sandbox with your next message", icon: Icon.attach, run: () => attach.current?.() },
+		{ id: "status", label: "Ask for status", detail: "What every agent is doing", icon: Icon.list, run: () => send("status?") },
+		{ id: "stop", label: "Stop its turn", detail: working ? "Like Esc in its terminal" : "It is not working now", icon: Icon.stop, run: () => void stop(), disabled: !working },
+		{ id: "agents", label: "Open Agents", detail: "All your agents", icon: Icon.bot, run: () => goTo({ name: "list" }) },
+		{ id: "new", label: "New agent", detail: "Start one yourself", icon: Icon.plus, run: () => goTo({ name: "new" }) },
+	];
+	const breaks = timeBreaks(chat.items.filter(isTalk));
+	const unseen = atFoot ? 0 : unseenCount(chat.items, seen.current);
+	const now = Math.floor(Date.now() / 1000);
+
 	return (
-		<main class="chat">
+		<main class={`chat${empty ? " is-empty" : ""}`} ref={page}>
 			{who}
-			<div class="chat-scroll">
-				<div class="chat-col" role="log" aria-live="polite" aria-label="Chat with your orchestrator">
-					{chat.items.length === 0 && chat.sent.length === 0 && <p class="chat-quiet">Ask for anything across your agents: "status?", "start an agent on example/app to fix the login bug", "what is waiting for me?"</p>}
-					{chat.items.map((i) => (
-						<ChatRow key={i.id} dine={dine} cp={cp} item={i} fleet={fleet} />
-					))}
-					{chat.sent.map((s) => (
-						<div key={s.key} class="chat-row from-owner is-sending">
-							<div class="chat-bubble">{s.text}</div>
-						</div>
-					))}
+			{empty ? (
+				<div class="chat-welcome">
+					<h1>{welcomeOf(avatar?.login ?? me?.email?.split("@")[0] ?? null, new Date().getHours())}</h1>
+				</div>
+			) : (
+				<div class="chat-scroll">
+					<div class="chat-col" role="log" aria-label="Chat with your orchestrator">
+						{chat.items.filter(isTalk).map((i) => (
+							<Fragment key={i.id}>
+								{breaks.has(i.id) && (
+									<p class="chat-time">
+										<time dateTime={new Date(i.at_ms).toISOString()}>{showTime(Math.floor(i.at_ms / 1000), ownerZone(), now)}</time>
+									</p>
+								)}
+								<ChatRow dine={dine} cp={cp} item={i} fleet={fleet} />
+							</Fragment>
+						))}
+						{chat.sent.map((m: Sending) => (
+							<OwnerMessage key={`s${m.key}`} text={m.text} state={m.error ? { error: m.error, retry: () => retry(m), drop: () => chat.setSent((s) => s.filter((x) => x.key !== m.key)) } : "sending"} />
+						))}
+					</div>
 					{typing && (
-						<div class="chat-row from-orchestrator">
-							<div class="chat-typing" aria-label={`Working: ${typing}`}>
-								<span class="chat-dots" aria-hidden="true">
-									<i />
-									<i />
-									<i />
-								</span>
-								<span class="chat-activity">{typing}</span>
+						<div class="chat-col">
+							<div class="chat-row from-orchestrator">
+								<div class="chat-typing" role="status" aria-label={`Your orchestrator: ${typing}`}>
+									<span class="chat-dots" aria-hidden="true">
+										<i />
+										<i />
+										<i />
+									</span>
+									<span class="chat-activity" aria-hidden="true">
+										{typing}
+									</span>
+								</div>
 							</div>
 						</div>
 					)}
 				</div>
-			</div>
-			<div class="chat-dock">
+			)}
+			<div class="chat-dock" ref={dock}>
+				{!atFoot && !empty && (
+					<button type="button" class="chat-jump" onClick={() => toFoot(true)} aria-label={unseen ? `${unseen} new: go to the latest message` : "Go to the latest message"}>
+						<Icon.chevronDown size={16} />
+						{unseen > 0 && <span>{unseen} new</span>}
+					</button>
+				)}
 				{chat.error && <p class="chat-note-bar">Reconnecting: {chat.error}</p>}
-				<Composer onSend={send} />
+				<ChatComposer dine={dine} cp={cp} workspace={workspaceOfAgent(orch.agent)} agents={agents} actions={actions} working={working} suggestion={suggestion} dropOn={page} onSend={send} onStop={() => void stop()} attachRef={attach} />
 			</div>
 		</main>
+	);
+}
+
+const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/** The owner's words in a bubble, with the files they attached as chips under them. */
+function OwnerMessage({ text, state }: { text: string; state?: "sending" | { error: string; retry: () => void; drop: () => void } }) {
+	const m = splitFiles(text);
+	const failed = typeof state === "object" ? state : null;
+	return (
+		<div class={`chat-row from-owner${state === "sending" ? " is-sending" : ""}${failed ? " is-failed" : ""}`}>
+			<div class="chat-own">
+				{m.text && <div class="chat-bubble">{m.text}</div>}
+				{m.files.length > 0 && (
+					<ul class="chat-sent-files" aria-label="Attached files">
+						{m.files.map((f) => (
+							<li key={f}>
+								<Icon.attach size={14} />
+								<span>{fileLabel(f)}</span>
+							</li>
+						))}
+					</ul>
+				)}
+				{failed && (
+					<p class="chat-failed" role="alert">
+						<Icon.alert size={14} />
+						<span>Not sent: {failed.error}</span>
+						<button type="button" class="link" onClick={failed.retry}>
+							Retry
+						</button>
+						<button type="button" class="link" onClick={failed.drop}>
+							Remove
+						</button>
+					</p>
+				)}
+			</div>
+		</div>
 	);
 }
 
@@ -192,15 +322,30 @@ function ChatRow({ dine, cp, item, fleet }: { dine: Dine; cp: MachineInfo; item:
 				<p class="chat-system">{item.text}</p>
 			</div>
 		);
-	if (item.from === "owner")
-		return (
-			<div class="chat-row from-owner">
-				<div class="chat-bubble">{item.text}</div>
-			</div>
-		);
+	if (item.from === "owner") return <OwnerMessage text={item.text} />;
 	return (
 		<div class="chat-row from-orchestrator">
-			<Answer text={item.text} />
+			<div class="chat-said">
+				<Answer text={item.text} />
+				<CopyButton text={item.text} />
+			</div>
+		</div>
+	);
+}
+
+/** Copies an answer's Markdown, as the big chat apps offer under each answer. */
+function CopyButton({ text }: { text: string }) {
+	const [done, setDone] = useState(false);
+	useEffect(() => {
+		if (!done) return;
+		const t = setTimeout(() => setDone(false), 1500);
+		return () => clearTimeout(t);
+	}, [done]);
+	return (
+		<div class="chat-tools">
+			<button type="button" class="icon-btn chat-copy" aria-label={done ? "Copied" : "Copy this answer"} title={done ? "Copied" : "Copy"} onClick={() => void copy(text).then(setDone)}>
+				{done ? <Icon.check size={15} /> : <Icon.copy size={15} />}
+			</button>
 		</div>
 	);
 }
@@ -330,60 +475,6 @@ function ProposalCard({ dine, cp, item, fleet }: { dine: Dine; cp: MachineInfo; 
 				)}
 			</article>
 		</div>
-	);
-}
-
-/** The text box: Enter sends, Shift+Enter starts a new line; it grows to a few lines. */
-function Composer({ onSend }: { onSend: (text: string) => Promise<string | null> }) {
-	const [draft, setDraft] = useState("");
-	const [error, setError] = useState<string | null>(null);
-	const box = useRef<HTMLTextAreaElement>(null);
-	useGrow(box, draft);
-	const submit = async () => {
-		const text = outgoing(draft);
-		if (!text) return;
-		setDraft("");
-		setError(null);
-		const failed = await onSend(text);
-		if (failed) {
-			// Not sent: the words come back to the box to try again.
-			setDraft((d) => (d ? d : text));
-			setError(failed);
-		}
-	};
-	return (
-		<form
-			class="chat-compose"
-			onSubmit={(e) => {
-				e.preventDefault();
-				void submit();
-			}}
-		>
-			{error && (
-				<p class="chat-compose-error" role="alert">
-					Not sent: {error}
-				</p>
-			)}
-			<div class="chat-compose-box">
-				<textarea
-					ref={box}
-					rows={1}
-					value={draft}
-					placeholder="Message your orchestrator"
-					aria-label="Message your orchestrator"
-					onInput={(e) => setDraft(e.currentTarget.value)}
-					onKeyDown={(e) => {
-						if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-							e.preventDefault();
-							void submit();
-						}
-					}}
-				/>
-				<button type="submit" class="chat-send" aria-label="Send" disabled={!outgoing(draft)}>
-					<Icon.sortUp size={18} />
-				</button>
-			</div>
-		</form>
 	);
 }
 

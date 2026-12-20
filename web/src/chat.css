@@ -347,86 +347,437 @@
 }
 .chat-card-state.tone-bad,
 .chat-card-error,
-.chat-compose-error {
-	color: var(--danger);
-}
-.chat-card-state.tone-run {
-	color: var(--accent-text);
-}
-.chat-card-error {
-	margin: var(--s3) 0 0;
-	font-size: var(--fs-sm);
+.chat-setup .lead {
+	margin: var(--s2) 0 var(--s6);
+	color: var(--ink-2);
+	line-height: 1.6;
 }
 
-.chat-note-bar {
+/* ---------- The empty chat: a welcome, and the box in the middle of the page ---------- */
+
+.chat.is-empty {
+	justify-content: center;
+	padding-bottom: 12vh;
+}
+
+.chat-welcome {
+	padding: 0 var(--col-pad) var(--s5);
+	text-align: center;
+}
+
+.chat-welcome h1 {
 	margin: 0;
-	padding: var(--s1) var(--s4);
+	font-size: var(--fs-2xl);
+	font-weight: var(--weight-medium);
+	letter-spacing: -0.01em;
+}
+
+.chat.is-empty .chat-dock {
+	position: static;
+	background: none;
+}
+
+/* ---------- Messages ---------- */
+
+.chat-time {
+	margin: var(--s2) 0 calc(-1 * var(--s2));
 	color: var(--ink-4);
 	font-size: var(--fs-xs);
 	text-align: center;
 }
 
-.chat-compose-error {
-	max-width: var(--chat-col);
-	margin: 0 auto var(--s2);
-	font-size: var(--fs-sm);
-}
-.chat-compose-box {
+.chat-own {
 	display: flex;
+	flex-direction: column;
 	align-items: flex-end;
 	gap: var(--s2);
-	max-width: var(--chat-col);
-	margin: 0 auto;
-	padding: var(--s2) var(--s2) var(--s2) var(--s4);
-	border: 1px solid var(--line);
-	border-radius: 24px;
-	background: var(--surface);
-	box-shadow: var(--shadow-1);
-}
-.chat-compose-box:focus-within {
-	border-color: var(--line-strong);
-}
-.chat-compose-box textarea {
-	flex: 1;
+	max-width: min(85%, 36rem);
 	min-width: 0;
-	max-height: 10rem;
-	padding: 6px 0;
-	border: 0;
-	outline: none;
-	resize: none;
-	background: transparent;
-	color: var(--ink);
-	font: inherit;
-	font-size: var(--fs-input, var(--fs-md));
-	line-height: 1.5;
 }
-.chat-compose-box textarea::placeholder {
+
+.chat-own .chat-bubble {
+	max-width: 100%;
+}
+
+.chat-sent-files {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: var(--s2);
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.chat-sent-files li {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--s1);
+	max-width: 100%;
+	padding: 4px 10px;
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	color: var(--ink-2);
+	font-size: var(--fs-sm);
+	overflow-wrap: anywhere;
+}
+
+.chat-row.is-failed .chat-bubble {
+	opacity: 0.7;
+}
+
+.chat-failed {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: var(--s2);
+	margin: 0;
+	color: var(--danger);
+	font-size: var(--fs-sm);
+}
+
+.chat-said {
+	display: flex;
+	flex-direction: column;
+	gap: var(--s1);
+	min-width: 0;
+	max-width: 100%;
+}
+
+/* Under an answer: Copy, quiet until the pointer is on the answer; always there on a touch screen and for the keyboard. */
+.chat-tools {
+	display: flex;
+	gap: var(--s1);
+	margin-left: -6px;
+}
+
+.chat-copy {
 	color: var(--ink-4);
 }
-.chat-send {
+
+@media (hover: hover) {
+	.chat-said .chat-tools {
+		opacity: 0;
+		transition: opacity var(--t-fast);
+	}
+
+	.chat-said:hover .chat-tools,
+	.chat-tools:focus-within {
+		opacity: 1;
+	}
+
+	.chat-copy:hover {
+		color: var(--ink);
+	}
+}
+
+/* Back to the latest message, with how many arrived while the owner read further up. */
+.chat-jump {
+	position: absolute;
+	left: 50%;
+	bottom: calc(100% + var(--s1));
+	display: inline-flex;
+	align-items: center;
+	gap: var(--s1);
+	min-height: 36px;
+	min-width: 36px;
+	justify-content: center;
+	padding: 0 var(--s3);
+	border: 1px solid var(--line);
+	border-radius: 999px;
+	background: var(--surface);
+	color: var(--ink-2);
+	box-shadow: var(--shadow-2);
+	font: inherit;
+	font-size: var(--fs-sm);
+	transform: translateX(-50%);
+	cursor: pointer;
+}
+
+.chat-jump:hover {
+	color: var(--ink);
+}
+
+/* ---------- The box ---------- */
+
+.chat-compose {
+	position: relative;
+	max-width: var(--chat-col);
+	margin: 0 auto;
+}
+
+/* One line: + on the left, the words, the one button on the right. Words that need more lines, files, or the
+   microphone recording make it two storeys: the files and words above, + and the button under them. */
+.dictate.chat-box {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	grid-template-areas: "tools text act";
+	align-items: end;
+	padding: 6px;
+	border: 1px solid var(--line-strong);
+	border-radius: 26px;
+	background: var(--field);
+	box-shadow: 0 1px 2px rgb(0 0 0 / 0.04), 0 4px 16px rgb(0 0 0 / 0.05);
+}
+
+.dictate.chat-box.is-tall {
+	grid-template-areas:
+		"files files files"
+		"text text text"
+		"tools . act";
+	row-gap: 2px;
+}
+
+.dictate.chat-box.recording {
+	grid-template-areas:
+		"files files files"
+		"text text text"
+		"act act act";
+}
+
+.dictate.chat-box.recording .dictate-tools {
+	display: none;
+}
+
+.chat-box .dictate-foot {
+	display: contents;
+}
+
+.chat-box .dictate-tools {
+	grid-area: tools;
+	flex: none;
+}
+
+.chat-box .dictate-mic {
+	grid-area: act;
+	margin: 0;
+}
+
+.dictate.chat-box > textarea.textarea {
+	grid-area: text;
+	min-height: 40px;
+	/* Five lines, then it scrolls. */
+	max-height: calc(5 * 24px + 16px);
+	padding: 8px 10px;
+	border: 0;
+	background: transparent;
+	box-shadow: none;
+	/* 16px: under it, a phone zooms the page in on focus. */
+	font-size: 16px;
+	line-height: 24px;
+	resize: none;
+	overflow-y: auto;
+}
+
+.dictate.chat-box > textarea.textarea::placeholder {
+	color: var(--ink-4);
+}
+
+/* The suggestion in the placeholder is taken with Tab. */
+.chat-tab-hint {
+	grid-area: text;
+	justify-self: end;
+	align-self: center;
+	margin-right: var(--s2);
+	pointer-events: none;
+}
+
+.chat-box .pill-btn,
+.chat-act {
 	display: inline-grid;
 	place-items: center;
 	flex: none;
-	width: 36px;
-	height: 36px;
+	width: 40px;
+	height: 40px;
+	padding: 0;
 	border: 0;
 	border-radius: 50%;
-	background: var(--action);
-	color: var(--action-ink);
+	background: transparent;
+	color: var(--ink-2);
 	cursor: pointer;
 }
-.chat-send:disabled {
+
+.chat-act:hover:not(:disabled),
+.chat-box .pill-btn:hover {
+	background: var(--surface-2);
+	color: var(--ink);
+}
+
+.chat-act.chat-send,
+.chat-act.chat-stop {
+	background: var(--action);
+	color: var(--action-ink);
+}
+
+.chat-act.chat-send:hover:not(:disabled),
+.chat-act.chat-stop:hover {
+	background: var(--action);
+	color: var(--action-ink);
+	opacity: 0.88;
+}
+
+.chat-act.chat-send:disabled {
 	background: var(--surface-3);
 	color: var(--ink-4);
 	cursor: default;
 }
-.chat-send:focus-visible {
+
+.chat-act:focus-visible,
+.chat-box .pill-btn:focus-visible {
 	outline: 2px solid var(--focus);
 	outline-offset: 2px;
 }
 
-.chat-setup .lead {
-	margin: var(--s2) 0 var(--s6);
-	color: var(--ink-2);
-	line-height: 1.6;
+/* Bigger targets for a finger. */
+@media (pointer: coarse) {
+	.chat-box .pill-btn,
+	.chat-act {
+		width: 44px;
+		height: 44px;
+	}
+}
+
+/* Files inside the box, above the words: a chip each, its x only once it is up. */
+.chat-files {
+	grid-area: files;
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--s2);
+	margin: 0;
+	padding: 4px 4px 2px;
+	list-style: none;
+}
+
+.chat-files li {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	max-width: 100%;
+	min-height: 32px;
+	padding: 0 4px 0 10px;
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	background: var(--surface);
+	font-size: var(--fs-sm);
+}
+
+.chat-files li.is-up {
+	padding-right: 10px;
+	color: var(--ink-3);
+}
+
+.chat-files li.is-bad {
+	border-color: var(--danger);
+	padding-right: 4px;
+}
+
+.chat-file-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.chat-file-size {
+	flex: none;
+	color: var(--ink-4);
+	font-size: var(--fs-xs);
+}
+
+.chat-files li.is-bad .chat-file-size {
+	color: var(--danger);
+	white-space: normal;
+}
+
+.chat-files button {
+	display: inline-grid;
+	place-items: center;
+	width: 28px;
+	height: 28px;
+	border: 0;
+	border-radius: 7px;
+	background: transparent;
+	color: var(--ink-3);
+	cursor: pointer;
+}
+
+.chat-files button:hover {
+	background: var(--surface-2);
+	color: var(--ink);
+}
+
+/* "/", "@" and +: a list over the box, as wide as it, in the app's dropdown look. */
+.cbx-pop.chat-menu {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: calc(100% + 6px);
+	max-height: min(320px, 50vh);
+	overflow-y: auto;
+	padding: 4px;
+}
+
+.cbx-pop.chat-plus {
+	right: auto;
+	min-width: 260px;
+}
+
+.chat-plus-item {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	min-height: 44px;
+	padding: 6px 10px;
+	border: 0;
+	border-radius: 8px;
+	background: transparent;
+	color: var(--ink);
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.chat-plus-item > svg {
+	flex: none;
+	color: var(--ink-3);
+}
+
+.chat-plus-item span {
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.chat-plus-item strong {
+	font-size: var(--fs-sm);
+	font-weight: var(--weight-medium);
+}
+
+.chat-plus-item small {
+	color: var(--ink-3);
+	font-size: var(--fs-xs);
+}
+
+.chat-plus-item:hover:not(:disabled),
+.chat-plus-item:focus-visible {
+	background: color-mix(in srgb, var(--ink) 6%, transparent);
+	outline: none;
+}
+
+.chat-plus-item:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+
+/* The one line of small print, under the box. */
+.chat-small {
+	margin: var(--s2) 0 0;
+	color: var(--ink-4);
+	font-size: var(--fs-xs);
+	text-align: center;
+}
+
+/* The page is a drop target: its drop zone covers it. */
+.chat {
+	position: relative;
 }
