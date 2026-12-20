@@ -94,8 +94,6 @@ pub struct Daemon {
     guest_bin: PathBuf,
     /// The build of `guest_bin` (`rollout`); None when it cannot be read.
     guest_build: Option<String>,
-    /// Agents whose session is being moved onto a new dine-guest (`rollout`).
-    handing_over: Mutex<std::collections::HashSet<AgentId>>,
     store: Store,
     vault: Vault,
     /// Asks GitHub and Anthropic whose each stored credential is.
@@ -471,7 +469,6 @@ pub async fn run(
         guest_build: rollout::build_of(&guest_bin)
             .map_err(|e| tracing::error!("reading {}: {e}", guest_bin.display()))
             .ok(),
-        handing_over: Mutex::default(),
         guest_bin,
         store,
         vault: match &db {

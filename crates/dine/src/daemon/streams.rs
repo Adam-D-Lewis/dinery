@@ -541,10 +541,6 @@ impl Daemon {
     }
 
     pub(super) fn set_agent_status(self: &Arc<Self>, agent: &AgentId, status: AgentStatus) {
-        // Its session is being moved onto a new dine-guest: not an exit.
-        if self.hidden_by_handover(agent, status) {
-            return;
-        }
         // Its session said it: dined sees its program again.
         self.set_unseen(agent, false);
         let Some(w) = self.get(&agent.workspace) else {

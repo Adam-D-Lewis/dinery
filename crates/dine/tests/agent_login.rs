@@ -154,30 +154,6 @@ async fn another_agent_in_the_running_sandbox_is_logged_in() {
 }
 
 #[tokio::test]
-async fn an_agent_moved_onto_a_new_dine_guest_after_an_update_is_logged_in() {
-    let guest = std::env::temp_dir().join(format!("dine-guest-login-{}", std::process::id()));
-    std::fs::write(&guest, "#!/bin/sh\n# build 1\n").unwrap();
-    let mut w = world(vec![
-        ("DINE_GUEST".into(), guest.display().to_string()),
-        ("DINE_GUEST_ROLLOUT_MS".into(), "200".into()),
-        ("DINE_GUEST_QUIET_MS".into(), "0".into()),
-    ]);
-    let id = new_claude(&w);
-    w.wait_running(&id).await;
-    until(&w, "launched", || launches_of(&w, &id) == 1).await;
-    // The update: dined restarts shipping another dine-guest, and moves the
-    // idle agent onto it by starting it again in its conversation.
-    std::fs::write(&guest, "#!/bin/sh\n# build 2\n").unwrap();
-    w.d.crash_and_restart();
-    until(&w, "moved onto the new dine-guest", || {
-        launches_of(&w, &id) == 2
-    })
-    .await;
-    assert_logged_in(&w, &id, "relaunch after an update");
-    let _ = std::fs::remove_file(&guest);
-}
-
-#[tokio::test]
 async fn agents_resumed_when_their_sandbox_starts_again_are_logged_in() {
     let w = world(Vec::new());
     let id = new_claude(&w);

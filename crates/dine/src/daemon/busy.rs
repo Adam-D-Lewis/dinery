@@ -1,7 +1,7 @@
-//! Whether a running agent's session may be ended now. Ending it (to move
-//! it onto a new dine-guest, to pause or restart its sandbox, to restart a
-//! stalled agent) ends everything it started too: a build, a test run, a
-//! watcher its agent left running in the background after its turn ended.
+//! Whether a running agent's session may be ended now. Ending it (to
+//! pause or restart its sandbox, to restart a stalled agent) ends
+//! everything it started too: a build, a test run, a watcher its agent
+//! left running in the background after its turn ended.
 //! So an agent counts as idle only when its turn ended, no terminal is
 //! attached to it, and its session runs nothing but its program and its
 //! MCP servers (`dine-guest health`'s `busy`).

@@ -58,13 +58,12 @@ Where it runs:
 
 ### New dine-guest reaches running sandboxes
 
-dine-guest (each agent's terminal session server, health checks, `dine` inside the sandbox) is copied into a sandbox when it boots. So that a fix in it reaches sandboxes that keep running across a deploy, with nothing for the owner to do, a dined that starts with another build of dine-guest brings every running sandbox onto it (`daemon/rollout.rs`):
+dine-guest (each agent's terminal session server, health checks, `dine` inside the sandbox) is copied into a sandbox when it boots. A dined that starts with another build of dine-guest also copies it into every running sandbox (`daemon/rollout.rs`):
 
-1. It waits 3 minutes after starting (`DINE_GUEST_ROLLOUT_MS`), so the deploy gate above compares every agent as the restart left it, then looks every 30 s.
-2. `dine-guest health` says which build is installed in the sandbox and which build each agent's session server runs (the SHA-256 of the binary; an older dine-guest says neither, which counts as old). A sandbox on another build gets the new one, written next to the old and renamed over it, so a program the old one runs never sees a half-written file.
-3. Each agent whose session server runs an old build is moved onto the new one once it is idle: its turn ended a minute ago or more (`DINE_GUEST_QUIET_MS`), no terminal is attached to it, and its session runs nothing but its program and its MCP servers. Anything else its session started (it carries `DINE_SESSION`, wherever it moved since) is work left running, a build or a watcher started in the background, and holds it back, as does a dine-guest too old to say what runs. Then its projects are checkpointed, its program is ended and started again in its own conversation (as after a restart), and nothing is typed into it. While that happens its session's exit and start are not shown, so it stays idle, no crash is counted and nobody is told. A working agent, or one waiting for input, is moved when it is next idle.
+1. It waits 3 minutes after starting (`DINE_GUEST_ROLLOUT_MS`), so the deploy gate above compares every sandbox as the restart left it, then looks every 30 s.
+2. `dine-guest health` says which build is installed in the sandbox (the SHA-256 of the binary; an older dine-guest does not say, which counts as old). A sandbox on another build gets the new one, written next to the old and renamed over it, so a program the old one runs never sees a half-written file.
 
-Not moved: an agent whose harness is a command line (it would start over, not resume), and a stopped agent; they get the new build when their sandbox next starts, as does everything dine-guest runs besides the agents' sessions (the services keeper). Its log: `journalctl --user -u dined | grep 'new dine-guest'`.
+From then on `dine` and the health checks in the sandbox, and every session started there, run the new build. A session that runs keeps the build it started with: no agent's program is ended or started again for a new dine-guest, so a fix in the session server reaches an agent when its program next starts (it is started again, or its sandbox next boots). Before, each idle agent's program was ended and started again on the new build three minutes after every upgrade, so every upgrade launched a new program for every agent. Its log: `journalctl --user -u dined | grep 'new dine-guest'`.
 
 ### One machine at a time
 

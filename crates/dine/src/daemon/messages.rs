@@ -143,8 +143,6 @@ impl Daemon {
                     && !self.pausing(&w.id)
                     && !a.stopped
                     && !matches!(a.status, AgentStatus::Exited { .. })
-                    // Its program is being started again on a new dine-guest.
-                    && !self.handing_over.lock().unwrap().contains(&agent)
                     // A stalled agent is not stopped by dine: what its
                     // owner sends with `now` reaches it.
                     && a.unseen_since.is_none();

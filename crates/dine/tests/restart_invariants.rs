@@ -702,6 +702,54 @@ async fn an_upgrade_that_makes_other_secret_rules_leaves_every_agent_undisturbed
     c.assert_watchdog_idle().await;
 }
 
+/// The SHA-256 of the file at `p`, hex: a build of dine-guest.
+fn sha(p: &Path) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(std::fs::read(p).unwrap())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// dine is upgraded to a build that ships another dine-guest. The new
+/// dined copies it into every running sandbox, and no agent's program is
+/// ended or started again for it, idle or not, then or later: each keeps
+/// its session until its program next starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_upgrade_that_ships_another_dine_guest_leaves_every_agent_undisturbed() {
+    let guest = common::TempDir::new("dine-guest-shipped");
+    let shipped = guest.0.join("dine-guest");
+    std::fs::write(&shipped, "#!/bin/sh\n# build 1\n").unwrap();
+    let mut c = Crew::start_with(vec![
+        ("DINE_GUEST".into(), shipped.display().to_string()),
+        ("DINE_GUEST_ROLLOUT_MS".into(), "200".into()),
+    ])
+    .await;
+    c.print("before the upgrade");
+    let before = c.settled().await;
+    std::fs::write(&shipped, "#!/bin/sh\n# build 2\n").unwrap();
+    let new = sha(&shipped);
+    c.print("after the upgrade");
+    c.restart(Restart::Graceful).await;
+    // The new dine-guest reaches every sandbox.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    for a in &c.agents {
+        let installed = c.w().guest(&a.id).join("usr/local/bin/dine-guest");
+        while !installed.exists() || sha(&installed) != new {
+            assert!(
+                Instant::now() < deadline,
+                "never installed\n{}",
+                c.w().d.log()
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    // Many rollout passes later, every agent runs the program it ran.
+    c.assert_kept_for(&before, Duration::from_secs(6)).await;
+    c.assert_undisturbed(&before).await;
+    c.assert_watchdog_idle().await;
+}
+
 /// Directories made read-only, as a full disk refuses new files, until dropped.
 struct DiskFull(Vec<PathBuf>);
 

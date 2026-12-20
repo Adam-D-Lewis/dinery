@@ -374,7 +374,6 @@ async fn an_antigravity_agent_keeps_its_sign_in_across_renewals_restarts_and_rol
         ),
         ("DINE_GUEST".into(), shipped.display().to_string()),
         ("DINE_GUEST_ROLLOUT_MS".into(), "200".into()),
-        ("DINE_GUEST_QUIET_MS".into(), "0".into()),
         ("DINE_OAUTH_EVERY_MS".into(), "200".into()),
         ("DINE_TEST_GUARD_UPSTREAM".into(), google.to_string()),
         ("DINE_TEST_GUARD_ROOT".into(), root.display().to_string()),
