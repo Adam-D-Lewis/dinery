@@ -46,6 +46,13 @@ fleet() {
 	rm -rf "$dest.tmp" && mkdir "$dest.tmp"
 	cp "$work/files/dine" "$work/files/dine-guest" "$dest.tmp/"
 	chmod 755 "$dest.tmp/dine" "$dest.tmp/dine-guest"
+	# No silent downgrade, and never a build that cannot read this
+	# machine's state (docs/design/grants.md). The new dine decides.
+	check() { bash -c "${DINE_DEPLOY_INSTALL_CHECK:-$1 install-check} $2 $3"; }
+	if [ -e "$bin/dine" ]; then
+		check "$dest.tmp/dine" --over "$bin/dine" ||
+			{ rm -rf "$dest.tmp"; echo "deploy: $id refused; nothing installed" >&2; exit 1; }
+	fi
 	rm -rf "$dest" && mv "$dest.tmp" "$dest"
 	ln -sfn "$dest/dine" "$bin/dine.new" && mv -T "$bin/dine.new" "$bin/dine"
 	restart_and_check() {
@@ -60,7 +67,10 @@ fleet() {
 		[ "${pid:-0}" != 0 ] && [ "$(sha256sum "/proc/$pid/exe" | cut -d' ' -f1)" = "$(sha256sum "$dest/dine" | cut -d' ' -f1)" ]
 	}
 	put_back() {
-		if [ -n "$previous" ]; then
+		if [ -n "$previous" ] && ! check "$dest/dine" --put-back "$previous"; then
+			echo "deploy: did not put back $previous: it cannot read the state $id may have moved on; $id stays" >&2
+			sctl restart dined.service || true
+		elif [ -n "$previous" ]; then
 			ln -sfn "$previous" "$bin/dine.new" && mv -T "$bin/dine.new" "$bin/dine"
 			sctl restart dined.service || true
 			echo "deploy: put back $previous" >&2

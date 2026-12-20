@@ -194,6 +194,7 @@ mod ssh_key;
 mod ssh_keys;
 mod ssh_sandbox;
 mod state_db;
+mod state_version;
 mod stopped_start;
 mod stuck;
 mod units;

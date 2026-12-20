@@ -338,6 +338,9 @@ pub async fn run(
     lan_open: bool,
     relay_access: Option<String>,
 ) -> anyhow::Result<Stopped> {
+    // Before anything reads or writes state: never act on state a newer
+    // dined wrote (docs/design/grants.md).
+    let state_found = crate::state_version::admit(&paths.data)?;
     // First, so no program dined starts inherits the passed sockets.
     let passed = crate::activation::passed();
     let relay_access = relay_access
@@ -349,6 +352,10 @@ pub async fn run(
         tracing::warn!("{why}");
     }
     let store = Store::open(paths.workspaces())?;
+    // Only when it changes: a full disk must not keep dined from starting.
+    if state_found != crate::state_version::CURRENT {
+        crate::state_version::record(&paths.data)?;
+    }
     for why in crate::token_providers::load(&paths.data) {
         tracing::warn!("left out of this machine's API token services: {why}");
     }

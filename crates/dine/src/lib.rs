@@ -103,6 +103,7 @@ pub mod ssh_agent;
 pub mod ssh_broker;
 pub mod ssh_key;
 pub mod state;
+pub mod state_version;
 pub mod store;
 pub mod stuck;
 pub mod token_providers;

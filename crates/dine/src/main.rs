@@ -317,6 +317,22 @@ enum Cmd {
     /// Installs a staged build and restarts dined on it, putting the old
     /// one back if the new one does not come up. Started by dined in a
     /// unit of its own.
+    /// This build, as JSON: commit, serial, version, and the newest state
+    /// layout it reads (`state_version`), for installers and self-update
+    /// to refuse a build that would act on newer state.
+    #[command(hide = true)]
+    BuildInfo,
+    /// For installers: whether this build may replace the installed dine
+    /// `--over` (no downgrade unless DINE_ALLOW_DOWNGRADE=1, never onto
+    /// newer state), or whether the build `--put-back` may run again on
+    /// this machine's state. Exits non-zero, saying why, when not.
+    #[command(hide = true)]
+    InstallCheck {
+        #[arg(long)]
+        over: Option<std::path::PathBuf>,
+        #[arg(long)]
+        put_back: Option<std::path::PathBuf>,
+    },
     #[command(hide = true)]
     UpdateApply {
         #[arg(long)]
@@ -1511,6 +1527,39 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Cmd::Update(args) => return cli_update::run(connect().await?, args, &paths).await,
         Cmd::Github { cmd } => cli_github::run(connect().await?, cmd).await?,
+        Cmd::BuildInfo => {
+            let b = dine::state_version::BuildInfo::this();
+            println!(
+                "{}",
+                serde_json::json!({
+                    "commit": b.commit,
+                    "serial": b.serial,
+                    "version": b.version,
+                    "state_version": b.state_version,
+                })
+            );
+        }
+        Cmd::InstallCheck { over, put_back } => {
+            let checked = match (over, put_back) {
+                (Some(old), None) => dine::state_version::may_replace(
+                    &dine::state_version::BuildInfo::this(),
+                    dine::state_version::BuildInfo::of(&old).as_ref(),
+                    &paths.data,
+                    std::env::var("DINE_ALLOW_DOWNGRADE").is_ok_and(|v| v == "1"),
+                )
+                .map(|note| {
+                    if let Some(n) = note {
+                        eprintln!("dine: installing anyway (DINE_ALLOW_DOWNGRADE=1): {n}");
+                    }
+                }),
+                (None, Some(prev)) => dine::state_version::may_run(&prev, &paths.data),
+                _ => Err("give one of --over or --put-back".into()),
+            };
+            if let Err(e) = checked {
+                eprintln!("dine: {e}");
+                return Ok(ExitCode::FAILURE);
+            }
+        }
         Cmd::UpdateApply {
             dir,
             commit,

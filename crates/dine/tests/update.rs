@@ -295,6 +295,7 @@ fn a_healthy_new_build_stays() {
     let out = apply::apply(
         &link,
         &new.join("dine"),
+        &dir.join("data"),
         &mut || {
             restarts += 1;
             Ok(())
@@ -321,6 +322,7 @@ fn a_build_that_fails_its_health_check_is_put_back() {
     let out = apply::apply(
         &link,
         &new.join("dine"),
+        &dir.join("data"),
         &mut || {
             restarts += 1;
             Ok(())
@@ -345,6 +347,112 @@ fn a_build_that_fails_its_health_check_is_put_back() {
     assert_eq!(restarts, 2, "restarted on the new build, then on the old");
     assert_eq!(std::fs::read_link(&link).unwrap(), old.join("dine"));
     assert_eq!(seen, [new.join("dine"), old.join("dine")]);
+}
+
+/// A dine binary that says it reads state up to `version`, as
+/// `dine build-info` does.
+fn reads_state(bin: &Path, version: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(
+        bin,
+        format!("#!/bin/sh\necho '{{\"state_version\":{version}}}'\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// The new build moved the state on before its health check failed. The
+/// previous build cannot read it (it is from before state versions), so
+/// it is not put back to act on it: the new build stays and runs, and the
+/// outcome says why (docs/design/grants.md).
+#[test]
+fn a_previous_build_that_cannot_read_the_state_is_not_put_back() {
+    let dir = scratch("no-downgrade");
+    let (link, old, new) = two_releases(&dir);
+    let data = dir.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    dine::state_version::record(&data).unwrap();
+    let mut restarts = 0;
+    let out = apply::apply(
+        &link,
+        &new.join("dine"),
+        &data,
+        &mut || {
+            restarts += 1;
+            Ok(())
+        },
+        &mut || Err("dined did not answer".into()),
+    );
+    assert!(!out.ok);
+    assert!(
+        out.detail.contains("did not put back") && out.detail.contains("stays installed"),
+        "{}",
+        out.detail
+    );
+    assert_eq!(std::fs::read_link(&link).unwrap(), new.join("dine"));
+    assert_eq!(restarts, 2, "the new build is started again");
+
+    // One that reads it is put back as before.
+    reads_state(&old.join("dine"), dine::state_version::CURRENT);
+    apply::point(&link, &old.join("dine")).unwrap();
+    let out = apply::apply(&link, &new.join("dine"), &data, &mut || Ok(()), &mut || {
+        match std::fs::read_link(&link).unwrap() == new.join("dine") {
+            true => Err("dined did not answer".into()),
+            false => Ok(()),
+        }
+    });
+    assert!(out.detail.contains("put back"), "{}", out.detail);
+    assert_eq!(std::fs::read_link(&link).unwrap(), old.join("dine"));
+}
+
+/// What an installer (install.sh, the deploy receiver) may put over the
+/// installed dine: never a build that cannot read the state here, even
+/// forced; an older build only when forced, and then said.
+#[test]
+fn an_install_never_downgrades_silently_nor_onto_newer_state() {
+    use dine::state_version::{BuildInfo, may_replace};
+    let dir = scratch("install-check");
+    let data = dir.join("data");
+    dine::state_version::record(&data).unwrap();
+    let now = dine::state_version::CURRENT;
+    let build = |version: &str, serial: u64, state_version: u32| BuildInfo {
+        commit: format!("c{serial}"),
+        serial,
+        version: version.into(),
+        state_version,
+    };
+    let installed = build("0.2.1", 12, now);
+    let newer = build("0.2.1", 13, now);
+    let older = build("0.2.1", 11, now);
+    assert_eq!(
+        may_replace(&newer, Some(&installed), &data, false),
+        Ok(None)
+    );
+    assert_eq!(may_replace(&newer, None, &data, false), Ok(None));
+    let e = may_replace(&older, Some(&installed), &data, false).unwrap_err();
+    assert!(
+        e.contains("downgrade") && e.contains("DINE_ALLOW_DOWNGRADE=1"),
+        "{e}"
+    );
+    assert!(matches!(
+        may_replace(&older, Some(&installed), &data, true),
+        Ok(Some(n)) if n.contains("downgrade")
+    ));
+    // An earlier release, by version, from before serials.
+    let e = may_replace(
+        &build("0.1.9", 0, now),
+        Some(&build("0.2.0", 0, 0)),
+        &data,
+        false,
+    )
+    .unwrap_err();
+    assert!(e.contains("downgrade"), "{e}");
+    // A build that reads only older state: refused, forced or not.
+    let blind = build("0.2.2", 14, now - 1);
+    for forced in [false, true] {
+        let e = may_replace(&blind, Some(&installed), &data, forced).unwrap_err();
+        assert!(e.contains("would act on state it does not know"), "{e}");
+    }
 }
 
 #[test]

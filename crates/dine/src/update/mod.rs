@@ -543,6 +543,7 @@ pub async fn run_helper(paths: &Paths, dir: &Path, build: Build) -> Outcome {
             );
             let socket = paths.socket.clone();
             let link = layout.link.clone();
+            let data = paths.data.clone();
             let out = tokio::task::spawn_blocking(move || {
                 let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -551,6 +552,7 @@ pub async fn run_helper(paths: &Paths, dir: &Path, build: Build) -> Outcome {
                 apply::apply(
                     &link,
                     &target,
+                    &data,
                     &mut || {
                         println!("update: restarting {SERVICE}");
                         restart()

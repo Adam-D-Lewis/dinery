@@ -50,6 +50,18 @@ esac
 SH
 chmod +x "$t/gate"
 
+# Fake install check (dine install-check): refuses replacing the installed
+# dine when FAIL_OVER is set, putting the previous one back when
+# FAIL_PUTBACK is set.
+cat >"$t/icheck" <<'SH'
+#!/bin/sh
+case "$1" in
+--over) [ -z "${FAIL_OVER:-}" ] || { echo "dine: a downgrade" >&2; exit 1; } ;;
+--put-back) [ -z "${FAIL_PUTBACK:-}" ] || { echo "dine: reads older state" >&2; exit 1; } ;;
+esac
+SH
+chmod +x "$t/icheck"
+
 # Fake ssh: ssh <opts> target "<command>" with the tarball on stdin.
 cat >"$t/ssh" <<SH
 #!/usr/bin/env bash
@@ -61,7 +73,7 @@ case "\$SSH_ORIGINAL_COMMAND" in
 fleet*) export DINE_DEPLOY_LIB=\$PWD_HOST/lib DINE_DEPLOY_BIN=\$PWD_HOST/bin ;;
 web*) export DINE_DEPLOY_WEB=$t/webroot ;;
 esac
-export DINE_DEPLOY_SYSTEMCTL=$t/systemctl DINE_DEPLOY_READY=true DINE_DEPLOY_SETUP=$t/setup DINE_DEPLOY_GATE=$t/gate
+export DINE_DEPLOY_SYSTEMCTL=$t/systemctl DINE_DEPLOY_READY=true DINE_DEPLOY_SETUP=$t/setup DINE_DEPLOY_GATE=$t/gate DINE_DEPLOY_INSTALL_CHECK=$t/icheck
 exec "$root/scripts/deploy-receive.sh"
 SH
 chmod +x "$t/ssh"
@@ -108,6 +120,20 @@ if FAIL_GATE=1 run r6b >"$t/out5" 2>&1; then fail "a disturbing restart passed";
 [ "$(readlink "$t/machine-a/bin/dine")" = "$t/machine-a/lib/dine-r5/dine" ] || fail "previous dine not restored after the gate"
 grep -q "agent abcd1234 was working" "$t/out5" || { cat "$t/out5"; fail "the difference is not shown"; }
 grep -q "disturbed" "$t/out5" || fail "gate failure not explained"
+
+# A build the installed dine refuses (a downgrade) installs nothing.
+before=$(readlink "$t/machine-a/bin/dine")
+if FAIL_OVER=1 run r6c >"$t/out6" 2>&1; then fail "a refused build was installed"; fi
+[ "$(readlink "$t/machine-a/bin/dine")" = "$before" ] || fail "a refused build replaced dine"
+[ ! -e "$t/machine-a/lib/dine-r6c" ] || fail "a refused build was kept"
+grep -q "a downgrade" "$t/out6" || { cat "$t/out6"; fail "the refusal is not explained"; }
+
+# A failed deploy never puts back a dine that cannot read the state the new
+# one may have moved on: the new one stays, and it says so.
+if FAIL_GATE=1 FAIL_PUTBACK=1 run r6d >"$t/out7" 2>&1; then fail "a disturbing restart passed"; fi
+[ "$(readlink "$t/machine-a/bin/dine")" = "$t/machine-a/lib/dine-r6d/dine" ] || fail "an older dine was put back onto newer state"
+grep -q "did not put back" "$t/out7" || { cat "$t/out7"; fail "keeping the new dine is not explained"; }
+run r6e >"$t/out8" 2>&1 || { cat "$t/out8"; fail "deploy after a kept build"; }
 
 # A web server serving something else than the build fails the deploy.
 echo different >"$t/webroot/index.html"

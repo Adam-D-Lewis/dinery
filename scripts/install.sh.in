@@ -16,6 +16,7 @@
 # which needs the installer and dined to run as root.
 # Environment:
 #   DINE_FROM=<dir>       install from local release files instead of downloading
+#   DINE_ALLOW_DOWNGRADE=1 install even when older than the installed dine
 #   DINE_APP_URL=<url>    the web app's address, with a trailing slash, e.g.
 #                         https://dine.example.com/ (LAN-open mode accepts
 #                         its Origin; kept on upgrade)
@@ -160,6 +161,11 @@ if [ "$platform" = aarch64-macos ]; then
 	done
 else
 	tar -xzf "$tmp/dine-$VERSION-$platform.tar.gz" -C "$lib/dine-$VERSION"
+fi
+# No silent downgrade, and never a build that cannot read this machine's
+# state (docs/design/grants.md): the new dine decides, and says why.
+if [ -e "$bin/dine" ] && ! "$lib/dine-$VERSION/dine" install-check --over "$bin/dine"; then
+	die "dine $VERSION not installed (DINE_ALLOW_DOWNGRADE=1 installs an older build anyway)"
 fi
 ln -sf "$lib/dine-$VERSION/dine" "$bin/dine"
 

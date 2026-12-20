@@ -23,10 +23,14 @@ pub fn point(link: &Path, target: &Path) -> std::io::Result<()> {
 }
 
 /// Moves `link` to `target`, restarts, and keeps it when `healthy`;
-/// otherwise puts the previous target back and restarts again.
+/// otherwise puts the previous target back and restarts again, unless the
+/// previous build cannot read the state in `data` (the new one may have
+/// moved it on): an older dine never acts on newer state, so the new build
+/// stays and the outcome says why (docs/design/grants.md).
 pub fn apply(
     link: &Path,
     target: &Path,
+    data: &Path,
     restart: &mut dyn FnMut() -> Result<(), String>,
     healthy: &mut dyn FnMut() -> Result<(), String>,
 ) -> Outcome {
@@ -54,6 +58,23 @@ pub fn apply(
         }
         Err(why) => why,
     };
+    let previous_bin = match previous.is_absolute() {
+        true => previous.clone(),
+        false => link.parent().unwrap_or(Path::new("/")).join(&previous),
+    };
+    if let Err(no) = crate::state_version::may_run(&previous_bin, data) {
+        let again = restart().err().map_or(String::new(), |e| {
+            format!("; restarting it failed too: {e}")
+        });
+        return Outcome {
+            ok: false,
+            detail: format!(
+                "{why}; did not put back {}: {no}. {} stays installed{again}",
+                previous.display(),
+                target.display()
+            ),
+        };
+    }
     let back = point(link, &previous)
         .map_err(|e| format!("could not move the link back: {e}"))
         .and_then(|()| restart())
