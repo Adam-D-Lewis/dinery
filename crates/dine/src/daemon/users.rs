@@ -264,6 +264,46 @@ impl Daemon {
             .collect()
     }
 
+    /// The record of a grant of credential `name` that `who` asks for, or
+    /// that the owner of a saved schedule or workflow lends (`lent`).
+    pub(super) fn grant_record(
+        &self,
+        who: &Principal,
+        lent: Option<&super::lifecycle::Lent>,
+        name: &str,
+    ) -> crate::model::GrantRecord {
+        let person_of = |name: &str| {
+            crate::scope::is_tagged(name)
+                .then(|| {
+                    self.profile()
+                        .users
+                        .keys()
+                        .find(|e| name.starts_with(&crate::scope::tag(e)))
+                        .cloned()
+                })
+                .flatten()
+        };
+        let (by, via) = match (lent, who) {
+            (Some(l), _) => (
+                l.owner.clone(),
+                format!(
+                    "lent by {} through a schedule or workflow, started by {}",
+                    l.owner.as_deref().unwrap_or("the machine"),
+                    who.describe()
+                ),
+            ),
+            (None, Principal::User { email, .. }) => (Some(email.clone()), who.describe()),
+            // A device or the owner at the machine: the person whose own it
+            // is, when one is (a device acting for the fleet's one owner).
+            (None, _) => (person_of(name), who.describe()),
+        };
+        crate::model::GrantRecord {
+            by,
+            via,
+            at_ms: super::now_ms(),
+        }
+    }
+
     /// Tells the fleet's owners, once per grant and reason, of each
     /// doubtful grant of sandbox `id`. Changes no grant.
     pub(super) fn tell_doubtful_grants(&self, id: &WorkspaceId) {
@@ -274,8 +314,13 @@ impl Daemon {
                 &c,
                 FOREIGN,
                 format!(
-                    "Sandbox {id} ({}) holds {c}, which by today's rules belongs to a person other than the one who started it. dine left the grant as it is. If it should not have it, revoke it in the sandbox's settings.",
-                    w.name
+                    "Sandbox {id} ({}) holds {c}, which by today's rules belongs to a person other than the one who started it{}. dine left the grant as it is. If it should not have it, revoke it in the sandbox's settings.",
+                    w.name,
+                    w.granted.get(&c).map_or(String::new(), |g| format!(
+                        " (granted by {} through {})",
+                        g.by.as_deref().unwrap_or("the machine"),
+                        g.via
+                    ))
                 ),
             );
         }

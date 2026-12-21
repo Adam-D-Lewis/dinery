@@ -74,6 +74,7 @@ fn workspace(agents: Vec<Agent>) -> Workspace {
         paused: None,
         proofs: vec![],
         grant_notices: vec![],
+        granted: Default::default(),
         crashes: vec![],
     }
 }

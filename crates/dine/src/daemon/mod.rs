@@ -37,6 +37,7 @@ mod leftover;
 mod lifecycle;
 mod memory;
 mod messages;
+mod migrate;
 mod netaudit;
 pub mod notify;
 mod oauth;
@@ -350,10 +351,7 @@ pub async fn run(
         tracing::warn!("{why}");
     }
     let store = Store::open(paths.workspaces())?;
-    // Only when it changes: a full disk must not keep dined from starting.
-    if state_found != crate::state_version::CURRENT {
-        crate::state_version::record(&paths.data)?;
-    }
+
     for why in crate::token_providers::load(&paths.data) {
         tracing::warn!("left out of this machine's API token services: {why}");
     }
@@ -362,6 +360,12 @@ pub async fn run(
         .into_iter()
         .map(|w| (w.id.clone(), w))
         .collect();
+    let migrated = migrate::run(state_found, &mut workspaces, &store, now_ms());
+    // Only when it changes (a full disk must not keep dined from starting),
+    // and only once every migration's changes are saved.
+    if state_found != crate::state_version::CURRENT && migrated.saved {
+        crate::state_version::record(&paths.data)?;
+    }
     // Records from before `since` existed start their status now.
     for w in workspaces.values_mut() {
         let mut dated = false;
@@ -776,6 +780,23 @@ pub async fn run(
         d.identity.public(),
         paths.socket.display()
     );
+    if migrated.stamped > 0 {
+        let n = migrated.stamped;
+        let text = format!(
+            "dine now records who made each grant of a credential to a sandbox. {n} grant{} made before that {} kept exactly as {}, marked as made before records. Nothing was removed.",
+            if n == 1 { "" } else { "s" },
+            if n == 1 { "was" } else { "were" },
+            if n == 1 { "it was" } else { "they were" },
+        );
+        let notice = d.notice_now(
+            format!("migration:2:{}", d.identity.public()),
+            dine_proto::notify::EventKind::NeedsInput,
+            "Grants now record who made them".into(),
+            text,
+            format!("/h/{}", d.identity.public()),
+        );
+        d.notice(notice, crate::notify::Audience::Owners);
+    }
     d.note_down_vms().await;
     let ids: Vec<WorkspaceId> = d.workspaces.lock().unwrap().keys().cloned().collect();
     for id in ids {
@@ -1309,7 +1330,7 @@ impl Daemon {
                     self.require(&workspace)?;
                     self.update(&workspace, |w| w.proofs.push(proof));
                 }
-                self.update_policy(&workspace, &change).await?
+                self.update_policy(&workspace, &change, p).await?
             }
             Request::GrantPreview {
                 workspace,

@@ -770,19 +770,22 @@ impl Daemon {
         // Someone it is shared with runs it with their own credentials,
         // unless its owner lends its own.
         let theirs = !self.owns_item(&who, s.owner.as_deref());
+        let lender = || super::lifecycle::Lent {
+            owner: s.owner.clone(),
+        };
         let (credentials, lent) = match (theirs, s.lend_credentials, credentials) {
             (true, false, Some(ids)) => {
                 match self.own_credentials(&s.name, ids, s.owner.as_deref(), &who, &known) {
-                    Ok(c) => (Some(c), false),
+                    Ok(c) => (Some(c), None),
                     Err(e) => return Step::to(RunStatus::Failed, Some(&format!("{e:#}"))),
                 }
             }
             (true, true, Some(ids)) => match self.lent(s.owner.as_deref(), ids) {
-                Ok(c) => (Some(c), true),
+                Ok(c) => (Some(c), Some(lender())),
                 Err(e) => return Step::to(RunStatus::Failed, Some(&format!("{e:#}"))),
             },
-            (true, true, None) => (None, true),
-            (_, _, c) => (c.clone(), false),
+            (true, true, None) => (None, Some(lender())),
+            (_, _, c) => (c.clone(), None),
         };
         let chrome = match self.chrome_choose_all(&t.browser_profiles, &who).await {
             Ok(c) => c,

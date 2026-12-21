@@ -128,6 +128,25 @@ pub struct Workspace {
     /// The grants themselves are never changed for it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grant_notices: Vec<String>,
+    /// Who made each grant in `policy.credentials` and as whom, by
+    /// credential name, so whose it is is never worked out again from rules
+    /// that change (docs/design/grants.md). Kept with the grant; a revoke
+    /// removes both.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub granted: BTreeMap<String, GrantRecord>,
+}
+
+/// Who made a grant and as whom.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantRecord {
+    /// The person whose rights it was checked with; none for the
+    /// machine's own (its owner at the machine, a device acting for no one
+    /// person).
+    pub by: Option<String>,
+    /// Who asked, and how, in words.
+    pub via: String,
+    /// When, in Unix milliseconds.
+    pub at_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -65,6 +65,7 @@ fn workspace(id: &str, state: SandboxState, memory_mib: u32) -> Workspace {
         paused: None,
         proofs: vec![],
         grant_notices: vec![],
+        granted: Default::default(),
         crashes: vec![],
     }
 }

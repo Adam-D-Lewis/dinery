@@ -532,6 +532,7 @@ async fn sized_sandbox(h: &Host, state: SandboxState, memory_mib: u32) -> (Works
         paused: None,
         proofs: vec![],
         grant_notices: vec![],
+        granted: Default::default(),
         crashes: vec![],
     };
     let agent = w.agent_id(&w.agents[0]).to_string();

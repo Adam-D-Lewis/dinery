@@ -6,8 +6,9 @@
 
 use std::path::Path;
 
-/// The newest state layout this build reads and writes.
-pub const CURRENT: u32 = 1;
+/// The newest state layout this build reads and writes. 1: versions
+/// recorded. 2: each grant records who made it (`model::GrantRecord`).
+pub const CURRENT: u32 = 2;
 
 /// The file in the data directory that says the layout.
 pub const FILE: &str = "state-version";

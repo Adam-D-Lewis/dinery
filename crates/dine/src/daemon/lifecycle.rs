@@ -100,7 +100,7 @@ pub(super) struct Extras {
     pub bare: Option<dine_proto::bare::Bare>,
     /// The chosen credentials are lent by the owner of the workflow or
     /// schedule that starts it: the starter need not hold them.
-    pub lent: bool,
+    pub lent: Option<Lent>,
     /// On a worker: why the sandbox may hold what it is granted.
     pub proof: Option<dine_proto::control::GrantProof>,
     /// Work from another computer to start on.
@@ -112,6 +112,13 @@ pub(super) struct Extras {
     pub place: dine_proto::Place,
     /// Its owner's orchestrator (`Request::ChatStart`).
     pub orchestrator: bool,
+}
+
+/// Who lends a new sandbox its chosen credentials: the owner of the saved
+/// schedule or workflow that starts it (none: saved with no person).
+#[derive(Debug, Clone)]
+pub struct Lent {
+    pub owner: Option<String>,
 }
 
 /// A new Sprite's memory unless the asker chose one, and the most it may
@@ -268,7 +275,7 @@ impl Daemon {
             .unwrap_or_default();
         let mut credentials = match credentials {
             Some(mut chosen) => {
-                if let Some(c) = chosen.iter().find(|c| !lent && !scope.sees(c)) {
+                if let Some(c) = chosen.iter().find(|c| lent.is_none() && !scope.sees(c)) {
                     anyhow::bail!("no credential named {c}");
                 }
                 // As the defaults give it: a gVisor sandbox holds none.
@@ -315,7 +322,9 @@ impl Daemon {
         if let Some(why) = crate::policy::off_network(&granted, &on, &self.fleet_networks()) {
             anyhow::bail!(why);
         }
+        let mut granted = std::collections::BTreeMap::new();
         for c in credentials {
+            granted.insert(c.clone(), self.grant_record(who, lent.as_ref(), &c));
             policy = apply(&policy, &PolicyChange::Grant { credential: c })?;
         }
         let chosen = network.is_some();
@@ -492,6 +501,7 @@ impl Daemon {
             paused: None,
             proofs: proof.into_iter().collect(),
             grant_notices: Vec::new(),
+            granted,
         };
         let agent_id = w.agent_id(&w.agents[0]);
         {
@@ -1666,10 +1676,13 @@ impl Daemon {
 
     /// Validates and saves a policy change, then rebuilds a running sandbox
     /// with it. A stopped sandbox picks it up on its next start.
+    /// Changes sandbox `id`'s policy as `who` asks. A grant is recorded as
+    /// theirs; a revoke ends the grant and its record.
     pub(super) async fn update_policy(
         self: &Arc<Self>,
         id: &WorkspaceId,
         change: &PolicyChange,
+        who: &crate::authz::Principal,
     ) -> anyhow::Result<Response> {
         // Older clients change resources this way: live where it can be.
         if let PolicyChange::Resources { cpus, memory_mib } = *change {
@@ -1706,9 +1719,22 @@ impl Daemon {
             return Ok(Response::Ok);
         }
         let stopped = w.state == SandboxState::Stopped;
+        let record = match change {
+            PolicyChange::Grant { credential } => Some(self.grant_record(who, None, credential)),
+            _ => None,
+        };
         self.update(id, |w| {
             w.policy = policy;
             w.pending_policy = true;
+            match (change, record) {
+                (PolicyChange::Grant { credential }, Some(r)) => {
+                    w.granted.insert(credential.clone(), r);
+                }
+                (PolicyChange::Revoke { credential }, _) => {
+                    w.granted.remove(credential);
+                }
+                _ => {}
+            }
         });
         drop(held);
         if !stopped {

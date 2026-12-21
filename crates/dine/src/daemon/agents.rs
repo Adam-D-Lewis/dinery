@@ -333,13 +333,16 @@ impl Daemon {
         // Someone it is shared with starts it with their own credentials,
         // unless its owner lends its own.
         let (credentials, lent) = match def.builtin || self.owns_def(p, def) {
-            true => (l.credentials, false),
-            false if def.lend_credentials => {
-                (self.lent(def.owner.as_deref(), &l.credentials)?, true)
-            }
+            true => (l.credentials, None),
+            false if def.lend_credentials => (
+                self.lent(def.owner.as_deref(), &l.credentials)?,
+                Some(super::lifecycle::Lent {
+                    owner: def.owner.clone(),
+                }),
+            ),
             false => (
                 self.own_credentials(&def.name, &l.credentials, def.owner.as_deref(), p, &known)?,
-                false,
+                None,
             ),
         };
         let chrome = self.chrome_choose_all(&def.browser_profiles, p).await?;
