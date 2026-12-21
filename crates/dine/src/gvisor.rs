@@ -351,11 +351,24 @@ impl Gvisor {
         let mib = u32::try_from(used)
             .unwrap_or(u32::MAX)
             .saturating_add(default_disk_mib());
+        // The copy takes as much again as the folder: never under the
+        // disk's floor.
+        if let Some((total, free)) = crate::disk::space(&dir) {
+            anyhow::ensure!(
+                free.saturating_sub(used) >= crate::disk::floor_mib(total),
+                "{name} needs {used} MiB free to move its disk into an image, and the disk keeps {} MiB free",
+                crate::disk::floor_mib(total)
+            );
+        }
         let (img, mnt) = (dir.join(format!("{DISK_IMAGE}.new")), dir.join("disk"));
         let _ = std::fs::remove_file(&img);
         make_disk_image(&img, mib)?;
         std::fs::create_dir_all(&mnt)?;
-        host("mount", &["-o", "loop", &path_str(&img), &path_str(&mnt)]).await?;
+        host(
+            "mount",
+            &["-o", "loop,nosuid,nodev", &path_str(&img), &path_str(&mnt)],
+        )
+        .await?;
         let copied = Command::new("cp")
             .arg("-a")
             .arg(&old)
