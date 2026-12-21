@@ -386,6 +386,12 @@ async fn the_cli_acts_on_another_machine_as_its_own_device() {
     loop {
         let o = run_on(&f, &f.cp.d, &["--on", "worker", "ls"]);
         if !o.status.success() {
+            // Refused for being revoked, not failing for another reason.
+            let why = stderr(&o);
+            assert!(
+                why.contains("not a member") || why.contains("removed from the fleet"),
+                "failed, but not as a refusal: {why}"
+            );
             break;
         }
         assert!(
