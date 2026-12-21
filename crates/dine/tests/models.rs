@@ -360,7 +360,8 @@ fn said(o: &Output) -> String {
 }
 
 /// An agent that may start agents lists the models, starts a child on one
-/// whose credential is a default, is refused one that would need more, and
+/// whose credential is a default it holds too, is refused one that would
+/// need more, and
 /// moves its child to another model; none of it grants anything.
 #[tokio::test]
 async fn an_agent_inside_a_sandbox_chooses_models_but_never_credentials() {
@@ -375,6 +376,8 @@ async fn an_agent_inside_a_sandbox_chooses_models_but_never_credentials() {
             "pi",
             "--cred",
             "anthropic",
+            "--cred",
+            "fireworks",
             "--allow-delegate",
         ],
     );

@@ -21,7 +21,7 @@ dine new https://github.com/example/app --agent claude "PROMPT"   # prints the a
 dine new https://github.com/example/app --machine lab --agent codex "PROMPT"
 ```
 
-Without `--machine`, dine picks the machine with the most free memory. The child gets that machine's default credentials and nothing from your sandbox.
+Without `--machine`, dine picks the machine with the most free memory. The child gets those of that machine's default credentials your sandbox holds too, and your sandbox's network: never more than you have.
 
 ## Write prompts that do not stall
 

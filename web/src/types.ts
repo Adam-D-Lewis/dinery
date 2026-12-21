@@ -739,7 +739,9 @@ export type Proposal =
 	| { kind: "grant"; workspace: string; credential: string }
 	/** `machine`: the machine's id or name; absent, the control plane. */
 	| { kind: "new"; projects: ProjectSource[]; harness: Harness; prompt: string; credentials: string[]; machine?: string; model?: string }
-	| { kind: "answer"; agent: string; text: string; screen?: string };
+	| { kind: "answer"; agent: string; text: string; screen?: string }
+	/** `credentials`: what the agent's sandbox holds, as dine read it. */
+	| { kind: "send"; agent: string; text: string; credentials: string[] };
 
 /** Where a proposal is (dine_proto::chat::Decision). */
 export type Decision = { state: "pending" } | { state: "approved"; at_ms: number } | { state: "declined"; at_ms: number } | { state: "expired" } | { state: "done"; at_ms: number; ok: boolean; text: string };

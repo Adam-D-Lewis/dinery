@@ -65,6 +65,15 @@ test("a proposal card says what approving does in fixed words, naming the sandbo
 	assert.equal(answer.screen, "Run npm install?\n1. Yes  2. No");
 });
 
+test("typing into an agent that holds credentials names each one, and approving queues it", () => {
+	const p = { kind: "send", agent: "k3x9ab2q", text: "deploy it", credentials: ["deploy", "github"] } as const;
+	const card = cardOf(p, fleet);
+	assert.equal(plain(card.title), "Type this into agent k3x9ab2q (app, on studio), which holds deploy and github:");
+	assert.deepEqual(card.block, { kind: "code", text: "deploy it" });
+	assert.deepEqual(approvalOf(p, fleet), { machine: studio, req: { op: "send_message", agent: "k3x9ab2q", text: "deploy it" } });
+	assert.ok("error" in approvalOf({ ...p, agent: "zzzzzzzz" }, fleet));
+});
+
 test("a sandbox the app does not know is said to be unknown, whatever the orchestrator calls it", () => {
 	assert.equal(plain(cardOf({ kind: "remove", workspace: "zzzzzzzz" }, fleet).title), "Delete sandbox zzzzzzzz (not in your list of sandboxes) and everything in it");
 	assert.equal(plain(cardOf({ kind: "answer", agent: "zzzzzzzz.2", text: "y" }, fleet).title), "Type this into agent zzzzzzzz.2 (not in your list of sandboxes), which waits for input:");

@@ -76,8 +76,10 @@ pub const NEW_DISK_MIB: u32 = 20 * 1024;
 pub(super) struct Extras {
     /// CPUs and memory other than `dine new` gives.
     pub size: Option<dine_proto::schedule::Size>,
-    /// The sandbox whose agent started this one.
-    pub parent: Option<dine_proto::delegate::Parent>,
+    /// The sandbox whose agent started this one, and what it holds.
+    pub child: Option<ChildOf>,
+    /// Its agents read untrusted input (a workflow that says so).
+    pub untrusted: bool,
     /// Uploaded files written in before the agent starts.
     pub files: Vec<dine_proto::files::Attachment>,
     /// Which hosts it can reach; `None`: the starter's default.
@@ -112,6 +114,14 @@ pub(super) struct Extras {
     pub place: dine_proto::Place,
     /// Its owner's orchestrator (`Request::ChatStart`).
     pub orchestrator: bool,
+}
+
+/// A sandbox an agent starts: its parent, and what the parent holds, which
+/// bounds what it gets (`delegate::child_policy`).
+#[derive(Debug, Clone)]
+pub struct ChildOf {
+    pub parent: dine_proto::delegate::Parent,
+    pub limits: dine_proto::delegate::Limits,
 }
 
 /// Who lends a new sandbox its chosen credentials: the owner of the saved
@@ -157,7 +167,8 @@ impl Daemon {
         self.accepting()?;
         let Extras {
             size,
-            parent,
+            child,
+            untrusted,
             files,
             network,
             model,
@@ -175,6 +186,8 @@ impl Daemon {
             place,
             orchestrator,
         } = extras;
+        let parent = child.as_ref().map(|c| c.parent.clone());
+        let reads_untrusted = untrusted || child.as_ref().is_some_and(|c| c.limits.untrusted);
         // The backend it will run on: a Sprite only when Sprites are on
         // here, and never for an agent's own child (each Sprite made uses
         // up the Fly token's allowance for good).
@@ -293,6 +306,17 @@ impl Daemon {
                 notes = d.notes;
                 d.granted
             }
+        };
+        // An agent's child holds no more than the agent.
+        let limits = child
+            .as_ref()
+            .map(|c| crate::delegate::child_policy(&c.limits, std::mem::take(&mut credentials)));
+        if let Some(l) = &limits {
+            credentials = l.credentials.clone();
+        }
+        let network = match &limits {
+            Some(l) => Some(l.network.clone()),
+            None => network,
         };
         // A model of a provider the catalogue knows: a harness that runs
         // it, and the provider's credential, chosen or the only one held.
@@ -440,6 +464,10 @@ impl Daemon {
                 },
             )?;
         }
+        if let Some(l) = &limits {
+            policy.cpus = crate::delegate::at_most(policy.cpus, l.cpus);
+            policy.memory_mib = crate::delegate::at_most(policy.memory_mib, l.memory_mib);
+        }
         let id = random_workspace_id();
         // A resumed conversation gets the prompt as a message, once it is up.
         let resumed = resume.as_ref().and_then(|r| r.session.clone());
@@ -515,6 +543,7 @@ impl Daemon {
             delegate,
             orchestrator,
             bare,
+            reads_untrusted,
             oom: None,
             oom_seen: None,
             leftover: None,

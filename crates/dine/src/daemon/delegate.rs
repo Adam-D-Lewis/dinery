@@ -141,6 +141,13 @@ impl Daemon {
             owner: w.owner().map(str::to_owned),
             delegate: if w.may_delegate() { w.delegate } else { 0 },
             orchestrator: w.orchestrator,
+            limits: dine_proto::delegate::Limits {
+                credentials: w.policy.credentials.clone(),
+                network: w.policy.network.clone(),
+                cpus: w.policy.cpus,
+                memory_mib: w.policy.memory_mib,
+                untrusted: w.untrusted(),
+            },
         })
     }
 
@@ -390,39 +397,42 @@ impl Daemon {
     }
 
     /// What an orchestrator may not do to sandbox `w` here, which it
-    /// reaches: add an agent to a sandbox it did not start (it may hold more
-    /// than the default credentials), or wake a Fly Sprite, which costs
-    /// money while it runs (it may stop or pause one).
+    /// reaches (`delegate::orchestrator_may`).
     fn orchestrator_may(
         &self,
         caller: &Caller,
         w: &crate::model::Workspace,
         req: &SandboxRequest,
     ) -> anyhow::Result<()> {
-        let mine = is_child(caller, w.parent.as_ref());
-        if matches!(req, SandboxRequest::AddAgent { .. }) && !mine {
-            anyhow::bail!(
-                "you add agents only to sandboxes you started; start a new one with dine new, or ask the owner"
-            );
-        }
-        if !w.place.is_here()
-            && !matches!(
-                req,
-                SandboxRequest::Stop { .. } | SandboxRequest::Pause { .. }
-            )
-        {
-            anyhow::bail!(
-                "{} is a Fly Sprite, which costs money while it runs: only the owner starts or uses it",
-                w.id
-            );
-        }
-        Ok(())
+        let reached = crate::delegate::Reached {
+            mine: is_child(caller, w.parent.as_ref()),
+            sprite: !w.place.is_here(),
+            powers: self.powers(w)?,
+        };
+        crate::delegate::orchestrator_may(req, &reached).map_err(anyhow::Error::msg)
+    }
+
+    /// What sandbox `w` holds beyond a model sign-in, by name.
+    pub(super) fn powers(&self, w: &crate::model::Workspace) -> anyhow::Result<Vec<String>> {
+        let mut powers = crate::policy::powers(&w.policy.credentials, &self.held_credentials(w)?);
+        powers.extend(
+            w.chrome
+                .iter()
+                .map(|c| format!("the Chrome profile {}", c.name)),
+        );
+        Ok(powers)
     }
 
     /// Whether `caller` may reach sandbox `w` here: its children, or for
     /// an orchestrator, its owner's sandboxes, never another orchestrator.
     fn sandbox_reaches(&self, caller: &Caller, me: &str, w: &crate::model::Workspace) -> bool {
-        if w.orchestrator && !(w.id == caller.workspace && me == caller.machine) {
+        let itself = w.id == caller.workspace && me == caller.machine;
+        if w.orchestrator && !itself {
+            return false;
+        }
+        // What an untrusted sandbox prints may be anyone's orders: the
+        // orchestrator, which reaches every sandbox, never reads it.
+        if caller.orchestrator && w.untrusted() && !itself {
             return false;
         }
         let users = self.profile().users;
@@ -520,8 +530,9 @@ impl Daemon {
             .unwrap_or_else(|| self.machine_info())
     }
 
-    /// Starts a child sandbox on this machine, with the machine's default
-    /// credentials and nothing of its parent's.
+    /// Starts a child sandbox on this machine: the machine's default
+    /// credentials that its parent holds too, the parent's network, no
+    /// bigger than the parent (`delegate::child_policy`).
     async fn new_child(
         self: &Arc<Self>,
         caller: &Caller,
@@ -558,7 +569,10 @@ impl Daemon {
             &who,
             &known,
             super::lifecycle::Extras {
-                parent: Some(parent),
+                child: Some(super::lifecycle::ChildOf {
+                    parent,
+                    limits: caller.limits.clone(),
+                }),
                 // Only what the parent's owner allowed below the parent.
                 delegate: child.delegate,
                 proof: Some(dine_proto::control::GrantProof::Delegated {

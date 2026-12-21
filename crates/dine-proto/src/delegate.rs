@@ -181,6 +181,42 @@ pub struct Caller {
     /// that does not know it gives it no more than any sandbox.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub orchestrator: bool,
+    /// The most its children may hold: what it holds itself. Missing (a
+    /// machine too old to send it) means nothing at all.
+    #[serde(default)]
+    pub limits: Limits,
+}
+
+/// What a sandbox holds, so that nothing it starts holds more
+/// (`dine::delegate::child_policy`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limits {
+    /// Its credentials, by name.
+    pub credentials: Vec<String>,
+    /// The hosts it reaches.
+    pub network: crate::Network,
+    /// Its size; 0 means not said.
+    #[serde(default)]
+    pub cpus: u32,
+    #[serde(default)]
+    pub memory_mib: u32,
+    /// It reads input dine does not trust (a bare sandbox, a workflow that
+    /// reads untrusted input, or a child of one), so its children do too.
+    #[serde(default)]
+    pub untrusted: bool,
+}
+
+impl Default for Limits {
+    /// Nothing: no credential, no host, untrusted.
+    fn default() -> Limits {
+        Limits {
+            credentials: Vec::new(),
+            network: crate::Network::none(),
+            cpus: 0,
+            memory_mib: 0,
+            untrusted: true,
+        }
+    }
 }
 
 /// Who started a sandbox that an agent started.

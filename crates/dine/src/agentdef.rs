@@ -22,6 +22,8 @@ pub struct Launch {
     pub no_delegate: bool,
     /// A bare sandbox.
     pub bare: Option<dine_proto::bare::Bare>,
+    /// It reads untrusted input: the orchestrator never reaches it.
+    pub untrusted: bool,
 }
 
 /// The sandbox `def` starts with `prompt` (none or blank: its default).
@@ -56,5 +58,6 @@ pub fn launch(def: &AgentDef, prompt: Option<&str>) -> Result<Launch, String> {
             .map(str::to_owned),
         no_delegate: !def.delegate,
         bare: def.bare,
+        untrusted: def.untrusted_input,
     })
 }

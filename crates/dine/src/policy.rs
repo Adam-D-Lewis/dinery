@@ -1433,6 +1433,25 @@ pub fn sign_in_credentials(vault: &[Credential], sign_ins: &[&str]) -> Vec<Strin
         .collect()
 }
 
+/// Which of `names`, held as `held` says, are more than a model sign-in:
+/// any credential but one with a preset's sign-in variable that reaches
+/// only that preset's hosts. A name `held` lacks counts too.
+pub fn powers(names: &[String], held: &[Credential]) -> Vec<String> {
+    let sign_in_only = |c: &Credential| {
+        crate::presets::CREDENTIALS.iter().any(|p| {
+            crate::presets::sign_in_envs().any(|e| e == p.env)
+                && p.env == c.env
+                && !c.hosts.is_empty()
+                && c.hosts.iter().all(|h| p.hosts.contains(&h.as_str()))
+        })
+    };
+    names
+        .iter()
+        .filter(|n| !held.iter().any(|c| &c.name == *n && sign_in_only(c)))
+        .cloned()
+        .collect()
+}
+
 /// The headers `c`'s real value may be swapped into: its own, else its
 /// kind's, else Authorization. Never any header: GitHub, among others,
 /// quotes a bad header's value back in its answer, so a value swapped into

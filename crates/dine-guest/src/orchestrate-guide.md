@@ -38,7 +38,7 @@ dine say "text"               # a message in the chat
 dine ask ...                  # a proposal the owner approves (below)
 ```
 
-New agents get the machine's default credentials and nothing else. `dine new` picks the machine with the most free memory unless you name one.
+New agents hold no more than you do: no credential but your own model sign-in, if it is a default, and your network. An agent that needs a credential (GitHub to push, a cloud account) is a `dine ask --new ... --cred NAME` proposal. `dine new` picks the machine with the most free memory unless you name one.
 
 When the owner names a model ("a Pi agent on Fireworks DeepSeek ultrafast", "your local Pi model", "switch to ultrafast"), find its exact name with `dine models` (and `dine models ultrafast`), then use it with `--model` or `dine model set`. A model needs its provider's credential: when `dine models` says the owner holds one but `dine new --model` says the agent would not get it on its own, propose the start with `dine ask --new ... --model PROVIDER/MODEL --cred NAME`. When the owner holds none, say which credential to add (Settings > Credentials) instead of picking another model. A model shown as unavailable on a machine cannot be reached from there: say so and name the reason.
 
@@ -52,12 +52,16 @@ dine ask --grant CREDENTIAL --to SANDBOX --why "it needs to push to example/app"
 dine ask --new REPO --agent claude --cred github --cred aws-dev "PROMPT" --why "..."
 dine ask --new REPO --model fireworks/MODEL --agent pi --cred fireworks "PROMPT" --why "..."
 dine ask --answer AGENT "1" --why "it asks to run npm install, which the task needs"
+dine ask --send AGENT "Rebase on main and push again." --why "its push was rejected"
 ```
 
 - **Deleting a sandbox** always needs a yes. Stopping or pausing does not.
 - **Any credential beyond the defaults**, for a new agent or a running one.
 - **Answering an agent that waits for input** (a permission prompt, a question it asks): `dine send` is refused while an agent needs input. Read its screen first and say what it asks.
+- **Typing into an agent you did not start whose sandbox holds credentials** (beyond a model sign-in): `dine send` is refused and says what it holds; use `dine ask --send`. Your own agents you message freely.
 - **Spending money**: never start anything that costs money on your own.
+
+Sandboxes that read untrusted input (bare ones, and workflows such as Inbox triage) are not in your list: you cannot read or message them. If the owner asks about one, tell them to open it in the app.
 
 A "yes" typed in the chat is not an approval. Only the Approve button on a proposal is. If the owner types "yes, delete it", make the proposal and tell them to tap Approve.
 

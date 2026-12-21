@@ -206,7 +206,7 @@ fn check(p: &Proposal) -> Result<(), String> {
     match p {
         Proposal::Remove { .. } => Ok(()),
         Proposal::Grant { credential, .. } => check_credential(credential),
-        Proposal::Answer { text, .. } => {
+        Proposal::Answer { text, .. } | Proposal::Send { text, .. } => {
             if text.trim().is_empty() || text.len() > MAX_ANSWER {
                 return Err(format!("an answer is 1 to {MAX_ANSWER} bytes"));
             }

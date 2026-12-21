@@ -53,8 +53,15 @@ Nothing else is possible from a sandbox: it cannot remove or stop sandboxes, tou
 
 ## What a child gets
 
-- The machine's default credentials, as a `dine new` with no `--cred` does (placeholders only). If a signed-in person owns the parent, the child is theirs and gets only their credentials.
+Never more than its parent holds (`delegate::child_policy`, applied where the child is made and again by the control plane's grant ledger):
+
+- Of the machine's default credentials (as a `dine new` with no `--cred` gives), only those its parent holds too (placeholders only). A parent started with `--no-creds` starts children with none. If a signed-in person owns the parent, the child is theirs and gets only their credentials.
+- Its parent's network, exactly: a parent limited to `example.com` cannot start a child on the open internet.
+- No mounts and no Chrome profiles, and no more CPUs or memory than its parent.
+- A child of a sandbox that reads untrusted input (a bare sandbox, or a workflow marked so) reads untrusted input too.
 - One delegation level less than its parent: a child of a `children` sandbox cannot start agents.
+
+Anything more takes the owner: they start the agent themselves, or approve the orchestrator's `dine ask --new` card.
 
 ## Limits
 
@@ -64,7 +71,7 @@ Nothing else is possible from a sandbox: it cannot remove or stop sandboxes, tou
 
 ## The orchestrator
 
-Your orchestrator ([design](design/orchestrator.md)) is a sandbox started from the chat, not with these steps. Its agent uses the same `dine` command with a wider reach: `dine ls` and `dine show` cover every sandbox of its owner on every machine, `dine send` works on any of them (but is refused while an agent waits for input), and it may also `dine pause`, `dine stop`, `dine start`, `dine kill` and `dine interrupt` them, up to 16 agents of its own running at once. It talks to you with `dine say`, and asks for what it may not do (delete a sandbox, grant a credential, start an agent with more than the default credentials, answer an agent's question) with `dine ask`, which shows a card with Approve and Decline in the chat. It never reaches another person's sandboxes or another orchestrator.
+Your orchestrator ([design](design/orchestrator.md)) is a sandbox started from the chat, not with these steps. Its agent uses the same `dine` command with a wider reach: `dine ls` and `dine show` cover every sandbox of its owner on every machine except those that read untrusted input (bare sandboxes, workflows marked as reading untrusted input, and their children), which it never lists, reads or types into. `dine send` works on any sandbox it reaches, but is refused while an agent waits for input, and into a sandbox it did not start that holds any credential beyond a model sign-in or a Chrome profile: that takes your approval of a `dine ask --send` card naming what the sandbox holds. It may also `dine pause`, `dine stop`, `dine start`, `dine kill` and `dine interrupt` them, up to 16 agents of its own running at once. It talks to you with `dine say`, and asks for what it may not do (delete a sandbox, grant a credential, start an agent with credentials, type into a credentialed agent it did not start, answer an agent's question) with `dine ask`, which shows a card with Approve and Decline in the chat. It never reaches another person's sandboxes or another orchestrator.
 
 ## Related
 

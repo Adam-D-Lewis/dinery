@@ -107,6 +107,7 @@ fn describe(p: &Proposal) -> String {
             }
         ),
         Proposal::Answer { agent, .. } => format!("type your answer into {agent}"),
+        Proposal::Send { agent, .. } => format!("type your message into {agent}"),
     }
 }
 
@@ -559,11 +560,40 @@ impl Daemon {
                 other => anyhow::bail!("unexpected reply {other:?}"),
             }
         }
+        if let Proposal::Send {
+            agent, credentials, ..
+        } = &mut proposal
+        {
+            *credentials = self.powers_of(caller, agent).await?;
+        }
         let id = self
             .chats
             .with(&w.id, |l| l.propose(proposal, why, &w.id, super::now_ms()))?
             .map_err(anyhow::Error::msg)?;
         Ok(Response::ChatAsked { id })
+    }
+}
+
+impl Daemon {
+    /// What the sandbox of `agent` holds beyond a model sign-in, read where
+    /// it runs: here, or from that machine's own list.
+    async fn powers_of(
+        self: &Arc<Self>,
+        caller: &Caller,
+        agent: &dine_proto::AgentId,
+    ) -> anyhow::Result<Vec<String>> {
+        if let Some(w) = self.get(&agent.workspace) {
+            return self.powers(&w);
+        }
+        let found = self
+            .fleet_delegates(caller)
+            .await
+            .into_iter()
+            .find(|d| d.id == agent.workspace)
+            .ok_or_else(|| anyhow::anyhow!("no sandbox {} of your owner", agent.workspace))?;
+        // Another machine lists every credential by name; the owner sees
+        // them all, a model sign-in included.
+        Ok(found.credentials)
     }
 }
 

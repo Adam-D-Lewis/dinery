@@ -404,6 +404,7 @@ fn from_sandbox() -> Request {
             owner: None,
             delegate: 1,
             orchestrator: false,
+            limits: Default::default(),
         },
         request: dine_proto::delegate::SandboxRequest::List,
     }

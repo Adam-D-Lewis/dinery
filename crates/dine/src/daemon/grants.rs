@@ -413,11 +413,14 @@ impl Daemon {
                     .filter(|r| r.delegate > 0)
                     .ok_or_else(|| format!("{parent} may not start agents"))?;
                 let who = self.owner_principal(row.person.as_deref());
+                // Nothing a sandbox starts holds more than it does.
+                let mut credentials = self
+                    .default_bound(&who, None)
+                    .map_err(|e| format!("{e:#}"))?;
+                credentials.retain(|c| row.credentials.contains(c));
                 Ok((
                     Allowance {
-                        credentials: self
-                            .default_bound(&who, None)
-                            .map_err(|e| format!("{e:#}"))?,
+                        credentials,
                         person: row.person.clone(),
                         asked_by: format!("{parent}, a sandbox there that may start agents"),
                         delegate: row.delegate - 1,

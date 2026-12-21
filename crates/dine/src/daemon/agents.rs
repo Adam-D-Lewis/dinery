@@ -363,6 +363,7 @@ impl Daemon {
                 delegate: u8::from(!l.no_delegate),
                 chrome,
                 bare: l.bare,
+                untrusted: l.untrusted,
                 lent,
                 proof,
                 ..Default::default()

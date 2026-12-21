@@ -475,6 +475,7 @@ async fn sized_sandbox(h: &Host, state: SandboxState, memory_mib: u32) -> (Works
     msb.start(&name, memory_mib).await.unwrap();
     let w = Workspace {
         bare: None,
+        reads_untrusted: false,
         id: id.clone(),
         name: "work".into(),
         state,

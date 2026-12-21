@@ -67,6 +67,18 @@ pub enum Proposal {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         screen: String,
     },
+    /// Type `text` into an agent the orchestrator did not start whose
+    /// sandbox holds credentials beyond a model sign-in (`send_message`,
+    /// queued until it is idle).
+    Send {
+        agent: AgentId,
+        text: String,
+        /// What its sandbox holds, as dine read it when the orchestrator
+        /// asked (whatever the orchestrator sent is replaced), so the owner
+        /// sees what the text could use.
+        #[serde(default)]
+        credentials: Vec<String>,
+    },
 }
 
 impl Proposal {
@@ -74,7 +86,7 @@ impl Proposal {
     pub fn workspace(&self) -> Option<&WorkspaceId> {
         match self {
             Proposal::Remove { workspace } | Proposal::Grant { workspace, .. } => Some(workspace),
-            Proposal::Answer { agent, .. } => Some(&agent.workspace),
+            Proposal::Answer { agent, .. } | Proposal::Send { agent, .. } => Some(&agent.workspace),
             Proposal::New { .. } => None,
         }
     }

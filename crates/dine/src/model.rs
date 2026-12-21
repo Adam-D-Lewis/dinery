@@ -103,6 +103,10 @@ pub struct Workspace {
     /// A bare sandbox: none of the owner's agent profile (`dine_proto::bare`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bare: Option<dine_proto::bare::Bare>,
+    /// Its agents read input dine does not trust: a workflow that reads
+    /// untrusted input, or a child of an untrusted sandbox. See `untrusted`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reads_untrusted: bool,
     /// The guest kernel's last out-of-memory kill, for the agent page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oom: Option<dine_proto::OomEvent>,
@@ -359,6 +363,13 @@ impl Workspace {
     /// agent's sandbox whose definition forbids it.
     pub fn may_delegate(&self) -> bool {
         self.delegate > dine_proto::delegate::OFF && !self.no_delegate
+    }
+
+    /// Whether what its agents print may be a stranger's orders: a bare
+    /// sandbox, or one that reads untrusted input. The orchestrator never
+    /// reaches it (`delegate::orchestrator_may`).
+    pub fn untrusted(&self) -> bool {
+        self.reads_untrusted || self.bare.is_some()
     }
 
     /// Who the sandbox belongs to: whoever started its first agent.

@@ -3,7 +3,8 @@
 //! themselves (`SandboxRequest`) cannot name anything else.
 
 use dine_proto::delegate::{
-    Caller, MAX_DEPTH, MAX_LIVE_CHILDREN, MAX_ORCH_LIVE_CHILDREN, OFF, Parent, SandboxRequest,
+    Caller, Limits, MAX_DEPTH, MAX_LIVE_CHILDREN, MAX_ORCH_LIVE_CHILDREN, OFF, Parent,
+    SandboxRequest,
 };
 use dine_proto::{SandboxState, WorkspaceId};
 
@@ -180,4 +181,70 @@ pub fn trusted_from(c: &Caller, control_plane: Option<&str>) -> Result<(), Strin
         true => Ok(()),
         false => Err("only the control plane speaks for an orchestrator".into()),
     }
+}
+
+/// What a child of a sandbox holding `parent` gets, given the credentials
+/// the machine's defaults would give it: only those of them the parent
+/// holds too, the parent's network, its size at most the parent's, and
+/// untrusted when the parent is. Nothing an agent starts holds more than
+/// the agent; more takes the owner (`dine ask --new`).
+pub fn child_policy(parent: &Limits, defaults: Vec<String>) -> Limits {
+    Limits {
+        credentials: defaults
+            .into_iter()
+            .filter(|c| parent.credentials.contains(c))
+            .collect(),
+        network: parent.network.clone(),
+        cpus: parent.cpus,
+        memory_mib: parent.memory_mib,
+        untrusted: parent.untrusted,
+    }
+}
+
+/// `size`, no bigger than `most` where it is said (0: not said).
+pub fn at_most(size: u32, most: u32) -> u32 {
+    match most {
+        0 => size,
+        m => size.min(m),
+    }
+}
+
+/// What an orchestrator finds in a sandbox it reaches.
+#[derive(Debug, Clone, Default)]
+pub struct Reached {
+    /// It started it.
+    pub mine: bool,
+    /// A Fly Sprite, which costs money while it runs.
+    pub sprite: bool,
+    /// What the sandbox holds beyond a model sign-in: credentials and
+    /// Chrome profiles, by name.
+    pub powers: Vec<String>,
+}
+
+/// What an orchestrator may not do to a sandbox it reaches: add an agent to
+/// one it did not start; type into one it did not start that holds more
+/// than a model sign-in (the owner approves that, `dine ask --send`); wake
+/// a Fly Sprite (it may stop or pause one).
+pub fn orchestrator_may(req: &SandboxRequest, t: &Reached) -> Result<(), String> {
+    if matches!(req, SandboxRequest::AddAgent { .. }) && !t.mine {
+        return Err("you add agents only to sandboxes you started; start a new one with dine new, or ask the owner".into());
+    }
+    if let SandboxRequest::Send { agent, .. } = req
+        && !t.mine
+        && !t.powers.is_empty()
+    {
+        return Err(format!(
+            "{agent}'s sandbox holds {}: what you type there could use them, so ask the owner with dine ask --send {agent} \"text\" instead",
+            t.powers.join(", ")
+        ));
+    }
+    if t.sprite
+        && !matches!(
+            req,
+            SandboxRequest::Stop { .. } | SandboxRequest::Pause { .. }
+        )
+    {
+        return Err("that is a Fly Sprite, which costs money while it runs: only the owner starts or uses it".into());
+    }
+    Ok(())
 }

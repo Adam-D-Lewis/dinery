@@ -45,7 +45,7 @@ Only your owner's orchestrator (docs/design/orchestrator.md):
   dine say \"text\"            a message in your owner's chat (- reads stdin)
   dine ask --remove SANDBOX | --grant CRED --to SANDBOX
           | --new [REPO...] [--agent A] [--model P/M] [--cred C]... [--machine M] \"prompt\"
-          | --answer AGENT \"text\"   [--why \"reason\"]
+          | --answer AGENT \"text\" | --send AGENT \"text\"   [--why \"reason\"]
                              ask the owner to approve it in the chat; prints
                              its id, and the owner's answer comes as a message
   dine pause|stop|start SANDBOX, dine kill|interrupt AGENT
@@ -53,8 +53,8 @@ Only your owner's orchestrator (docs/design/orchestrator.md):
 new, ls, show, wait, send and agent work only where the sandbox's owner turned on
 \"Allow agents to start other agents\"; notify, artifact and call work everywhere.
 REPO is an https:// git URL. --agent takes a preset id (claude, codex, ...)
-or a command line. Children get the machine's default credentials and
-nothing from this sandbox. They cannot be removed from here: the owner
+or a command line. Children get those of the machine's default credentials
+this sandbox holds too, and this sandbox's network. They cannot be removed from here: the owner
 removes them in the app or with dine rm on the machine.";
 
 pub fn main(args: &[&str]) -> ExitCode {
@@ -352,7 +352,7 @@ impl Args {
                 }
                 "--agent" | "-a" | "--machine" | "--lines" | "--timeout" | "--title" | "--to"
                 | "--business" | "--for" | "--source" | "--why" | "--cred" | "--remove"
-                | "--grant" | "--answer" | "--model" => {
+                | "--grant" | "--answer" | "--send" | "--model" => {
                     let v = it.next().ok_or_else(|| format!("{a} needs a value"))?;
                     let name = if *a == "-a" { "--agent" } else { a };
                     flags.push((name.to_owned(), v.to_string()));
@@ -555,7 +555,7 @@ fn ok(r: Response) -> Result<ExitCode, String> {
     }
 }
 
-const ASK_USAGE: &str = "usage: dine ask --remove SANDBOX | --grant CRED --to SANDBOX | --new [REPO...] [--agent A] [--cred C]... [--machine M] \"prompt\" | --answer AGENT \"text\"   [--why \"reason\"]";
+const ASK_USAGE: &str = "usage: dine ask --remove SANDBOX | --grant CRED --to SANDBOX | --new [REPO...] [--agent A] [--cred C]... [--machine M] \"prompt\" | --answer AGENT \"text\" | --send AGENT \"text\"   [--why \"reason\"]";
 
 /// `dine ask`: one proposal for the owner to approve in the chat.
 fn propose(mut a: Args) -> Result<ExitCode, String> {
@@ -565,8 +565,15 @@ fn propose(mut a: Args) -> Result<ExitCode, String> {
     let grant = a.take("--grant")?;
     let to = a.take("--to")?;
     let answer = a.take("--answer")?;
+    let send = a.take("--send")?;
     let new = a.switch("--new");
-    let kinds = [remove.is_some(), grant.is_some(), answer.is_some(), new];
+    let kinds = [
+        remove.is_some(),
+        grant.is_some(),
+        answer.is_some(),
+        send.is_some(),
+        new,
+    ];
     if kinds.iter().filter(|k| **k).count() != 1 {
         return Err(ASK_USAGE.into());
     }
@@ -588,6 +595,16 @@ fn propose(mut a: Args) -> Result<ExitCode, String> {
             agent: agent.parse().map_err(|e| format!("{e}"))?,
             text,
             screen: String::new(),
+        }
+    } else if let Some(agent) = send {
+        let text = match a.rest.as_slice() {
+            [t] => t.clone(),
+            _ => return Err(ASK_USAGE.into()),
+        };
+        Proposal::Send {
+            agent: agent.parse().map_err(|e| format!("{e}"))?,
+            text,
+            credentials: Vec::new(),
         }
     } else {
         let harness = Harness::from_cli(&a.take("--agent")?.unwrap_or("claude".into()));

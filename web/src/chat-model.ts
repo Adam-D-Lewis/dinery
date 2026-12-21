@@ -117,6 +117,10 @@ export function cardOf(p: Proposal, fleet: Fleet): Card {
 			return { title: ["Give sandbox ", ...sandbox(p.workspace), " the credential ", { value: p.credential }] };
 		case "answer":
 			return { title: ["Type this into agent ", ...sandbox(workspaceOfAgent(p.agent), p.agent), ", which waits for input:"], block: { kind: "code", text: p.text }, ...(p.screen ? { screen: p.screen } : {}) };
+		case "send": {
+			const held: Part[] = p.credentials.length ? [", which holds ", ...list(p.credentials.map((c): Part[] => [{ value: c }])), ":"] : [":"];
+			return { title: ["Type this into agent ", ...sandbox(workspaceOfAgent(p.agent), p.agent), ...held], block: { kind: "code", text: p.text } };
+		}
 		case "new": {
 			const on: Part[] = p.projects.length ? [" on ", ...list(p.projects.map(projectWords))] : [" in an empty sandbox"];
 			const creds: Part[] = p.credentials.length ? [" with credentials ", ...p.credentials.flatMap((c, i): Part[] => (i ? [", ", { value: c }] : [{ value: c }]))] : [" with no credentials"];
@@ -136,8 +140,8 @@ export function approvalOf(p: Proposal, fleet: Fleet): { machine: MachineInfo; r
 		// The credentials are exactly these: an empty list grants none, never the defaults.
 		return { machine, req: { op: "new", projects: p.projects, agent: { harness: p.harness, prompt: p.prompt || null }, credentials: p.credentials, files: [], delegate: 0, browser_profiles: [], ...(p.model ? { model: p.model } : {}) } };
 	}
-	const agent = p.kind === "answer" ? p.agent : undefined;
-	const workspace = p.kind === "answer" ? workspaceOfAgent(p.agent) : p.workspace;
+	const agent = p.kind === "answer" || p.kind === "send" ? p.agent : undefined;
+	const workspace = p.kind === "answer" || p.kind === "send" ? workspaceOfAgent(p.agent) : p.workspace;
 	const at = placeOf(fleet, workspace, agent);
 	if (!at) return { error: `Sandbox ${workspace} is not in your list of sandboxes; nothing was sent.` };
 	const machine = at.machine;
@@ -150,6 +154,9 @@ export function approvalOf(p: Proposal, fleet: Fleet): { machine: MachineInfo; r
 			return { machine, req: { op: "update_policy", workspace: p.workspace, change: { change: "grant", credential: p.credential } } };
 		case "answer":
 			return { machine, req: { op: "send_message", agent: p.agent, text: p.text, now: true } };
+		// Queued: typed in once the agent is idle, never into a question it asks meanwhile.
+		case "send":
+			return { machine, req: { op: "send_message", agent: p.agent, text: p.text } };
 	}
 }
 
@@ -167,6 +174,8 @@ function doneText(p: Proposal, r: Response): string {
 			return `Gave sandbox ${p.workspace} the credential ${p.credential}.`;
 		case "answer":
 			return `Sent the answer to agent ${p.agent}.`;
+		case "send":
+			return `Queued the message for agent ${p.agent}.`;
 		case "new":
 			return r.result === "created" ? `Started agent ${r.agent}.` : "Started the agent.";
 	}

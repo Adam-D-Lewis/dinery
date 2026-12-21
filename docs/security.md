@@ -52,7 +52,7 @@ dinery assumes every agent may be prompt-injected or run a malicious package.
 
 One machine is the control plane: it holds the fleet's credentials, profile, schedules and workflows in one SQLite database. Every other machine is a worker ([control-plane.md](control-plane.md)).
 
-- A worker gets a credential's value only for a sandbox on that worker that the control plane's grant ledger says may hold it. A grant opens only with a proof the worker cannot forge: a request signed by a device's own key (good once, for 10 minutes, for that machine), a run the control plane started itself, or a child agent started by a sandbox the ledger lets start agents (which gets only its owner's default credentials).
+- A worker gets a credential's value only for a sandbox on that worker that the control plane's grant ledger says may hold it. A grant opens only with a proof the worker cannot forge: a request signed by a device's own key (good once, for 10 minutes, for that machine), a run the control plane started itself, or a child agent started by a sandbox the ledger lets start agents (which gets only those of its owner's default credentials that its parent holds too).
 - A worker cannot have another machine delete its sandboxes, and cannot redirect AWS connection callbacks after the first registration.
 - Every grant, refusal and handout is logged on the control plane (`dine machine grants`).
 

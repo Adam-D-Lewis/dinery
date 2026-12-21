@@ -24,6 +24,7 @@ fn allowed(depth: u8, delegate: u8) -> Caller {
         owner: None,
         delegate,
         orchestrator: false,
+        limits: Default::default(),
     }
 }
 
@@ -506,4 +507,75 @@ fn an_orchestrator_does_not_type_into_an_agent_that_waits_for_input() {
         )
         .is_ok()
     );
+}
+
+/// What a sandbox holds bounds what its children get, by the defaults:
+/// none of its credentials, its own network.
+#[test]
+fn a_childs_policy_is_the_defaults_its_parent_holds_and_the_parents_network() {
+    let parent = dine_proto::delegate::Limits {
+        credentials: vec!["anthropic".into()],
+        network: dine_proto::Network {
+            allowlist: true,
+            allow: vec!["example.com".into()],
+            deny: vec![],
+        },
+        cpus: 1,
+        memory_mib: 512,
+        untrusted: false,
+    };
+    let child = dine::delegate::child_policy(&parent, vec!["github".into(), "anthropic".into()]);
+    assert_eq!(child.credentials, ["anthropic"]);
+    assert_eq!(child.network, parent.network);
+    assert_eq!((child.cpus, child.memory_mib), (1, 512));
+    // A machine too old to say what its sandbox holds: nothing.
+    let unsaid = dine::delegate::child_policy(&Default::default(), vec!["github".into()]);
+    assert!(unsaid.credentials.is_empty() && unsaid.untrusted);
+    assert_eq!(unsaid.network, dine_proto::Network::none());
+}
+
+/// A real dined: a parent with no credentials and one host starts a child,
+/// which gets neither the machine's default credentials nor more network.
+#[tokio::test]
+async fn a_child_never_holds_more_than_its_parent() {
+    let w = crate::common::fake::World::start_with(vec![
+        (
+            "DINE_TEST_GUEST".into(),
+            crate::common::guest_bin().display().to_string(),
+        ),
+        ("DINE_SANDBOX_MEMORY".into(), "256M".into()),
+    ]);
+    w.add_credential();
+    w.d.cli(&["cred", "default", "anthropic", "on"]);
+    let parent = w.d.new_agent(&[
+        "--agent",
+        crate::common::SHELL,
+        "--no-creds",
+        "--net",
+        "only",
+        "--allow",
+        "example.com",
+        "--allow-delegate",
+    ]);
+    w.wait_running(&parent).await;
+    let o = w.inside(&parent, &["new", "--agent", crate::common::SHELL]);
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(o.status.success(), "{said}\n{}", w.d.log());
+    let child: dine_proto::AgentId = String::from_utf8_lossy(&o.stdout)
+        .split_whitespace()
+        .find_map(|t| t.parse().ok())
+        .unwrap_or_else(|| panic!("{said}"));
+    let (p, _) = w.d.agent(&parent).await;
+    let (c, _) = w.d.agent(&child).await;
+    assert!(
+        c.policy.credentials.is_empty(),
+        "{:?}",
+        c.policy.credentials
+    );
+    assert_eq!(c.policy.network, p.policy.network);
+    assert!(c.policy.memory_mib <= p.policy.memory_mib);
 }

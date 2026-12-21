@@ -28,6 +28,7 @@ impl Drop for Dined {
 fn workspace(id: &str, state: SandboxState, memory_mib: u32) -> Workspace {
     Workspace {
         bare: None,
+        reads_untrusted: false,
         id: id.parse().unwrap(),
         name: id.into(),
         state,
