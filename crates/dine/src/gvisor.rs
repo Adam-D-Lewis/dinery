@@ -690,7 +690,15 @@ pub fn firewall_rules(audit: bool) -> (Vec<Vec<String>>, Vec<ExtraRule>) {
         ]),
         s(&["-o", &links, "-j", "DROP"]),
     ];
-    for r in PRIVATE {
+    let services: Vec<String> = crate::addrs::host_services_v4()
+        .iter()
+        .map(|c| format!("{}/{}", c.addr, c.bits))
+        .collect();
+    for r in PRIVATE
+        .iter()
+        .copied()
+        .chain(services.iter().map(String::as_str))
+    {
         rules.push(s(&["-i", &links, "-d", r, "-j", "DROP"]));
     }
     rules.push(s(&[
@@ -726,6 +734,32 @@ pub fn firewall_rules(audit: bool) -> (Vec<Vec<String>>, Vec<ExtraRule>) {
             }
             r.extend(s(&["-j", "REDIRECT", "--to-ports", to]));
             extra.push(("nat", "PREROUTING", r));
+            // TCP to the machine's own addresses is not redirected (the
+            // proxy would dial the host itself): it stays in INPUT, where
+            // the sandbox links are dropped. After the TCP redirect in this
+            // list, so before it in the chain; DNS (port 53) is left to its
+            // own redirects wherever this lands among them.
+            if dport.is_none() {
+                extra.push((
+                    "nat",
+                    "PREROUTING",
+                    s(&[
+                        "-i",
+                        &links,
+                        "-p",
+                        "tcp",
+                        "!",
+                        "--dport",
+                        "53",
+                        "-m",
+                        "addrtype",
+                        "--dst-type",
+                        "LOCAL",
+                        "-j",
+                        "RETURN",
+                    ]),
+                ));
+            }
         }
         for (proto, port) in [("tcp", &tcp), ("udp", &dns), ("tcp", &dns)] {
             extra.push((

@@ -43,10 +43,15 @@ pub const TRANSPARENT_PORT: u16 = 7455;
 pub const DNS_PORT: u16 = 7453;
 
 /// Where a gVisor sandbox's redirected connection may not go: what its
-/// firewall drops when nothing is redirected (the host's networks and
-/// every range that is not the public internet). Redirected packets reach
-/// the host instead of being forwarded, so the proxy checks this itself.
+/// firewall drops when nothing is redirected (the host's networks, every
+/// range that is not the public internet and the cloud host services), and
+/// the machine's own addresses, which the proxy dialing for it would reach
+/// as the host itself. Redirected packets reach the host instead of being
+/// forwarded, so the proxy checks this itself.
 pub fn refused_for_gvisor(ip: IpAddr) -> bool {
+    if crate::addrs::host_service(ip) || crate::addrs::own().iter().any(|c| c.contains(ip)) {
+        return true;
+    }
     match ip {
         IpAddr::V4(v4) => crate::gvisor::PRIVATE.iter().any(|cidr| {
             let (net, bits) = cidr.split_once('/').expect("a CIDR");
@@ -289,18 +294,34 @@ struct Bound {
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
-/// The names a sandbox looked up, by the address DNS answered.
+/// The names a sandbox looked up, by the address DNS answered: what binds
+/// an address to a name, so an allowlisted name opens only its own
+/// addresses (not any address a connection claims, by SNI or Host, to be
+/// for it).
 #[derive(Default)]
 struct Names {
-    by_ip: HashMap<IpAddr, String>,
+    by_ip: HashMap<IpAddr, Vec<(String, Instant)>>,
     order: std::collections::VecDeque<IpAddr>,
 }
 
+/// How long an answer binds an address to a name: longer than resolvers
+/// cache, so a client using its cached answer still gets through.
+const NAME_LIFE: Duration = Duration::from_secs(3600);
+
 impl Names {
     fn note(&mut self, name: &str, ips: &[IpAddr]) {
+        let name = name.trim_end_matches('.').to_ascii_lowercase();
+        let now = Instant::now();
         for ip in ips {
-            if self.by_ip.insert(*ip, name.to_string()).is_none() {
+            let names = self.by_ip.entry(*ip).or_insert_with(|| {
                 self.order.push_back(*ip);
+                Vec::new()
+            });
+            names.retain(|(n, at)| *n != name && at.elapsed() < NAME_LIFE);
+            names.push((name.clone(), now));
+            // A few names per address (a CDN's): the oldest go first.
+            if names.len() > 16 {
+                names.remove(0);
             }
             while self.order.len() > NAMES {
                 if let Some(old) = self.order.pop_front() {
@@ -310,8 +331,41 @@ impl Names {
         }
     }
 
+    /// The name looked up last for `ip`, for the log.
     fn get(&self, ip: &IpAddr) -> Option<String> {
-        self.by_ip.get(ip).cloned()
+        self.of(ip).pop()
+    }
+
+    /// Every name the sandbox's DNS answered `ip` for, still current.
+    fn of(&self, ip: &IpAddr) -> Vec<String> {
+        self.by_ip
+            .get(ip)
+            .map(|v| {
+                v.iter()
+                    .filter(|(_, at)| at.elapsed() < NAME_LIFE)
+                    .map(|(n, _)| n.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// With an allowlist, why a connection to `dst` may not go on: the
+/// address must be one the sandbox's own DNS answered for a name (`bound`:
+/// those names; for a name the proxy resolved itself, that name), and a
+/// name the connection gives (SNI or Host) must be one of them.
+fn unbound(e: &Entry, dst: IpAddr, bound: &[String], given: Option<&str>) -> Option<String> {
+    e.allow.as_ref()?;
+    match given {
+        Some(h) => {
+            let h = h.trim_end_matches('.').to_ascii_lowercase();
+            (!bound.contains(&h)).then(|| {
+                format!("{h} was not looked up at {dst}: an allowlisted name opens only its own addresses")
+            })
+        }
+        None => bound
+            .is_empty()
+            .then(|| format!("{dst} is no address the sandbox looked up, and it has an allowlist")),
     }
 }
 
@@ -730,6 +784,18 @@ impl Egress {
                 error: None,
             },
         );
+        // With an allowlist, an address no lookup of the sandbox's gave:
+        // no packet leaves for it.
+        if let Dst::Addr(a) = &dst {
+            let bound = names.lock().unwrap().of(&a.ip());
+            if let Some(why) = unbound(&e, a.ip(), &bound, None) {
+                if socks {
+                    let _ = client.write_all(&socks_reply(2, None)).await;
+                }
+                self.blocked(&e, None, Some(*a), &why);
+                return;
+            }
+        }
         // A name known before dialing that the sandbox may not reach: no
         // packet leaves for it.
         if let (Some(h), Some(why)) = (host0.as_deref(), e.refuses(host0.as_deref())) {
@@ -804,7 +870,19 @@ impl Egress {
             }
             _ => host0.clone(),
         };
-        if let Some(why) = e.refuses(named.as_deref()) {
+        let given = match &first {
+            peek::First::Tls { sni: Some(h) } | peek::First::Http { host: Some(h) } => {
+                Some(h.as_str())
+            }
+            _ => None,
+        };
+        let bound = match &dst {
+            Dst::Name(h, _) => vec![h.trim_end_matches('.').to_ascii_lowercase()],
+            Dst::Addr(_) => names.lock().unwrap().of(&target_addr.ip()),
+        };
+        let refusal =
+            unbound(&e, target_addr.ip(), &bound, given).or_else(|| e.refuses(named.as_deref()));
+        if let Some(why) = refusal {
             self.blocked(&e, named, Some(target_addr), &why);
             self.record(
                 &e,

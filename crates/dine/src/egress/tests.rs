@@ -841,3 +841,109 @@ async fn a_connection_of_this_user_is_its_own() {
     assert!(same_user(&s));
     drop(c);
 }
+
+/// ISO-3: an allowlisted name opens only the addresses the sandbox's own
+/// DNS got for it. A connection to another address saying (SNI) it is for
+/// a listed name gets nothing through; the same name at the address DNS
+/// answered for it works.
+#[tokio::test]
+async fn an_allowlisted_name_does_not_open_another_address() {
+    let s = Setup::new(vec![fake_resolver().await]);
+    {
+        let mut e = s.entry.clone();
+        e.allow = Some(vec!["api.example.com".into()]);
+        s.egress.apply(&Registry { sandboxes: vec![e] });
+    }
+    // The attacker's server: an address no DNS answer gave.
+    let other = {
+        let l = TcpListener::bind("127.0.0.2:0").await.unwrap();
+        let a = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let (mut c, _) = l.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let (mut r, mut w) = c.split();
+                    let _ = tokio::io::copy(&mut r, &mut w).await;
+                });
+            }
+        });
+        a
+    };
+    let hello = peek::tests::client_hello("api.example.com");
+    let nothing_back = |mut c: TcpStream, hello: Vec<u8>| async move {
+        c.write_all(&hello).await.unwrap();
+        let mut b = [0u8; 16];
+        tokio::time::timeout(Duration::from_secs(5), c.read(&mut b))
+            .await
+            .unwrap()
+            .unwrap_or(0)
+    };
+    // Before any lookup, even the listed name's address is closed.
+    let echo = echo_tcp().await;
+    let (_, c) = socks_connect(s.socks(), echo).await;
+    assert_eq!(nothing_back(c, hello.clone()).await, 0, "no lookup yet");
+    // The fake resolver answers 127.0.0.1 for every name.
+    let on = dns::parse(&ask_relay(&s, &dns::tests::query(2, "api.example.com", 1)).await).unwrap();
+    assert_eq!(on.rcode, "NOERROR");
+    let (_, c) = socks_connect(s.socks(), other).await;
+    assert_eq!(nothing_back(c, hello.clone()).await, 0, "another address");
+    // A plain HTTP Host header is held to the same.
+    let (_, c) = socks_connect(s.socks(), other).await;
+    let get = b"GET / HTTP/1.1\r\nHost: api.example.com\r\n\r\n".to_vec();
+    assert_eq!(nothing_back(c, get).await, 0, "Host to another address");
+    // The address DNS answered: through.
+    let (_, mut c) = socks_connect(s.socks(), echo).await;
+    c.write_all(&hello).await.unwrap();
+    let mut back = vec![0u8; hello.len()];
+    c.read_exact(&mut back).await.unwrap();
+    assert_eq!(back, hello);
+}
+
+/// ISO-4 and ISO-5: a gVisor sandbox's redirected connection never goes to
+/// the machine's own addresses (the proxy would dial the host itself) or
+/// a cloud host service (Azure's WireServer is a public address), and the
+/// firewall drops both before anything is redirected.
+#[test]
+fn a_redirected_connection_to_the_hosts_own_address_is_refused() {
+    let own = crate::addrs::own();
+    assert!(!own.is_empty(), "this machine has an address");
+    for c in own.iter().filter(|c| c.addr.is_ipv4()) {
+        assert!(refused_for_gvisor(c.addr), "{c:?}");
+    }
+    assert!(refused_for_gvisor("168.63.129.16".parse().unwrap()));
+    assert!(refused_for_gvisor("100.100.100.200".parse().unwrap()));
+    for audit in [false, true] {
+        let (chain, extra) = crate::gvisor::firewall_rules(audit);
+        assert!(
+            chain
+                .iter()
+                .any(|r| r.contains(&"168.63.129.16/32".to_string())
+                    && r.last().is_some_and(|x| x == "DROP")),
+            "{chain:?}"
+        );
+        if audit {
+            // Nothing for the host's own addresses is redirected to the
+            // proxy: it stays in INPUT, where the sandbox links are dropped.
+            let ret = extra
+                .iter()
+                .position(|(t, c, r)| {
+                    *t == "nat"
+                        && *c == "PREROUTING"
+                        && r.contains(&"LOCAL".to_string())
+                        && r.last().is_some_and(|x| x == "RETURN")
+                })
+                .unwrap_or_else(|| panic!("{extra:?}"));
+            let tcp = extra
+                .iter()
+                .position(|(t, c, r)| {
+                    *t == "nat"
+                        && *c == "PREROUTING"
+                        && r.contains(&"REDIRECT".to_string())
+                        && !r.contains(&"--dport".to_string())
+                })
+                .unwrap();
+            // Inserted later = comes first in the chain.
+            assert!(ret > tcp, "{extra:?}");
+        }
+    }
+}
