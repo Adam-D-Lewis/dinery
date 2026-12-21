@@ -256,9 +256,9 @@ fn claude_code_project_memory_is_allowed_and_nothing_else_under_projects() {
 
 #[test]
 fn only_memory_may_flow_back_from_a_sandbox() {
-    for ok in [".claude/projects/-workspace-demo/memory/MEMORY.md"] {
-        assert!(learnable_path(ok), "{ok}");
-    }
+    assert!(learnable_path(
+        ".claude/projects/-workspace-demo/memory/MEMORY.md"
+    ));
     for no in [
         ".claude/CLAUDE.md",
         ".claude/skills/review/SKILL.md",
