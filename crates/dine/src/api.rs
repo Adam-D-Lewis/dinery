@@ -74,6 +74,16 @@ pub async fn serve(
         };
         req = *request;
     }
+    // A sign-in gateway's own requests (nobody named) have the rights of
+    // the app on a LAN-open port, never a device's: it lets no device in
+    // and moves nothing only a device may. It still passes previews of
+    // this machine's sandboxes on, each with its own cookie.
+    if let Principal::Client(k) = &p
+        && d.is_gateway(k)
+        && !matches!(req, Request::PreviewHttp)
+    {
+        p = Principal::LanOpen;
+    }
     if !authorize(&p, &req, crate::daemon::now()) {
         let message = "not allowed".to_owned();
         return write_frame(&mut s, &Response::Error { message }).await;
@@ -146,17 +156,23 @@ pub async fn serve(
             text,
             catalog,
             stream: true,
-        } => return d.propose_stream(s, text, catalog, &p).await,
+        } => {
+            // Its asker's signature goes on with it to the control plane.
+            let proof = crate::grants::proof_of(&raw);
+            return crate::daemon::grants::PROOF
+                .scope(proof, d.propose_stream(s, text, catalog, &p))
+                .await;
+        }
         // A worker relaying an app's streamed ask: streamed back, with the
         // rights of whoever asked the worker.
         Request::ToControlPlane {
             from,
             request,
             machine,
-            ..
+            proof,
         } if matches!(*request, Request::Propose { stream: true, .. }) => {
-            let asker = match d.worker_asker(from, &machine, &request, None) {
-                Ok((p, _)) => p,
+            let asker = match d.worker_asker(from, &machine, &request, proof.as_ref()) {
+                Ok(p) => p,
                 Err(e) => {
                     let message = format!("{e:#}");
                     return write_frame(&mut s, &Response::Error { message }).await;

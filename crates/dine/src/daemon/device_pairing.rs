@@ -13,7 +13,7 @@ use crate::authz::Principal;
 use crate::handoff_auth::{Pairing, Poll, Who};
 use crate::notify::Audience;
 use dine_proto::notify::EventKind;
-use dine_proto::{PairingInfo, Request, Response};
+use dine_proto::{PairingInfo, Response};
 use iroh::PublicKey;
 use std::sync::Arc;
 
@@ -75,6 +75,20 @@ fn info(w: Pairing) -> PairingInfo {
 }
 
 impl Daemon {
+    /// Devices are let in on the control plane only: it signs them into
+    /// the fleet log, and a device's approval there needs no worker to pass
+    /// on which key it saw (a worker could swap in a key of its own).
+    fn pairs_here(&self) -> anyhow::Result<()> {
+        if self.is_control_plane() {
+            return Ok(());
+        }
+        let cp = self.control_plane().map_or_else(|| "?".into(), |m| m.name);
+        anyhow::bail!(
+            "{} is not the fleet's control plane: devices are let in on the control plane {cp} only",
+            self.name()
+        )
+    }
+
     fn pair_miss(&self) -> anyhow::Result<()> {
         let ok = self
             .handoff
@@ -93,6 +107,7 @@ impl Daemon {
         name: &str,
         invite: Option<&str>,
     ) -> anyhow::Result<Response> {
+        self.pairs_here()?;
         let key = newcomer(p)?;
         let ok = self
             .handoff
@@ -152,6 +167,7 @@ impl Daemon {
     /// `PairLookup`: a typed code. Codes that fit no device count against
     /// the person, so nobody can try them until one fits.
     pub(super) fn pair_lookup(&self, p: &Principal, code: &str) -> anyhow::Result<Response> {
+        self.pairs_here()?;
         let who = approver(p)?;
         let found = self
             .handoff
@@ -174,6 +190,7 @@ impl Daemon {
         approve: bool,
         key: Option<&str>,
     ) -> anyhow::Result<Response> {
+        self.pairs_here()?;
         let who = approver(p)?;
         let now = super::now_ms();
         if !approve {
@@ -199,31 +216,8 @@ impl Daemon {
                 anyhow::bail!(e);
             }
         };
-        let added = match self.is_control_plane() {
-            true => {
-                let by = approval_by(p, self.gateway_key());
-                self.admit_approved(&ask.key, &ask.name, p, by, None).await
-            }
-            // Only the control plane adds a device: it needs the approver's
-            // signature on this code and this key, which the worker cannot
-            // make.
-            false => {
-                let signed = Request::PairDecide {
-                    code: code.to_owned(),
-                    approve: true,
-                    key: Some(ask.key.clone()),
-                };
-                let add = Request::AddClient {
-                    key: ask.key.clone(),
-                    name: ask.name.clone(),
-                    gateway: false,
-                };
-                match self.to_control_plane_signed(add, &signed, p).await {
-                    Ok(Response::Error { message }) => Err(anyhow::anyhow!(message)),
-                    other => other,
-                }
-            }
-        };
+        let by = approval_by(p, self.gateway_key());
+        let added = self.admit_approved(&ask.key, &ask.name, p, by, None).await;
         self.handoff
             .codes
             .lock()
@@ -262,6 +256,7 @@ impl Daemon {
 
     /// `PairInvite`.
     pub(super) fn pair_invite(&self, p: &Principal) -> anyhow::Result<Response> {
+        self.pairs_here()?;
         let who = approver(p)?;
         let token = self
             .handoff
@@ -282,6 +277,7 @@ impl Daemon {
         p: &Principal,
         token: &str,
     ) -> anyhow::Result<Response> {
+        self.pairs_here()?;
         let who = approver(p)?;
         let found = self
             .handoff
@@ -383,8 +379,15 @@ impl Daemon {
     fn change_paired_by(&self, change: impl FnOnce(&mut crate::paired::PairedBy)) {
         let mut record = self.paired_by.lock().unwrap();
         change(&mut record);
-        if let Err(e) = crate::fsutil::write_private(&self.paired_by_path, &record.to_json()) {
-            tracing::error!("saving which device let which device in: {e}");
+        let saved = match &self.db {
+            Some(db) => serde_json::from_slice::<serde_json::Value>(&record.to_json())
+                .map_err(anyhow::Error::from)
+                .and_then(|v| Ok(db.doc_put(crate::paired::DOC, &v)?)),
+            None => crate::fsutil::write_private(&self.paired_by_path, &record.to_json())
+                .map_err(anyhow::Error::from),
+        };
+        if let Err(e) = saved {
+            tracing::error!("saving which device let which device in: {e:#}");
         }
     }
 }

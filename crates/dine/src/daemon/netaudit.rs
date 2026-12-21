@@ -411,7 +411,7 @@ impl Daemon {
         proof: Option<&dine_proto::control::GrantProof>,
         p: &crate::authz::Principal,
     ) -> dine_proto::Response {
-        let viewer = match self.peer_viewer(viewer, proof, p) {
+        let viewer = match self.peer_viewer(viewer, query, proof, p) {
             Ok(v) => v,
             Err(message) => return dine_proto::Response::Error { message },
         };
@@ -423,6 +423,7 @@ impl Daemon {
     fn peer_viewer(
         &self,
         viewer: Option<String>,
+        query: &dine_proto::netaudit::NetQuery,
         proof: Option<&dine_proto::control::GrantProof>,
         p: &crate::authz::Principal,
     ) -> Result<Viewer, String> {
@@ -451,15 +452,20 @@ impl Daemon {
         if !self.is_client(&v.key) {
             return Err("signed by a key that is no device of the fleet".into());
         }
-        if !matches!(v.request, dine_proto::Request::NetAudit { .. }) {
+        let dine_proto::Request::NetAudit {
+            query: q,
+            fleet: true,
+            ..
+        } = &v.request
+        else {
             return Err("the signature is for another request".into());
+        };
+        if q != query {
+            return Err("the signature is for another query".into());
         }
-        match v.as_user {
-            None => Ok(Viewer::All),
-            Some(_) if !self.is_gateway(&v.key) => {
-                Err("only a sign-in gateway signs for a person".into())
-            }
-            Some(e) => Ok(Viewer::Person(e)),
+        match self.signed_principal(&v.key, v.as_user.as_deref())? {
+            crate::authz::Principal::User { email, .. } => Ok(Viewer::Person(email)),
+            _ => Ok(Viewer::All),
         }
     }
 

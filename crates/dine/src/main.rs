@@ -709,8 +709,7 @@ enum MachineCmd {
         /// that hands it to dined, then restarts dined in its new role.
         /// Only the control plane hands its role on: run this first on the
         /// machine that takes it (to prepare it), then on the control plane
-        /// with `--to` naming that machine. When the control plane is gone,
-        /// the CLI's device key (dine device key) approves the move here.
+        /// with `--to` naming that machine.
         #[arg(long)]
         control_plane: bool,
         /// With --control-plane, on the control plane: the machine (id or
@@ -804,7 +803,7 @@ async fn machine_check(paths: &dine::paths::Paths) -> anyhow::Result<()> {
                     None => format!("{} answers", status.name),
                     Some(e) => e.clone(),
                 },
-                "start dined on the control plane, or run dine machine set --control-plane on another machine",
+                "start dined on the control plane; only it hands its role to another machine (dine machine set --control-plane --to MACHINE)",
             );
         }
     }

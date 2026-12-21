@@ -408,7 +408,13 @@ mod people {
         .unwrap()
     }
 
-    async fn on_worker(f: &Fleet, key: &iroh::SecretKey, v: serde_json::Value) -> Response {
+    /// `v` sent to the worker by the sign-in gateway `key`, which signs a
+    /// person's request for them, as `dine::gateway::vouch` does.
+    async fn on_worker(f: &Fleet, key: &iroh::SecretKey, mut v: serde_json::Value) -> Response {
+        if v["op"] == "as_user" {
+            let email = v["email"].as_str().unwrap().to_owned();
+            dine::grants::sign(key, &f.keys[1].to_string(), Some(&email), &mut v["request"]);
+        }
         device::send(key, &f.worker.d, f.keys[1], &v).await
     }
 

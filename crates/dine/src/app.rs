@@ -205,6 +205,10 @@ pub const MAX_PER_SOURCE: usize = 32;
 /// How long a connection may take to send its request head.
 pub const HEAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How long a whole answer may take, so a client that never reads holds
+/// its place no longer.
+pub const ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// The host part of a `Host` header value: its name or address, without
 /// the port, IPv6 brackets kept off.
 fn host_name(h: &str) -> &str {
@@ -239,6 +243,13 @@ pub fn host_allowed(host: &str) -> bool {
 /// and nothing to a request naming another host (`host_allowed`) or one
 /// whose head does not come within `HEAD_TIMEOUT`.
 pub(crate) async fn respond(
+    conn: TcpStream,
+    config: impl FnOnce(&str) -> FleetConfig,
+) -> anyhow::Result<()> {
+    tokio::time::timeout(ANSWER_TIMEOUT, answer(conn, config)).await?
+}
+
+async fn answer(
     mut conn: TcpStream,
     config: impl FnOnce(&str) -> FleetConfig,
 ) -> anyhow::Result<()> {

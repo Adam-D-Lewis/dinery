@@ -57,7 +57,18 @@ impl Daemon {
         // One save at a time: two would share the temporary file, and an
         // older log could land after a newer one.
         let _saving = self.fleet_saving.lock().unwrap();
-        let json = serde_json::to_vec_pretty(&*self.fleet.lock().unwrap())?;
+        let (json, pins, forks) = {
+            let f = self.fleet.lock().unwrap();
+            (serde_json::to_vec_pretty(&*f)?, f.pins(), f.equivocations())
+        };
+        if !forks.is_empty() {
+            tracing::error!(
+                "the fleet log holds two handovers of the control plane for number(s) {forks:?}, signed by the same machine: a control plane's key may be stolen. This machine keeps the one it accepted first"
+            );
+        }
+        // Pinned first: a restart never weighs a rewritten past again.
+        write_private(&pins_path(&self.fleet_path), &serde_json::to_vec(&pins)?)?;
+        self.fleet.lock().unwrap().set_pins(pins);
         write_private(&self.fleet_path, &json)?;
         self.fleet_changes.send_modify(|v| *v += 1);
         // Any change of the log can move the control plane (a join, a
@@ -521,8 +532,9 @@ impl Daemon {
     }
 
     pub(super) fn web_config(&self) -> Response {
-        // The fleet lists this machine first, the one to sign in to.
-        let (machines, control_plane) = match self.fleet_info() {
+        // The fleet lists the control plane first, the one machine that
+        // lets a device in, so a new device signs in there.
+        let (mut machines, control_plane) = match self.fleet_info() {
             Response::Fleet {
                 machines,
                 control_plane,
@@ -530,6 +542,7 @@ impl Daemon {
             } => (machines, control_plane),
             _ => (vec![self.machine_info()], None),
         };
+        machines.sort_by_key(|m| Some(&m.id) != control_plane.as_ref());
         let relay = self.fleet_relay();
         Response::WebConfig {
             machines,
@@ -1871,6 +1884,20 @@ impl Daemon {
         }
         Ok(())
     }
+}
+
+/// Where a machine keeps the handovers it accepted, beside the fleet log.
+fn pins_path(fleet: &Path) -> std::path::PathBuf {
+    fleet.with_file_name("fleet-pins.json")
+}
+
+/// The handovers this machine accepted (`crate::fleet::Pins`), none when
+/// there is no file yet.
+pub(super) fn load_pins(data: &Path) -> crate::fleet::Pins {
+    std::fs::read(pins_path(&data.join("fleet.json")))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
 }
 
 pub(super) fn load_grants(path: &Path) -> Vec<StoredGrant> {

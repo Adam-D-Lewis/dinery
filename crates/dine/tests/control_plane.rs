@@ -110,9 +110,11 @@ async fn a_credential_added_on_a_worker_is_kept_on_the_control_plane_and_reaches
         credential_names(f.cp.d.request(Request::CredList).await),
         ["anthropic"]
     );
-    assert_eq!(
-        credential_names(f.worker.d.request(Request::CredList).await),
-        ["anthropic"]
+    let ls = run(&f.worker.d, &["cred", "ls"], "");
+    assert!(
+        String::from_utf8_lossy(&ls.stdout).contains("anthropic"),
+        "{}",
+        stderr(&ls)
     );
 
     // A sandbox on the worker gets it: the worker's msb is given the value.
@@ -1083,8 +1085,44 @@ fn propose(stream: bool) -> Request {
 }
 
 /// Every frame a streamed request gets, up to the first that is not a step.
-async fn streamed(d: &Dine, req: Request) -> Vec<Response> {
-    let (first, mut s) = d.client().await.request_then(&req).await.unwrap();
+/// `req` as the worker's CLI sends it, signed with its device key, which
+/// the control plane admits first: what a worker passes on is answered
+/// only with its asker's signature.
+async fn signed_on_worker(f: &Fleet, req: &Request) -> serde_json::Value {
+    if !run(&f.worker.d, &["device", "key"], "").status.success() {
+        cli_key_on_worker(f).await;
+    }
+    let file = f.worker.d.home.join("data/cli-device.key");
+    let hex = common::sealed(&f.worker.d.home)
+        .read(&file)
+        .unwrap()
+        .expect("the CLI's device key");
+    let key: iroh::SecretKey = String::from_utf8(hex).unwrap().trim().parse().unwrap();
+    let mut v = serde_json::to_value(req).unwrap();
+    assert!(dine::grants::sign(
+        &key,
+        &f.keys[1].to_string(),
+        None,
+        &mut v
+    ));
+    v
+}
+
+async fn ask_on_worker(f: &Fleet, req: &Request) -> Response {
+    let v = signed_on_worker(f, req).await;
+    f.worker.d.client().await.request_value(&v).await.unwrap()
+}
+
+async fn streamed_on_worker(f: &Fleet, req: &Request) -> Vec<Response> {
+    let v = signed_on_worker(f, req).await;
+    let (first, mut s) = f
+        .worker
+        .d
+        .client()
+        .await
+        .request_value_then(&v)
+        .await
+        .unwrap();
     let mut out = vec![first];
     while matches!(out.last(), Some(Response::ProposeStep { .. })) {
         out.push(dine::wire::read_frame(&mut s).await.unwrap());
@@ -1096,7 +1134,7 @@ async fn streamed(d: &Dine, req: Request) -> Vec<Response> {
 async fn the_command_bar_asked_on_a_worker_gets_its_proposal_from_the_control_plane() {
     let model = recorded_model(false).await;
     let f = fleet_with_model(&model, vec![]);
-    match f.worker.d.request(propose(false)).await {
+    match ask_on_worker(&f, &propose(false)).await {
         Response::Proposal { action, model } => {
             assert_eq!(action["kind"], "start_agent", "{action}");
             assert_eq!(action["network"]["connector"], "google", "{action}");
@@ -1116,7 +1154,7 @@ async fn a_streamed_ask_on_a_worker_relays_each_step_of_the_control_planes_model
     let model = recorded_model(false).await;
     let f = fleet_with_model(&model, vec![]);
     let cp = f.cp.d.machine().await.name;
-    let frames = streamed(&f.worker.d, propose(true)).await;
+    let frames = streamed_on_worker(&f, &propose(true)).await;
     let logs = || {
         format!(
             "{frames:#?}\n--- worker ---\n{}\n--- control plane ---\n{}",
@@ -1187,7 +1225,7 @@ async fn a_model_that_never_answers_is_asked_once_and_its_real_error_reaches_the
     )];
     let f = fleet_with_model(&model, env);
     let started = Instant::now();
-    let r = f.worker.d.request(propose(false)).await;
+    let r = ask_on_worker(&f, &propose(false)).await;
     let logs = || {
         format!(
             "{r:?}\n--- worker ---\n{}\n--- control plane ---\n{}",
@@ -1205,7 +1243,7 @@ async fn a_model_that_never_answers_is_asked_once_and_its_real_error_reaches_the
         _ => panic!("{}", logs()),
     }
     assert!(started.elapsed() < Duration::from_secs(20), "{}", logs());
-    let frames = streamed(&f.worker.d, propose(true)).await;
+    let frames = streamed_on_worker(&f, &propose(true)).await;
     assert!(
         matches!(frames.last(), Some(Response::Error { message }) if message.contains("did not start answering in 1s")),
         "{frames:?}"
@@ -1222,12 +1260,13 @@ async fn an_app_that_hangs_up_mid_ask_stops_the_control_planes_model_call() {
     use std::sync::atomic::Ordering::SeqCst;
     let model = recorded_model(true).await;
     let f = fleet_with_model(&model, vec![]);
+    let v = signed_on_worker(&f, &propose(true)).await;
     let (first, s) = f
         .worker
         .d
         .client()
         .await
-        .request_then(&propose(true))
+        .request_value_then(&v)
         .await
         .unwrap();
     assert!(matches!(first, Response::ProposeStep { .. }), "{first:?}");
@@ -2466,14 +2505,16 @@ async fn a_machine_with_its_own_credentials_that_joins_a_fleet_uses_the_control_
     };
     let on_cp = wait_credentials(&f.cp.d, 2, logs).await;
     assert_eq!(on_cp, ["alice-local", "fleet-token"], "{}", logs());
-    assert_eq!(
-        credential_names(f.worker.d.request(Request::CredList).await),
-        on_cp
-    );
-
-    // Added, switched on and removed on the joined machine, by its CLI
-    // signed in as a device: on the control plane.
+    // Listed, added, switched on and removed on the joined machine, by its
+    // CLI signed in as a device: on the control plane.
     cli_key_on_worker(&f).await;
+    let ls = run(&f.worker.d, &["cred", "ls"], "");
+    let listed = String::from_utf8_lossy(&ls.stdout);
+    assert!(
+        on_cp.iter().all(|n| listed.contains(n.as_str())),
+        "{listed}\n{}",
+        stderr(&ls)
+    );
     add(&f.worker.d, "bob-token", "bob-token-value-c3");
     assert!(
         credential_names(f.cp.d.request(Request::CredList).await).contains(&"bob-token".into())
@@ -2714,7 +2755,6 @@ async fn a_worker_cannot_claim_the_control_plane() {
                 excluded: vec![],
                 at: u64::MAX - 1,
             },
-            None,
         );
     }
     let r = sync_as_worker(&f, &log).await;
@@ -2806,6 +2846,33 @@ async fn a_worker_cannot_change_the_fleet_in_anyones_name() {
                     "{from:?} {proof:?} {req:?}: {r:?}"
                 );
             }
+        }
+    }
+    // Nor does it read anything in anyone's name: transcripts, the
+    // profile, the credentials' names.
+    for from in &froms {
+        for req in [
+            Request::TranscriptList {
+                query: None,
+                before: None,
+            },
+            Request::ProfileGet,
+            Request::CredList,
+        ] {
+            let r = as_worker(
+                &f,
+                &Request::ToControlPlane {
+                    from: from.clone(),
+                    machine: worker.clone(),
+                    request: Box::new(req.clone()),
+                    proof: None,
+                },
+            )
+            .await;
+            assert!(
+                matches!(r, Response::Error { .. }),
+                "{from:?} {req:?}: {r:?}"
+            );
         }
     }
     // Naming another machine as the one passing it on.
@@ -2988,4 +3055,34 @@ async fn a_worker_reads_no_other_machines_network_records_on_its_own_word() {
     )
     .await;
     assert!(matches!(r, Response::NetAudit { .. }), "{r:?}");
+}
+
+/// Devices are let in on the control plane only: the sign-in page names it
+/// first, and a worker lets nobody in, so it cannot swap in a key of its
+/// own for the one the approver saw. A sign-in gateway's own key, with no
+/// person named, lets nobody in either.
+#[tokio::test]
+async fn devices_are_let_in_on_the_control_plane_only() {
+    let f = fleet_with(|_| {}, |_| {});
+    match f.worker.d.request(Request::WebConfig).await {
+        Response::WebConfig { machines, .. } => {
+            assert_eq!(machines[0].id, f.keys[0].to_string(), "{machines:?}")
+        }
+        other => panic!("{other:?}"),
+    }
+    let device = common::device::add(&f).await;
+    let ask = serde_json::to_value(Request::PairInvite).unwrap();
+    let r = common::device::send(&device, &f.worker.d, f.keys[1], &ask).await;
+    assert!(
+        matches!(&r, Response::Error { message } if message.contains("control plane")),
+        "{r:?}"
+    );
+    let gateway = common::device::add_gateway(&f).await;
+    let r = common::device::send(&gateway, &f.cp.d, f.keys[0], &ask).await;
+    assert!(
+        matches!(r, Response::Error { .. }),
+        "a gateway's own key: {r:?}"
+    );
+    let r = common::device::send(&device, &f.cp.d, f.keys[0], &ask).await;
+    assert!(matches!(r, Response::PairInvited { .. }), "{r:?}");
 }

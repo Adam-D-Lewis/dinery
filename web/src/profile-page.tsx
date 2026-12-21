@@ -147,7 +147,7 @@ export function ProfilePage({ dine }: { dine: Dine }) {
 						))}
 					</ul>
 				)}
-				{maySignOut && online && (adding ? <AddDevice dine={dine} machine={online.machine} onClose={() => setAdding(false)} onAdded={refreshDevices} /> : <div class="panel-actions"><Button onClick={() => setAdding(true)}>Add a device</Button></div>)}
+				{maySignOut && online && (adding ? <AddDevice dine={dine} machine={(dine.fleetMachine() ?? online).machine} onClose={() => setAdding(false)} onAdded={refreshDevices} /> : <div class="panel-actions"><Button onClick={() => setAdding(true)}>Add a device</Button></div>)}
 				<p class="hint">{maySignOut ? "Signing out a device also signs out the devices it added. A device signed out must be added again to come back." : "Only an owner can add devices or sign them out."}</p>
 			</Fold>
 

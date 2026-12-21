@@ -129,8 +129,20 @@ impl Client {
         Ok((r, self.stream))
     }
 
+    /// `request_then` for a request already in JSON form.
+    pub async fn request_value_then(
+        mut self,
+        req: &serde_json::Value,
+    ) -> anyhow::Result<(Response, Box<dyn Stream>)> {
+        let req = Self::outgoing(self.cli, req.clone()).await?;
+        write_frame(&mut self.stream, &req).await?;
+        let r = read_frame(&mut self.stream).await?;
+        Ok((r, self.stream))
+    }
+
     async fn request_keep(&mut self, req: &Request) -> anyhow::Result<Response> {
-        write_frame(&mut self.stream, req).await?;
+        let req = Self::outgoing(self.cli, serde_json::to_value(req)?).await?;
+        write_frame(&mut self.stream, &req).await?;
         read_frame(&mut self.stream).await
     }
 }

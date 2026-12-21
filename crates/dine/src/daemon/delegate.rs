@@ -765,6 +765,11 @@ impl Daemon {
             })?;
         caller.owner = row.person;
         caller.delegate = row.delegate;
+        // Its children hold no credential it does not hold itself.
+        caller
+            .limits
+            .credentials
+            .retain(|c| row.credentials.contains(c));
         Ok(caller)
     }
 

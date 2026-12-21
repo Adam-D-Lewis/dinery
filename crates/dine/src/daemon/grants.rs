@@ -58,16 +58,34 @@ impl Daemon {
                     .into(),
             );
         }
-        Ok(Some(match v.as_user {
-            None => Principal::Client(v.key),
-            Some(_) if !self.is_gateway(&v.key) => {
-                return Err("only a sign-in gateway signs for a person".into());
-            }
-            Some(email) => match self.profile().users.get(&email) {
-                Some(role) => Principal::User { role: *role, email },
-                None => return Err(format!("{email} may not sign in to this fleet")),
+        self.signed_principal(&v.key, v.as_user.as_deref())
+            .map(Some)
+    }
+
+    /// Who a signature by `key` (a device of the fleet), for `as_user`,
+    /// stands for. A plain device is the fleet owner's, and never speaks
+    /// for a person; a sign-in gateway speaks only for the people signed in
+    /// through it, and its own signature has the rights of the app on a
+    /// LAN-open port, never a device's (it cannot let a device in or move
+    /// anything only a device may).
+    pub(crate) fn signed_principal(
+        &self,
+        key: &iroh::PublicKey,
+        as_user: Option<&str>,
+    ) -> Result<Principal, String> {
+        let gateway = self.is_gateway(key);
+        match as_user {
+            None if gateway => Ok(Principal::LanOpen),
+            None => Ok(Principal::Client(*key)),
+            Some(_) if !gateway => Err("only a sign-in gateway signs for a person".into()),
+            Some(email) => match self.profile().users.get(email) {
+                Some(role) => Ok(Principal::User {
+                    role: *role,
+                    email: email.to_owned(),
+                }),
+                None => Err(format!("{email} may not sign in to this fleet")),
             },
-        }))
+        }
     }
 
     /// Reads, changes and saves the ledger, one change at a time.
@@ -237,20 +255,7 @@ impl Daemon {
         if !self.is_client(&v.key) {
             return Err("signed by a key that is no device of the fleet".into());
         }
-        let p = match &v.as_user {
-            None => Principal::Client(v.key),
-            // A plain device acts as the owner's, never as a person.
-            Some(_) if !self.is_gateway(&v.key) => {
-                return Err("only a sign-in gateway signs for a person".into());
-            }
-            Some(email) => match self.profile().users.get(email) {
-                Some(role) => Principal::User {
-                    email: email.clone(),
-                    role: *role,
-                },
-                None => return Err(format!("{email} may not sign in to this fleet")),
-            },
-        };
+        let p = self.signed_principal(&v.key, v.as_user.as_deref())?;
         if !crate::authz::authorize(&p, &v.request, super::now()) {
             return Err("the signer may not ask that".into());
         }

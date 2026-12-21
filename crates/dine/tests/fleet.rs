@@ -1,4 +1,4 @@
-use dine::fleet::{Approval, Fleet, FleetError, Handover, Op, OpKind};
+use dine::fleet::{Fleet, FleetError, Handover, Op, OpKind};
 use iroh::SecretKey;
 
 const RELAY: &str = "https://relay.example.com/";
@@ -13,7 +13,7 @@ struct World {
 fn world() -> World {
     let machine = SecretKey::generate();
     let mut fleet = Fleet::genesis(&machine, "machine-a", RELAY, 1);
-    assert!(fleet.migrate(&machine, 1).unwrap());
+    assert!(fleet.migrate(&machine, true, 1).unwrap());
     World { machine, fleet }
 }
 
@@ -584,7 +584,6 @@ fn a_worker_cannot_claim_the_control_plane() {
                 excluded: vec![],
                 at: u64::MAX - 1,
             },
-            None,
         );
     }
     w.fleet.claim_as_before(&b, u64::MAX - 1);
@@ -597,64 +596,66 @@ fn a_worker_cannot_claim_the_control_plane() {
     assert_eq!(w.fleet.control_plane(), Some(w.machine.public()));
 }
 
-/// A device's signed request moves the control plane to the machine it
-/// was sent to, when the control plane is gone; once, and never for a
-/// sign-in gateway or a key that is no device.
+/// A former control plane that signs another handover for a number it
+/// already handed over (its key stolen, say) changes nothing on a machine
+/// that accepted the first: each keeps the handover it accepted.
 #[test]
-fn a_device_approves_a_machine_taking_the_control_plane_over_once() {
+fn a_former_control_plane_cannot_rewrite_a_handover_it_made() {
     let mut w = world();
     let b = SecretKey::generate();
+    let rogue = SecretKey::generate();
     w.fleet
         .add_machine(&w.machine, b.public(), "machine-b", RELAY, 2)
         .unwrap();
-    let phone = SecretKey::generate();
-    let gateway = SecretKey::generate();
+    // A machine of its own, which any machine may add.
     w.fleet
-        .add_client(&w.machine, phone.public(), "phone", 3)
+        .add_machine(&w.machine, rogue.public(), "rogue", RELAY, 2)
         .unwrap();
-    w.fleet
-        .add_client(&w.machine, gateway.public(), "a LAN gateway", 3)
-        .unwrap();
-    w.fleet.mark_gateway(&w.machine, gateway.public()).unwrap();
-    let approve = |key: &SecretKey, to: &SecretKey| {
-        let mut v =
-            serde_json::to_value(dine_proto::Request::ControlPlaneSet { to: None }).unwrap();
-        assert!(dine::grants::sign(
-            key,
-            &to.public().to_string(),
-            None,
-            &mut v
-        ));
-        let Some(dine_proto::control::GrantProof::Signed { signature, request }) =
-            dine::grants::proof_of(&v)
-        else {
-            panic!("not signed")
-        };
-        Approval { signature, request }
-    };
-    let stranger = SecretKey::generate();
-    for key in [&stranger, &gateway] {
-        assert!(matches!(
-            w.fleet.clone().take_over(&b, approve(key, &b), 4),
-            Err(FleetError::NoApproval(_))
-        ));
-    }
-    // Signed for another machine: no.
-    assert!(
-        w.fleet
-            .clone()
-            .take_over(&b, approve(&phone, &w.machine), 4)
-            .is_err()
-    );
-    let used = approve(&phone, &b);
-    w.fleet.take_over(&b, used.clone(), 4).unwrap();
+    w.fleet.hand_over(&w.machine, b.public(), 3).unwrap();
     assert_eq!(w.fleet.control_plane(), Some(b.public()));
-    assert!(w.fleet.is_client(&phone.public()));
-    assert!(w.fleet.is_gateway(&gateway.public()));
-    // Back to the first machine, then the same approval again: no.
-    w.fleet.hand_over(&b, w.machine.public(), 5).unwrap();
-    assert!(w.fleet.take_over(&b, used, 6).is_err());
-    assert_eq!(w.fleet.control_plane(), Some(w.machine.public()));
+    let on_b_pins = w.fleet.pins();
+    let mut on_b = w.fleet.clone();
+    on_b.set_pins(on_b_pins);
+    // Later, with the first machine's key: every number it ever signed,
+    // to whichever machine wins the tie, and with a device of its own.
+    let mallory = SecretKey::generate().public();
+    let mut forged = w.fleet.clone();
+    forged.append_unchecked(
+        &w.machine,
+        Op {
+            kind: OpKind::AddClient,
+            subject: mallory,
+            name: "mallory".into(),
+            at: 9,
+        },
+    );
+    let mut ids: Vec<String> = forged.pins().into_values().collect();
+    ids.clear();
+    for seq in [1, 2] {
+        for subject in [rogue.public(), w.machine.public()] {
+            forged.handover_unchecked(
+                &w.machine,
+                Handover {
+                    seq,
+                    subject,
+                    sealed: ids.clone(),
+                    excluded: vec![],
+                    at: 9,
+                },
+            );
+        }
+    }
+    on_b.merge(&forged).unwrap();
+    assert_eq!(
+        on_b.control_plane(),
+        Some(b.public()),
+        "the past was rewritten"
+    );
+    assert!(!on_b.is_client(&mallory));
+    assert!(
+        !on_b.equivocations().is_empty(),
+        "the second signature is seen"
+    );
 }
 
 /// A log from before handovers keeps its devices, gateways and control
@@ -684,15 +685,16 @@ fn the_first_handover_keeps_what_the_old_rules_accepted() {
 
     let mut new = old.clone();
     assert!(
-        !new.migrate(&b, 5).unwrap_or(false),
+        !new.migrate(&b, false, 5).unwrap_or(false),
         "only the first machine migrates"
     );
-    assert!(new.migrate(&a, 5).unwrap());
+    assert!(new.migrate(&a, false, 5).unwrap());
     assert!(new.is_ruled());
     assert_eq!(new.control_plane(), Some(b.public()));
+    // What the control plane let in stays; no name makes a gateway.
     assert!(new.is_client(&laptop) && new.is_client(&gateway));
-    assert!(new.is_gateway(&gateway) && !new.is_gateway(&laptop));
-    assert!(!new.migrate(&a, 6).unwrap(), "once");
+    assert!(!new.is_gateway(&gateway) && !new.is_gateway(&laptop));
+    assert!(!new.migrate(&a, false, 6).unwrap(), "once");
 
     // From then on the old rules' claim and adds count for nothing.
     let mallory = SecretKey::generate().public();
@@ -700,4 +702,38 @@ fn the_first_handover_keeps_what_the_old_rules_accepted() {
     new.claim_as_before(&a, u64::MAX);
     assert!(!new.is_client(&mallory));
     assert_eq!(new.control_plane(), Some(b.public()));
+}
+
+/// The first handover trusts no other machine's word from the old rules:
+/// a device another machine let in must be let in again, and the first
+/// machine running as the control plane keeps the role, whatever claim
+/// a worker dated ahead.
+#[test]
+fn the_first_handover_seals_only_what_the_control_plane_signed() {
+    let a = SecretKey::generate();
+    let w = SecretKey::generate();
+    let mut old = Fleet::genesis(&a, "machine-a", RELAY, 1);
+    old.add_machine(&a, w.public(), "worker", RELAY, 2).unwrap();
+    let phone = SecretKey::generate().public();
+    old.add_client(&a, phone, "phone", 3).unwrap();
+    let mallory = SecretKey::generate().public();
+    old.append_unchecked(
+        &w,
+        Op {
+            kind: OpKind::AddClient,
+            subject: mallory,
+            name: "mallory".into(),
+            at: 3,
+        },
+    );
+    old.claim_as_before(&w, u64::MAX - 1);
+    assert_eq!(old.control_plane(), Some(w.public()), "the old rules");
+    let mut new = old.clone();
+    assert!(new.migrate(&a, true, 5).unwrap());
+    assert_eq!(new.control_plane(), Some(a.public()));
+    assert!(new.is_client(&phone));
+    assert!(
+        !new.is_client(&mallory),
+        "a worker's device survived the migration"
+    );
 }

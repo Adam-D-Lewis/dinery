@@ -12,14 +12,15 @@
 //!   handover that made it control plane sealed them in. No other machine's
 //!   signature on them counts, so a worker can neither make a device nor
 //!   remove one.
-//! - The control plane moves only by a numbered handover: signed by the
-//!   current control plane, or signed by the machine taking over together
-//!   with a device's signed request for it (when the control plane is
-//!   gone). Each handover seals every authority entry that counted until
-//!   then, so a former control plane signs nothing that counts.
+//! - The control plane moves only by a numbered handover signed by the
+//!   current control plane. Each handover seals every authority entry that
+//!   counted until then, so a former control plane signs nothing that
+//!   counts. Each machine keeps the handover it accepted for each number
+//!   (`pins`): one signed later for a number already taken (a former
+//!   control plane rewriting its past) is refused, whatever it says.
 //! - A log with no handover yet (from before them) is read by the old rules
 //!   until its genesis machine writes the first one (`migrate`), sealing
-//!   what those rules accepted.
+//!   only what it or the control plane of the old rules signed.
 
 use iroh::{PublicKey, SecretKey, Signature};
 use serde::{Deserialize, Serialize};
@@ -49,8 +50,6 @@ pub enum FleetError {
         "that machine is the fleet's control plane: move the control plane to another machine first"
     )]
     IsControlPlane,
-    #[error("{0}")]
-    NoApproval(String),
 }
 
 /// The longest machine name, in characters.
@@ -222,24 +221,12 @@ pub struct Handover {
     pub at: u64,
 }
 
-/// A device's request, signed with its key, that the machine it was sent
-/// to take the control plane over: `request` is the canonical text it
-/// signed (`dine_proto::control::canonical`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Approval {
-    pub signature: dine_proto::control::Signature,
-    pub request: String,
-}
-
-/// A handover signed by the current control plane, or by its subject with
-/// a device's approval.
+/// A handover signed by the control plane it moves the role from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedHandover {
     pub handover: Handover,
     pub signer: PublicKey,
     pub sig: Signature,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approval: Option<Approval>,
 }
 
 fn handover_canonical(h: &Handover) -> Vec<u8> {
@@ -249,13 +236,17 @@ fn handover_canonical(h: &Handover) -> Vec<u8> {
 }
 
 impl SignedHandover {
-    fn new(signer: &SecretKey, handover: Handover, approval: Option<Approval>) -> SignedHandover {
+    fn new(signer: &SecretKey, handover: Handover) -> SignedHandover {
         SignedHandover {
             sig: signer.sign(&handover_canonical(&handover)),
             signer: signer.public(),
             handover,
-            approval,
         }
+    }
+
+    /// How a machine names the handover it accepted (`Pins`).
+    pub fn id(&self) -> String {
+        entry_id(&self.sig)
     }
 
     fn verifies(&self) -> bool {
@@ -263,37 +254,6 @@ impl SignedHandover {
             .verify(&handover_canonical(&self.handover), &self.sig)
             .is_ok()
     }
-}
-
-/// Whether `a` is a device's request that `subject` take the control plane
-/// over, signed for `subject` by a key `is_device` accepts. Returns the
-/// signature's nonce: one approval moves the control plane once.
-pub fn approval_of(
-    a: &Approval,
-    subject: &PublicKey,
-    is_device: impl Fn(&PublicKey) -> bool,
-) -> Result<String, String> {
-    let (key, request) =
-        crate::grants::verify_signature(&a.signature, &a.request, &subject.to_string())?;
-    if a.signature.as_user.is_some() {
-        return Err("a person's request through a sign-in gateway moves no control plane".into());
-    }
-    if !is_device(&key) {
-        return Err("the approval is signed by a key that is no device of the fleet".into());
-    }
-    match request {
-        dine_proto::Request::ControlPlaneSet { to: None } => {}
-        dine_proto::Request::ControlPlaneSet { to: Some(t) } if t == subject.to_string() => {}
-        _ => {
-            return Err(
-                "the signed request does not ask this machine to take the control plane".into(),
-            );
-        }
-    }
-    if a.signature.nonce.len() < 16 {
-        return Err("the approval has no nonce".into());
-    }
-    Ok(a.signature.nonce.clone())
 }
 
 /// A machine's claim to be the fleet's control plane, signed by it. Like
@@ -359,9 +319,15 @@ pub struct Fleet {
     control_planes: Vec<SignedClaim>,
     handovers: Vec<SignedHandover>,
     gateways: Vec<SignedGateway>,
+    /// The handover this machine accepted for each number, by id: kept
+    /// apart from the log (`set_pins`, `pins`), never synced.
+    pinned: Pins,
     /// What the entries above mean, worked out once per change.
     view: OnceLock<View>,
 }
+
+/// The handover a machine accepted for each number, by `SignedHandover::id`.
+pub type Pins = BTreeMap<u64, String>;
 
 #[derive(Serialize, Deserialize)]
 struct FleetFile {
@@ -406,6 +372,7 @@ impl TryFrom<FleetFile> for Fleet {
                 .into_iter()
                 .filter(SignedGateway::verifies)
                 .collect(),
+            pinned: Pins::new(),
             view: OnceLock::new(),
         })
     }
@@ -439,6 +406,8 @@ struct View {
     gateways: BTreeSet<PublicKey>,
     /// Whether the log has handovers, and so authority rules.
     ruled: bool,
+    /// The handovers followed, by number.
+    chosen: Pins,
 }
 
 impl Fleet {
@@ -458,6 +427,7 @@ impl Fleet {
             control_planes: Vec::new(),
             handovers: Vec::new(),
             gateways: Vec::new(),
+            pinned: Pins::new(),
             view: OnceLock::new(),
         }
     }
@@ -477,6 +447,34 @@ impl Fleet {
 
     fn view(&self) -> &View {
         self.view.get_or_init(|| self.work_out())
+    }
+
+    /// The handovers this machine accepted before, so a different one for
+    /// the same number never counts here.
+    pub fn set_pins(&mut self, pins: Pins) {
+        self.pinned = pins;
+        self.changed();
+    }
+
+    /// The handovers followed now, by number: what to keep as pins.
+    pub fn pins(&self) -> Pins {
+        let mut p = self.pinned.clone();
+        p.extend(self.view().chosen.clone());
+        p
+    }
+
+    /// Handover numbers for which the machine that signed the one followed
+    /// signed another too: a former control plane rewriting its past. The
+    /// pins ignore them; this is for the log.
+    pub fn equivocations(&self) -> Vec<u64> {
+        let mut seen: BTreeMap<(u64, PublicKey), usize> = BTreeMap::new();
+        for h in &self.handovers {
+            *seen.entry((h.handover.seq, h.signer)).or_default() += 1;
+        }
+        seen.into_iter()
+            .filter(|(_, n)| *n > 1)
+            .map(|((seq, _), _)| seq)
+            .collect()
     }
 
     pub fn add_client(
@@ -660,49 +658,25 @@ impl Fleet {
             return Ok(());
         }
         let h = self.next_handover(to, at);
-        self.handovers.push(SignedHandover::new(me, h, None));
+        self.handovers.push(SignedHandover::new(me, h));
         self.changed();
         Ok(())
     }
 
-    /// `me` takes the control plane over, as a device asked it to in
-    /// `approval`: how the role moves when the control plane is gone.
-    pub fn take_over(
+    /// On the genesis machine, once: the first handover, from which the
+    /// log follows authority rules. It goes to this machine when it runs
+    /// as the control plane (`holds_state`), else to the control plane the
+    /// old rules name. It seals the revokes the old rules counted, and the
+    /// devices and relay settings this machine or that control plane
+    /// signed: a device another machine let in under the old rules must be
+    /// let in again, and no device becomes a sign-in gateway by its name.
+    /// Returns whether it changed.
+    pub fn migrate(
         &mut self,
         me: &SecretKey,
-        approval: Approval,
+        holds_state: bool,
         at: u64,
-    ) -> Result<(), FleetError> {
-        if !self.is_machine(&me.public()) {
-            return Err(FleetError::NotMember);
-        }
-        if self.control_plane() == Some(me.public()) {
-            return Ok(());
-        }
-        let v = self.view();
-        approval_of(&approval, &me.public(), |k| {
-            v.clients.contains(k) && !v.gateways.contains(k)
-        })
-        .map_err(FleetError::NoApproval)?;
-        let h = self.next_handover(me.public(), at);
-        self.handovers
-            .push(SignedHandover::new(me, h, Some(approval)));
-        self.changed();
-        if self.control_plane() != Some(me.public()) {
-            self.handovers.pop();
-            self.changed();
-            return Err(FleetError::NoApproval(
-                "that approval was used already: sign a new one".into(),
-            ));
-        }
-        Ok(())
-    }
-
-    /// On the genesis machine, once: the first handover, to the control
-    /// plane the old rules name, sealing every entry those rules counted
-    /// and marking the devices named as LAN gateways as gateways. From then
-    /// on the log follows authority rules. Returns whether it changed.
-    pub fn migrate(&mut self, me: &SecretKey, at: u64) -> Result<bool, FleetError> {
+    ) -> Result<bool, FleetError> {
         if me.public() != self.genesis_key() {
             return Err(FleetError::NotControlPlane);
         }
@@ -710,24 +684,24 @@ impl Fleet {
             return Ok(false);
         }
         let old = self.legacy_view();
-        let named = self.members();
-        for k in &old.clients {
-            let gateway = named
-                .clients
-                .get(k)
-                .is_some_and(|n| n.ends_with(" LAN gateway"));
-            if gateway && !self.gateways.iter().any(|g| g.key == *k) {
-                self.gateways.push(SignedGateway::new(me, *k));
-            }
-        }
-        let mut sealed = old.counted.clone();
-        sealed.extend(
-            self.gateways
-                .iter()
-                .filter(|g| g.signer == me.public())
-                .map(|g| entry_id(&g.sig)),
-        );
-        let subject = old.control_plane.unwrap_or(me.public());
+        let subject = match holds_state {
+            true => me.public(),
+            false => old.control_plane.unwrap_or(me.public()),
+        };
+        let trusted = |k: &PublicKey| *k == me.public() || *k == subject;
+        let sealed: BTreeSet<String> = self
+            .ops
+            .iter()
+            .filter(|o| old.counted.contains(&o.id()))
+            .filter(|o| o.op.kind == OpKind::Revoke || trusted(&o.signer))
+            .map(SignedOp::id)
+            .chain(
+                self.relays
+                    .iter()
+                    .filter(|r| trusted(&r.signer) && old.counted.contains(&entry_id(&r.sig)))
+                    .map(|r| entry_id(&r.sig)),
+            )
+            .collect();
         let h = Handover {
             seq: 1,
             subject,
@@ -735,7 +709,7 @@ impl Fleet {
             excluded: Vec::new(),
             at,
         };
-        self.handovers.push(SignedHandover::new(me, h, None));
+        self.handovers.push(SignedHandover::new(me, h));
         self.changed();
         Ok(true)
     }
@@ -767,14 +741,8 @@ impl Fleet {
 
     /// A handover signed by `signer`, unchecked (see `append_unchecked`).
     #[doc(hidden)]
-    pub fn handover_unchecked(
-        &mut self,
-        signer: &SecretKey,
-        h: Handover,
-        approval: Option<Approval>,
-    ) {
-        self.handovers
-            .push(SignedHandover::new(signer, h, approval));
+    pub fn handover_unchecked(&mut self, signer: &SecretKey, h: Handover) {
+        self.handovers.push(SignedHandover::new(signer, h));
         self.changed();
     }
 
@@ -946,50 +914,42 @@ impl Fleet {
             counted,
             gateways,
             ruled: true,
+            chosen: Pins::new(),
         }
     }
 
     /// Follows the handovers from the genesis machine, one number at a
-    /// time. At each number the candidates are those signed by the control
-    /// plane of the moment, and those its subject signed with a device's
-    /// approval (a device of the moment, and an approval not used before);
-    /// an approved one wins, then the highest key, so every machine picks
-    /// the same.
+    /// time. At each number the candidates are those the control plane of
+    /// the moment signed. When this machine accepted one for that number
+    /// before (`pins`), only that one counts, so a former control plane
+    /// that signs another one later (with its key stolen, say) changes
+    /// nothing here; else the highest key and signature win, so every
+    /// machine seeing both picks the same.
     fn work_out(&self) -> View {
         let none = BTreeSet::new();
         let mut view = self.epoch(self.genesis_key(), &none, &none, 0);
-        let mut used: BTreeSet<String> = BTreeSet::new();
+        let mut chosen = Pins::new();
         loop {
             let next = view.seq + 1;
+            let pinned = self.pinned.get(&next);
             let best = self
                 .handovers
                 .iter()
                 .filter(|h| {
                     h.handover.seq == next
+                        && Some(h.signer) == view.control_plane
                         && view.machines.contains(&h.handover.subject)
                         && !view.revoked.contains(&h.handover.subject)
+                        && pinned.is_none_or(|id| *id == h.id())
                 })
-                .filter_map(|h| match &h.approval {
-                    None => (Some(h.signer) == view.control_plane).then_some((false, h, None)),
-                    Some(a) if h.signer == h.handover.subject => {
-                        approval_of(a, &h.handover.subject, |k| {
-                            view.clients.contains(k) && !view.gateways.contains(k)
-                        })
-                        .ok()
-                        .filter(|n| !used.contains(n))
-                        .map(|n| (true, h, Some(n)))
-                    }
-                    Some(_) => None,
-                })
-                .max_by_key(|(approved, h, _)| {
-                    (*approved, *h.handover.subject.as_bytes(), h.sig.to_bytes())
-                });
-            let Some((_, h, nonce)) = best else { break };
-            used.extend(nonce);
+                .max_by_key(|h| (*h.handover.subject.as_bytes(), h.sig.to_bytes()));
+            let Some(h) = best else { break };
+            chosen.insert(next, h.id());
             let sealed = h.handover.sealed.iter().cloned().collect();
             let excluded = h.handover.excluded.iter().cloned().collect();
             view = self.epoch(h.handover.subject, &sealed, &excluded, next);
         }
+        view.chosen = chosen;
         match view.seq {
             0 => self.legacy_view(),
             _ => view,
@@ -1046,6 +1006,7 @@ impl Fleet {
             counted,
             gateways: BTreeSet::new(),
             ruled: false,
+            chosen: Pins::new(),
         }
     }
 

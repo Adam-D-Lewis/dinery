@@ -81,6 +81,8 @@ async fn a_grant_of_the_owners_own_credential_survives_restarts_handovers_and_ru
             .await;
     assert!(!matches!(r, Response::Error { .. }), "{r:?}");
     let device = common::device::add_gateway(&f).await;
+    // The owner's own device: a gateway's key alone has the app's rights.
+    let owners_device = common::device::add(&f).await;
     let until = Instant::now() + Duration::from_secs(30);
     while matches!(
         as_person(&device, &f.worker.d, f.keys[1], ALICE, &Request::List).await,
@@ -107,8 +109,13 @@ async fn a_grant_of_the_owners_own_credential_survives_restarts_handovers_and_ru
     let own = format!("{}claude-work", dine::scope::tag(ALICE));
     // A sandbox a device started (the CLI, the orchestrator) with the
     // fleet's one owner's own credential, as on the machine that lost it.
-    let agent =
-        common::device::new_agent(&device, &f.worker.d, f.keys[1], &["--cred", &own, PROMPT]).await;
+    let agent = common::device::new_agent(
+        &owners_device,
+        &f.worker.d,
+        f.keys[1],
+        &["--cred", &own, PROMPT],
+    )
+    .await;
     wait_running(&f.worker.d, &agent).await;
     let held = vec![own.clone()];
     keeps(&f.worker.d, &agent, &held, "the start", || logs(&f)).await;

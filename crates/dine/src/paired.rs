@@ -36,12 +36,25 @@ pub struct PairedBy {
     by: BTreeMap<PublicKey, Approver>,
 }
 
+/// The control plane's database document that holds the record, so it
+/// moves with the control plane's state.
+pub const DOC: &str = "paired-by";
+
 impl PairedBy {
     pub fn load(path: &Path) -> PairedBy {
         let list: Vec<Entry> = std::fs::read(path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        PairedBy::from_list(list)
+    }
+
+    /// The record as `to_json` wrote it, from a database document.
+    pub fn from_value(v: serde_json::Value) -> PairedBy {
+        PairedBy::from_list(serde_json::from_value(v).unwrap_or_default())
+    }
+
+    fn from_list(list: Vec<Entry>) -> PairedBy {
         PairedBy {
             by: list
                 .into_iter()

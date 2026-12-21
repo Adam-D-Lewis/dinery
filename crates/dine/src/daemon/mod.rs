@@ -435,9 +435,13 @@ pub async fn run(
     };
     // The first machine gives a log from before handovers its first one:
     // from then on only the control plane adds devices or revokes keys.
-    if let Err(e) = fleet.migrate(&identity, now()) {
+    let holds_state = paths.data.join("state.db").exists();
+    if let Err(e) = fleet.migrate(&identity, holds_state, now()) {
         tracing::debug!("fleet handovers: {e}");
     }
+    // The handovers this machine accepted before: a different one for the
+    // same number, signed later, never counts here.
+    fleet.set_pins(access::load_pins(&paths.data));
     // A machine keeps the name the fleet knows it by, renamed or not.
     let name = fleet
         .members()
@@ -537,9 +541,19 @@ pub async fn run(
         branches: Mutex::default(),
         grants: Mutex::new(access::load_grants(&paths.data.join("grants.json"))),
         grants_path: paths.data.join("grants.json"),
-        paired_by: Mutex::new(crate::paired::PairedBy::load(
-            &paths.data.join("paired-by.json"),
-        )),
+        // On the control plane, in its database, so it moves with the role.
+        paired_by: Mutex::new(
+            db.as_ref()
+                .and_then(|db| {
+                    db.doc_get::<serde_json::Value>(crate::paired::DOC)
+                        .ok()
+                        .flatten()
+                })
+                .map(crate::paired::PairedBy::from_value)
+                .unwrap_or_else(|| {
+                    crate::paired::PairedBy::load(&paths.data.join("paired-by.json"))
+                }),
+        ),
         paired_by_path: paths.data.join("paired-by.json"),
         notify_limit: Mutex::new(notify::RateLimit::new(
             3,

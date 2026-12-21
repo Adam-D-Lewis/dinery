@@ -146,7 +146,7 @@ For a signed-in person, a request that names a sandbox (`attach`, `screen`, `sto
 
 ### Workers and the control plane
 
-One machine of the fleet is the control plane: it holds the fleet's state (credentials, profile, schedules, workflows, connectors, notifications, voice settings). On a worker, those requests (`for_control_plane` in `daemon/control.rs`, and `revoke`) are passed on to the control plane inside `to_control_plane`, which checks them again with the asker's rights. One that changes anything must carry its asker's signature (`proof`, below): the control plane takes the signer as the asker, whoever the worker says asked, and refuses it without one. Only reads, a person's sign-in picture and learned memory go unsigned. `machine` must be the key of the worker's own connection.
+One machine of the fleet is the control plane: it holds the fleet's state (credentials, profile, schedules, workflows, connectors, notifications, voice settings). On a worker, those requests (`for_control_plane` in `daemon/control.rs`, and `revoke`) are passed on to the control plane inside `to_control_plane`, which checks them again with the asker's rights. Each must carry its asker's signature (`proof`, below): the control plane takes the signer as the asker, whoever the worker says asked, and refuses it without one; a change's signature is taken once, a read's again while fresh. Only a person's sign-in picture and learned memory go unsigned. A sign-in gateway's signature with no person named has LanOpen's rights. `machine` must be the key of the worker's own connection.
 
 ### Signed requests (the grant ledger)
 
@@ -154,7 +154,7 @@ A worker never holds the fleet's credentials. The control plane keeps a grant le
 
 The main proof is a device's signature on the request that asked for the grant:
 
-- `SIGNED_OPS` (`dine-proto/src/control.rs`) = `new`, `update_policy`, `chrome_profile_sign_in`, `db_test`, and every request that changes the fleet's state on the control plane (credentials and their hosts, connectors, the profile and people, schedules, workflows, notification, mail and voice settings), plus `pair_decide`, `revoke` and `control_plane_set`. The CLI signs them with its device key on a worker.
+- `SIGNED_OPS` (`dine-proto/src/control.rs`) = `new`, `update_policy`, `chrome_profile_sign_in`, `db_test`, and every request a worker passes on to the control plane (reads of its state and changes to it: credentials and their hosts, connectors, the profile and people, schedules, workflows, notification, mail and voice settings), plus `net_audit`, `pair_decide` and `revoke`. The CLI signs them with its device key on a worker.
 - Before sending one of these, a device calls `sign_request`. It removes any `signed` field, writes the request in canonical form (JSON with every object's keys sorted), and signs with Ed25519 the bytes of `signed_message`:
 
   ```
@@ -442,7 +442,7 @@ The orchestrator itself speaks through its sandbox (`dine say`, `dine ask`, `fro
 | `relay_reach` | `host` | `ok` | local | `dine relay check` |
 | `machine_settings_get` | none | `machine_settings {settings}` | all | `dine machine show` |
 | `machine_settings_set` | `settings: MachineSettings` | `machine_settings` | shared | `dine machine set` |
-| `control_plane_set` | `to` (optional: the machine taking over, on the control plane) | `ok` | local | `dine machine set --control-plane [--to MACHINE]` |
+| `control_plane_set` | `to`: the machine taking over | `ok` | local, on the control plane | `dine machine set --control-plane --to MACHINE` |
 | `control_plane_status` | none | `control_plane_status {status}` | all +machine | `dine machine check` |
 | `grant_ledger` | none | `grant_ledger {ledger}` | local | `dine machine grants` |
 | `conflict_list` | none | `conflicts {conflicts}` | all | |

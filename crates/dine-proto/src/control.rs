@@ -200,10 +200,40 @@ pub const SIGNED_OPS: &[&str] = &[
     "conflict_dismiss",
     // Every machine's network audit log, read through one of them.
     "net_audit",
-    // Who is in the fleet, and which machine holds its state.
+    // What a worker reads of the fleet's state on the control plane.
+    "transcript_list",
+    "transcript_get",
+    "transcript_read",
+    "cred_list",
+    "cred_check",
+    "ssh_use_list",
+    "github_repos",
+    "github_feed",
+    "github_pull",
+    "github_usage",
+    "chrome_profile_list",
+    "chrome_profile_save",
+    "connector_list",
+    "aws_connect_status",
+    "azure_app_list",
+    "azure_setup_status",
+    "azure_connect_status",
+    "profile_get",
+    "profile_blob",
+    "profile_upload",
+    "schedule_list",
+    "agent_def_list",
+    "notify_get",
+    "smtp_test",
+    "voice_get",
+    "avatar",
+    "user_avatar",
+    "conflict_list",
+    "propose",
+    "machine_settings_set",
+    // Who is in the fleet.
     "pair_decide",
     "revoke",
-    "control_plane_set",
 ];
 
 /// The key a signed request's signature sits under, beside `op`.

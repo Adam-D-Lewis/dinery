@@ -150,8 +150,9 @@ async fn a_worker_restart_leaves_sandboxes_holding_the_fleets_and_a_persons_cred
     }
     // One a device started (the CLI signed in as one, the orchestrator's
     // `dine new`): no one person's, holding the fleet's one owner's own.
+    let device = common::device::add(&f).await;
     let by_device = common::device::new_agent(
-        &gateway,
+        &device,
         &f.worker.d,
         f.keys[1],
         &[WIDGET, PROMPT, "--agent", "claude", "--cred", &own],
