@@ -144,6 +144,25 @@ function faults() {
 		if (r.width > 0 && (r.right > innerWidth - 8 || r.left < 8)) bad.push(`an icon in ${name(e.parentElement)} comes within 8px of the window's side`);
 	}
 
+	// Text cut by a box around it that hides overflow (not a pane that scrolls). An ellipsis shows only where the box
+	// holding the text is the one that cuts it; a box further out cuts it bare.
+	for (const e of all.filter(ownText)) {
+		const range = document.createRange();
+		range.selectNodeContents(e);
+		const t = range.getBoundingClientRect();
+		if (t.width === 0) continue;
+		for (let x = e; x && x !== root; x = x.parentElement) {
+			const cs = getComputedStyle(x);
+			if (!/hidden|clip|auto|scroll/.test(cs.overflowX + cs.overflowY)) continue;
+			if (x !== e && /auto|scroll/.test(cs.overflowY)) break;
+			const c = x.getBoundingClientRect();
+			const out = Math.max(c.left - t.left, t.right - c.right, c.top - t.top, t.bottom - c.bottom);
+			if (out <= 1) continue;
+			if (!(x === e && cs.textOverflow === "ellipsis")) bad.push(`${name(e)} is cut ${px(out)}px by ${x === e ? "its own box" : name(x)} with no ellipsis`);
+			break;
+		}
+	}
+
 	// Clipped or spilling text.
 	for (const e of all.filter(ownText)) {
 		const cs = getComputedStyle(e);

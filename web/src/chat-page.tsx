@@ -17,7 +17,7 @@ import { AgentField, usePresets } from "./agent-fields";
 import { appLink, approve, connectionNote, sendOutcome, strayLink, cardOf, mergeItems, settleSent, signInAccounts, switchAccount, typingOf, workspaceOfAgent, type Fleet, type Part, type Sent } from "./chat-model";
 import { fileLabel, splitFiles, suggestionOf, timeBreaks, unseenCount, welcomeOf } from "./chat-compose";
 import { ChatComposer, type ComposerAction } from "./chat-composer";
-import { Combobox, type Option } from "./combobox";
+import { Chevron, Combobox, type Option } from "./combobox";
 import { useCreds } from "./cred-name";
 import { credLabel } from "./cred-identity";
 import { TagBadges } from "./tag-badges";
@@ -300,7 +300,7 @@ export function ChatPage({ dine }: { dine: Dine }) {
 									</p>
 								)}
 								<div class={i.id > firstSeen.current ? "chat-new" : undefined}>
-									<ChatRow dine={dine} cp={cp} item={i} fleet={fleet} find={find} />
+									<ChatRow dine={dine} cp={cp} item={i} fleet={fleet} find={find} away={away} />
 								</div>
 							</Fragment>
 						))}
@@ -310,7 +310,7 @@ export function ChatPage({ dine }: { dine: Dine }) {
 								text={m.text}
 								state={
 									m.error || m.again
-										? { error: m.error ?? `${cp.name} is not answering.`, waiting: !m.error, retry: () => retry(m), drop: () => chat.setSent((s) => s.filter((x) => x.key !== m.key)) }
+										? { error: m.error ?? `reconnecting to ${cp.name}.`, waiting: !m.error, retry: () => retry(m), drop: () => chat.setSent((s) => s.filter((x) => x.key !== m.key)) }
 										: "sending"
 								}
 							/>
@@ -402,8 +402,8 @@ function OwnerMessage({ text, state }: { text: string; state?: "sending" | NotSe
 }
 
 /** One item: a message, a note from dine, or a proposal card. */
-function ChatRow({ dine, cp, item, fleet, find }: { dine: Dine; cp: MachineInfo; item: ChatItem; fleet: Fleet; find: FindRow }) {
-	if (item.proposal) return <ProposalCard dine={dine} cp={cp} item={item} fleet={fleet} />;
+function ChatRow({ dine, cp, item, fleet, find, away }: { dine: Dine; cp: MachineInfo; item: ChatItem; fleet: Fleet; find: FindRow; away: string | null }) {
+	if (item.proposal) return <ProposalCard dine={dine} cp={cp} item={item} fleet={fleet} away={away} />;
 	if (item.from === "dine")
 		return (
 			<div class="chat-row from-dine">
@@ -539,7 +539,8 @@ function decisionWords(d: Decision | undefined): { text: string; tone: string } 
 }
 
 /** A proposal, shown from its fields alone; Approve sends its request with the owner's own rights. */
-function ProposalCard({ dine, cp, item, fleet }: { dine: Dine; cp: MachineInfo; item: ChatItem; fleet: Fleet }) {
+/** `away`: the control plane is not answering, so a decision could not be claimed: the buttons wait, saying why. */
+function ProposalCard({ dine, cp, item, fleet, away }: { dine: Dine; cp: MachineInfo; item: ChatItem; fleet: Fleet; away: string | null }) {
 	const p = item.proposal!;
 	const card = cardOf(p, fleet);
 	const [busy, setBusy] = useState<"approve" | "decline" | null>(null);
@@ -594,10 +595,10 @@ function ProposalCard({ dine, cp, item, fleet }: { dine: Dine; cp: MachineInfo; 
 				)}
 				{pending ? (
 					<div class="chat-card-actions">
-						<Button class="btn-primary" busy={busy === "approve"} disabled={busy !== null} onClick={() => void decide(true)}>
+						<Button class="btn-primary" busy={busy === "approve"} disabled={busy !== null || away !== null} why={away} onClick={() => void decide(true)}>
 							Approve
 						</Button>
-						<Button busy={busy === "decline"} disabled={busy !== null} onClick={() => void decide(false)}>
+						<Button busy={busy === "decline"} disabled={busy !== null || away !== null} why={away} onClick={() => void decide(false)}>
 							Decline
 						</Button>
 					</div>
@@ -694,22 +695,25 @@ function OrchestratorHead({ dine, cp, orch, row, away }: { dine: Dine; cp: Machi
 				{row && <ModelSwitch dine={dine} row={row} />}
 				{accounts.length > 0 ? (
 				<Combobox
-					class="chat-account"
+					class="mp-switch chat-account"
 					label="The account it signs in with"
 					value={current ? accountId(current) : ""}
 					disabled={busy}
 					options={accounts.map((c) => ({ value: accountId(c), label: credLabel(c).title, detail: accountId(c), badges: c.tags }))}
 					onChange={(v) => void change(v)}
 				>
-					<Icon.key size={14} />
-					<span class="chat-account-name">{current ? credLabel(current).title : "No account"}</span>
-					{/* A phone has room for the account's own short name: its tag, else its id. */}
-					<span class="chat-account-short">{current ? (current.tags?.[0] ?? accountId(current)) : "None"}</span>
-					<Icon.chevronDown size={14} />
+					{/* As the model switch beside it draws its choice (model-picker.tsx Chosen): a 12px mark, the name, the
+					    dropdown's chevron. A phone has room for the account's short name: its tag, else its id. */}
+					<span class="mp-chosen">
+						<Icon.key size={12} />
+						<span class="chat-account-name">{current ? credLabel(current).title : "No account"}</span>
+						<span class="chat-account-short">{current ? (current.tags?.[0] ?? accountId(current)) : "None"}</span>
+						<Chevron />
+					</span>
 				</Combobox>
 			) : (
 				<span class="chat-account is-none" title="It signs in inside its terminal">
-					<Icon.key size={14} />
+					<Icon.key size={12} />
 					No stored account
 				</span>
 			)}

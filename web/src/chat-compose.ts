@@ -69,6 +69,11 @@ export function suggestionOf(c: { needs: number; working: number }): string {
 	return "status?";
 }
 
+/** Whether the box holds only an action's word being typed ("/sta"): nothing to send yet. */
+export function commandOnly(draft: string): boolean {
+	return /^\/\S*$/.test(draft);
+}
+
 /** A menu's word being typed: "/" for an action at the start of the box, "@" for an agent after a space. */
 export interface Token {
 	kind: "/" | "@";

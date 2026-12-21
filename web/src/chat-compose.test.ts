@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyPick, enterAction, fileLabel, isWall, primaryButton, splitFiles, suggestionOf, timeBreaks, tokenAt, unseenCount, welcomeOf, withFiles } from "./chat-compose.ts";
+import { applyPick, commandOnly, enterAction, fileLabel, isWall, primaryButton, splitFiles, suggestionOf, timeBreaks, tokenAt, unseenCount, welcomeOf, withFiles } from "./chat-compose.ts";
 import type { ChatItem } from "./types";
 
 const key = (over: Partial<{ key: string; shiftKey: boolean; isComposing: boolean; keyCode: number }> = {}) => ({ key: "Enter", shiftKey: false, isComposing: false, keyCode: 13, ...over });
@@ -106,4 +106,12 @@ test("an attached file is shown by the name it was sent with, without the time d
 	assert.equal(fileLabel("/home/dine/uploads/1797807902977-notes.txt"), "notes.txt");
 	assert.equal(fileLabel("/home/dine/uploads/1797807902977-2024-report.pdf"), "2024-report.pdf");
 	assert.equal(fileLabel("/srv/plain.txt"), "plain.txt");
+});
+
+test("a box holding only an action being typed has nothing to send yet", () => {
+	assert.equal(commandOnly("/"), true);
+	assert.equal(commandOnly("/sta"), true);
+	assert.equal(commandOnly("/status now"), false);
+	assert.equal(commandOnly("see a/b"), false);
+	assert.equal(commandOnly("status?"), false);
 });

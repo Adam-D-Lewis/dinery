@@ -15,7 +15,7 @@ import { filesOf, sizeText, uploadFiles, type Outgoing } from "./files";
 import { OptionRow, type Option } from "./combobox";
 import { filterOptions, moveTo } from "./combobox-view";
 import { outgoing } from "./chat-model";
-import { applyPick, enterAction, isWall, primaryButton, tokenAt, withFiles } from "./chat-compose";
+import { applyPick, commandOnly, enterAction, isWall, primaryButton, tokenAt, withFiles } from "./chat-compose";
 import { useOnRouteChange } from "./route-change";
 import { Button, Icon, Kbd, useMedia } from "./ui";
 import type { MachineInfo } from "./types";
@@ -124,6 +124,8 @@ export function ChatComposer({
 	const [active, setActive] = useState(0);
 	const [plus, setPlus] = useState(false);
 	const [recording, setRecording] = useState(false);
+	// The words scrolled down inside the box: their top edge fades, a cue that more lies above.
+	const [scrolled, setScrolled] = useState(false);
 	const touch = useMedia("(pointer: coarse)");
 	const wrap = useRef<HTMLDivElement>(null);
 	const boxWrap = useRef<HTMLDivElement>(null);
@@ -159,7 +161,8 @@ export function ChatComposer({
 	const dragging = useFileDrop(dropOn, (f) => void add(f));
 
 	const uploading = files.some((f) => f.path === null && f.error === null);
-	const typed = outgoing(draft) !== null;
+	// "/sta" is an action being picked, not words to send.
+	const typed = outgoing(draft) !== null && !commandOnly(draft);
 	const button = primaryButton({ typed, files: files.filter((f) => f.error === null).length, uploading, working });
 
 	// Where a list opens: on the side of the box with more room, never over the page's head, as tall as that room allows.
@@ -342,7 +345,7 @@ export function ChatComposer({
 			)}
 			<Dictate
 				dine={dine}
-				class={`chat-box${files.length > 0 ? " has-files" : ""}`}
+				class={`chat-box${files.length > 0 ? " has-files" : ""}${scrolled ? " is-scrolled" : ""}`}
 				onValue={setDraft}
 				onSend={submit}
 				onRecording={setRecording}
@@ -392,6 +395,7 @@ export function ChatComposer({
 					onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
 					onKeyDown={onKeyDown}
 					onPaste={onPaste}
+					onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
 				/>
 				{/* Only while Tab would take something: an idle orchestrator, an empty box. */}
 				{draft === "" && !touch && !recording && !working && !away && (
