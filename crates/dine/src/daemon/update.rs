@@ -63,21 +63,36 @@ impl Daemon {
         v
     }
 
-    /// Keeps what another machine knows of the fleet's updates, for the
-    /// fleet's machines only.
-    pub(super) fn merge_updates(&self, incoming: Option<Vec<UpdateRecord>>) {
-        let Some(incoming) = incoming else { return };
-        let members = self.fleet.lock().unwrap().members().machines;
-        let incoming = incoming
-            .into_iter()
-            .filter(|r| members.keys().any(|k| k.to_string() == r.machine))
-            .collect();
+    /// Keeps the update record of `sender`, the fleet machine this sync
+    /// came from (`coord::merge`): never one it passes on for another.
+    pub(super) fn merge_updates(
+        &self,
+        incoming: Option<Vec<UpdateRecord>>,
+        sender: Option<&iroh::PublicKey>,
+    ) {
+        let (Some(incoming), Some(sender)) = (incoming, sender) else {
+            return;
+        };
+        if !self.fleet.lock().unwrap().members().machines.contains_key(sender) {
+            return;
+        }
         let me = self.identity.public().to_string();
-        coord::merge(&mut self.updates.lock().unwrap(), &me, incoming);
+        coord::merge(
+            &mut self.updates.lock().unwrap(),
+            &me,
+            &sender.to_string(),
+            incoming,
+            now(),
+        );
     }
 
+    /// The fleet's current machines' records: a machine removed or revoked
+    /// since holds no one back.
     fn others(&self) -> Vec<UpdateRecord> {
-        self.updates.lock().unwrap().values().cloned().collect()
+        let members = self.fleet.lock().unwrap().members().machines;
+        let mut updates = self.updates.lock().unwrap();
+        updates.retain(|id, _| members.keys().any(|k| k.to_string() == *id));
+        updates.values().cloned().collect()
     }
 
     fn machine_called(&self, id: &str) -> String {
@@ -123,20 +138,49 @@ impl Daemon {
         s: UpdateSettings,
         p: &Principal,
     ) -> anyhow::Result<Response> {
+        let before = self.update_settings();
         if *p != Principal::Owner {
-            update::device_may_set(&self.update_settings(), &s).map_err(anyhow::Error::msg)?;
+            update::device_may_set(&before, &s).map_err(anyhow::Error::msg)?;
         }
         let s = update::check_settings(s).map_err(anyhow::Error::msg)?;
         update::save_settings(&self.data_dir, &s)?;
+        self.update_settings_changed(&before, &s, p);
         self.update_wake.notify_one();
         Ok(self.update_reply())
     }
 
-    pub(super) fn pause_updates(&self, paused: bool) -> anyhow::Result<Response> {
-        let mut s = self.update_settings();
-        s.paused = paused;
+    pub(super) fn pause_updates(&self, paused: bool, p: &Principal) -> anyhow::Result<Response> {
+        let before = self.update_settings();
+        let s = UpdateSettings {
+            paused,
+            ..before.clone()
+        };
         update::save_settings(&self.data_dir, &s)?;
+        self.update_settings_changed(&before, &s, p);
         Ok(self.update_reply())
+    }
+
+    /// Tells the owner when anyone but the owner at the machine changed its
+    /// update settings, so a change they did not make is seen.
+    fn update_settings_changed(&self, before: &UpdateSettings, after: &UpdateSettings, p: &Principal) {
+        use dine_proto::notify::EventKind;
+        if *p == Principal::Owner || before == after {
+            return;
+        }
+        let what = match (before.enabled != after.enabled, before.paused != after.paused) {
+            (true, _) => "turned self-update on",
+            (_, true) => "resumed self-update",
+            _ => "changed its update settings",
+        };
+        let me = self.identity.public().to_string();
+        let n = self.notice_now(
+            format!("update-settings:{me}:{}", now()),
+            EventKind::Message,
+            format!("A device {what} on {}", self.name()),
+            format!("By {p:?}. If you did not, revoke that device."),
+            format!("/h/{me}"),
+        );
+        self.notice(n, crate::notify::Audience::Owners);
     }
 
     /// `dine update --now`: one check, then the status.

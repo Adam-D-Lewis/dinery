@@ -215,9 +215,10 @@ function MachineUpdate({ dine, m }: { dine: Dine; m: MachineState }) {
 			}
 			actions={
 				<>
-					{status.settings.enabled ? (
-						<Button class="btn-quiet" busy={busy} disabled={busy} aria-label={`${status.settings.paused ? "Resume" : "Pause"} updates of ${m.machine.name}`} onClick={() => void run({ op: "update_pause", paused: !status.settings.paused })} icon={status.settings.paused ? Icon.play : Icon.stop}>
-							{status.settings.paused ? "Resume" : "Pause"}
+					{/* A device may resume updates, never pause them: that is the owner's at the machine. */}
+					{status.settings.enabled && status.settings.paused ? (
+						<Button class="btn-quiet" busy={busy} disabled={busy} aria-label={`Resume updates of ${m.machine.name}`} onClick={() => void run({ op: "update_pause", paused: false })} icon={Icon.play}>
+							Resume
 						</Button>
 					) : (
 						<span class="srow-slot" aria-hidden="true" />

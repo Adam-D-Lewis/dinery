@@ -453,8 +453,8 @@ The orchestrator itself speaks through its sandbox (`dine say`, `dine ask`, `fro
 | op | fields | response | who | CLI |
 |---|---|---|---|---|
 | `update_status` | none | `update {status}` | all | `dine update` |
-| `update_set` | `settings: UpdateSettings` | `update` | shared; `cred`, `repo` and `api`: local | `dine update --enable/--disable/--channel/--every/...` |
-| `update_pause` | `paused: bool` | `update` | shared | `dine update --pause/--resume` |
+| `update_set` | `settings: UpdateSettings` | `update` | shared, but only turning `enabled` on or `paused` off; any other change: local | `dine update --enable/--disable/--channel/--every/...` |
+| `update_pause` | `paused: bool` | `update` | shared for `paused: false`; `paused: true`: local | `dine update --pause/--resume` |
 | `update_now` | none | `update` (after the check) | shared | `dine update --now` |
 
 ### 5.15 Wrapper

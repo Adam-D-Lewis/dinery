@@ -241,6 +241,53 @@ fn an_update_waits_for_typing_to_pause_but_not_forever() {
     );
 }
 
+/// A machine's update record is taken only from that machine itself: one
+/// fleet machine cannot speak for another (and stop its updates for good).
+#[test]
+fn forged_record_for_another_machine_is_ignored() {
+    let now = 1000;
+    let mut forged = claiming("x", now);
+    forged.at = u64::MAX;
+    forged.claim.as_mut().unwrap().until = u64::MAX;
+    let own = claiming("y", now);
+    let mut known = std::collections::BTreeMap::new();
+    coord::merge(&mut known, "me", "y", vec![forged, own.clone()], now);
+    assert_eq!(known.keys().collect::<Vec<_>>(), ["y"], "{known:?}");
+    // Nor can a machine's own record be dated ahead, to outrank its next.
+    let mut ahead = claiming("y", now);
+    ahead.at = now + 3600;
+    coord::merge(&mut known, "me", "y", vec![ahead], now);
+    assert_eq!(known["y"], own);
+}
+
+/// However long a machine says its update takes, its claim holds the others
+/// back for one lease at most, and a claim or update dated in the future
+/// holds no one.
+#[test]
+fn claim_longer_than_lease_expires_at_lease() {
+    let now = 10_000;
+    let mut b = claiming("b", now);
+    b.claim.as_mut().unwrap().until = u64::MAX;
+    assert!(coord::blocker("a", std::slice::from_ref(&b), now + coord::LEASE - 1).is_some());
+    assert_eq!(coord::blocker("a", std::slice::from_ref(&b), now + coord::LEASE), None);
+    assert_eq!(coord::first_claim(std::slice::from_ref(&b), now + coord::LEASE), None);
+    assert_eq!(coord::blocker("a", std::slice::from_ref(&b), now + 100 * 365 * 86_400), None);
+
+    let mut future = claiming("b", now);
+    future.claim.as_mut().unwrap().since = u64::MAX - 10;
+    future.claim.as_mut().unwrap().until = u64::MAX;
+    assert_eq!(coord::blocker("a", std::slice::from_ref(&future), now), None);
+    let mut settled = claiming("b", 0);
+    settled.claim = None;
+    settled.last = Some(UpdateEvent {
+        at: u64::MAX,
+        build: build(COMMIT, 2),
+        ok: true,
+        detail: "installed".into(),
+    });
+    assert_eq!(coord::blocker("a", &[settled], now), None);
+}
+
 #[test]
 fn of_two_machines_that_claimed_at_once_only_the_first_goes_ahead() {
     let records = [claiming("b", 500), claiming("a", 501)];
@@ -263,8 +310,8 @@ fn a_build_that_failed_on_any_machine_is_installed_on_none() {
 #[test]
 fn the_newest_record_of_each_machine_is_kept() {
     let mut known = std::collections::BTreeMap::new();
-    coord::merge(&mut known, "me", vec![claiming("b", 10)]);
-    coord::merge(&mut known, "me", vec![claiming("b", 5), claiming("me", 99)]);
+    coord::merge(&mut known, "me", "b", vec![claiming("b", 10)], 100);
+    coord::merge(&mut known, "me", "b", vec![claiming("b", 5), claiming("me", 99)], 100);
     assert_eq!(
         known.len(),
         1,
@@ -1003,28 +1050,52 @@ fn an_install_gap_or_typing_wait_under_a_minute_is_refused() {
     assert!(e.contains("at least a minute"), "{e}");
 }
 
-/// A device (`dine update --enable --on <machine>`) turns self-update on or
-/// off and sets how often it runs, but the token, repository and API that
-/// builds are read with stay the owner's at the machine: a stolen phone must
-/// not send the token elsewhere.
+/// A device (`dine update --enable --on <machine>`) may turn self-update on
+/// and resume it, which install only signed builds, but nothing else: not
+/// off, not paused, not another channel or a longer wait (each would stop
+/// or delay fixes, and a stolen phone's change would outlive its
+/// revocation), and not the token, repository or API builds are read with.
 #[test]
-fn a_device_may_turn_updates_on_but_not_change_where_builds_come_from() {
+fn a_device_may_turn_updates_on_but_never_off_or_elsewhere() {
     use dine_proto::update::{Channel, UpdateSettings};
     let now = UpdateSettings {
         cred: Some("dine-releases".into()),
+        enabled: false,
+        paused: true,
         ..UpdateSettings::default()
     };
     let on = UpdateSettings {
         enabled: true,
-        channel: Channel::Stable,
-        interval_secs: 600,
-        min_gap_secs: 600,
-        max_wait_secs: 600,
-        paused: true,
+        paused: false,
         ..now.clone()
     };
     assert_eq!(dine::update::device_may_set(&now, &on), Ok(()));
+    assert_eq!(dine::update::device_may_set(&now, &now), Ok(()));
     for other in [
+        UpdateSettings {
+            enabled: false,
+            ..on.clone()
+        },
+        UpdateSettings {
+            paused: true,
+            ..on.clone()
+        },
+        UpdateSettings {
+            channel: Channel::Stable,
+            ..on.clone()
+        },
+        UpdateSettings {
+            interval_secs: 3600,
+            ..on.clone()
+        },
+        UpdateSettings {
+            min_gap_secs: 3600,
+            ..on.clone()
+        },
+        UpdateSettings {
+            max_wait_secs: 3600,
+            ..on.clone()
+        },
         UpdateSettings {
             cred: Some("github".into()),
             ..on.clone()
@@ -1042,7 +1113,7 @@ fn a_device_may_turn_updates_on_but_not_change_where_builds_come_from() {
             ..on.clone()
         },
     ] {
-        let e = dine::update::device_may_set(&now, &other).unwrap_err();
+        let e = dine::update::device_may_set(&on, &other).unwrap_err();
         assert!(e.contains("at the machine"), "{e}");
     }
 }

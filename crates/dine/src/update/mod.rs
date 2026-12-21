@@ -62,14 +62,22 @@ pub fn save_settings(data: &Path, s: &UpdateSettings) -> std::io::Result<()> {
     crate::fsutil::write_private(&data.join(SETTINGS_FILE), &serde_json::to_vec_pretty(s)?)
 }
 
-/// Whether a device may change `now` into `new`: everything but the
-/// credential that reads the builds, the repository and the API it is sent
-/// to, which stay the owner's at the machine.
+/// Whether a device may change `now` into `new`: only turning updates on
+/// and resuming them, which install nothing but signed builds. Turning them
+/// off, pausing them, the channel, the timings (each would stop or delay
+/// fixes, and a stolen device's change would outlive its revocation), and
+/// the credential, repository and API builds are read with stay the
+/// owner's at the machine.
 pub fn device_may_set(now: &UpdateSettings, new: &UpdateSettings) -> Result<(), String> {
-    if (&now.cred, &now.repo, &now.api) == (&new.cred, &new.repo, &new.api) {
+    let allowed = UpdateSettings {
+        enabled: now.enabled || new.enabled,
+        paused: now.paused && new.paused,
+        ..now.clone()
+    };
+    if *new == allowed {
         Ok(())
     } else {
-        Err("the update credential, repository and API are set only at the machine".into())
+        Err("a device may only turn updates on or resume them; turning them off, pausing them and the other update settings are set at the machine".into())
     }
 }
 

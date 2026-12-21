@@ -287,7 +287,7 @@ impl Daemon {
     ) -> anyhow::Result<Response> {
         self.merge_fleet(&Fleet::from_json(theirs)?)?;
         self.merge_schedule_sync(schedules);
-        self.merge_updates(updates);
+        self.merge_updates(updates, from.as_ref());
         let sender = from.and_then(|k| {
             let (name, relay) = self.fleet.lock().unwrap().members().machines.remove(&k)?;
             Some(MachineInfo {
@@ -412,7 +412,7 @@ impl Daemon {
                 ..
             } => {
                 self.merge_schedule_sync(schedules);
-                self.merge_updates(updates);
+                self.merge_updates(updates, m.id.parse().ok().as_ref());
                 if self.is_from_control_plane(m) {
                     self.cp_profile_head(profile_head, m.clone());
                 }

@@ -470,6 +470,8 @@ fn owners_and_clients_control_agents_but_never_send_sign_in_or_fleet_requests() 
                     // Runs a program on the machine with real secrets.
                     | Request::CredPluginInstall { .. }
                     | Request::CredPluginRemove { .. }
+                    // Would stop fixes from installing.
+                    | Request::UpdatePause { paused: true }
             );
             let expected = !only_for_others && (!owner_only || p == Principal::Owner);
             assert_eq!(authorize(&p, &r, 0), expected, "{p:?} {r:?}");
@@ -645,6 +647,7 @@ fn lan_open_has_a_devices_rights_and_no_owner_only_action() {
                 | Request::NotifyRelay { .. }
                 | Request::CredPluginInstall { .. }
                 | Request::CredPluginRemove { .. }
+                | Request::UpdatePause { paused: true }
                 | Request::UpdatePolicy {
                     change: dine_proto::PolicyChange::Mount { .. },
                     ..
@@ -972,4 +975,23 @@ fn only_owners_and_devices_let_a_new_device_in_and_a_new_one_may_only_ask() {
     for r in every_request() {
         assert!(!authorize(&newcomer, &r, 0), "newcomer must not {r:?}");
     }
+}
+
+/// Update settings are the owner's at the machine (docs/security.md): a
+/// device, a person signed in through the LAN proxy or the owner's role may
+/// resume updates and check now, which only install signed builds, but not
+/// pause them, so a stolen phone cannot stop fixes from installing.
+#[test]
+fn a_device_may_resume_updates_but_never_pause_them() {
+    let pause = Request::UpdatePause { paused: true };
+    let resume = Request::UpdatePause { paused: false };
+    for p in [
+        Principal::Client(SecretKey::generate().public()),
+        Principal::LanOpen,
+    ] {
+        assert!(!authorize(&p, &pause, 0), "{p:?} paused updates");
+        assert!(authorize(&p, &resume, 0), "{p:?} could not resume");
+        assert!(authorize(&p, &Request::UpdateNow, 0), "{p:?} could not check now");
+    }
+    assert!(authorize(&Principal::Owner, &pause, 0));
 }

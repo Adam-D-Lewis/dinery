@@ -406,11 +406,12 @@ pub fn authorize(p: &Principal, r: &Request, now: u64) -> bool {
             Principal::Client(_) | Principal::LanOpen,
             Join { .. } | CreateInvite | AddClient { .. },
         ) => false,
-        // Update settings name the credential that reads the builds and
-        // where it is sent. A device may change the rest (on, off, how
-        // often), not those (`update::device_may_set`). Pausing, resuming
-        // and checking now install nothing unsigned: every device may.
+        // Update settings are the owner's at the machine: a device may only
+        // turn updates on (`update::device_may_set`), resume them and check
+        // now, which install nothing unsigned. Pausing would stop fixes
+        // from installing, and outlive the device's revocation.
         (Principal::Owner | Principal::Client(_) | Principal::LanOpen, UpdateSet { .. }) => true,
+        (Principal::Client(_) | Principal::LanOpen, UpdatePause { paused: true }) => false,
         // Where every machine and device of the fleet connects: a stolen
         // phone must not move the fleet onto a relay of its choosing.
         (Principal::Owner, SetRelay { .. } | RelayReach { .. }) => true,

@@ -1549,7 +1549,7 @@ impl Daemon {
             }
             Request::UpdateStatus => self.update_reply(),
             Request::UpdateSet { settings } => self.set_update_settings(settings, p)?,
-            Request::UpdatePause { paused } => self.pause_updates(paused)?,
+            Request::UpdatePause { paused } => self.pause_updates(paused, p)?,
             Request::UpdateNow => self.update_now().await,
             Request::CredAdd {
                 name,

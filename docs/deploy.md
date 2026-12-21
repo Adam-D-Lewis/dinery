@@ -99,7 +99,7 @@ A new build's sandbox base image, when its recipe changed, is built in the backg
 | `dine update` or `dine update --status` | What the machine runs, the last check and what it found, what it is waiting for, its update history, and the other machines. |
 | `dine update --now` | Checks now and, if a newer build is available and no other machine is updating, starts installing it, even when paused. |
 | `dine update --pause` / `--resume` | Keeps checking but installs nothing, or starts installing again. |
-| `dine update --enable` / `--disable` | Turns self-update on or off. Off by default. From another computer: `dine update --enable --on <machine>`; `--cred` and `--repo` only at the machine. |
+| `dine update --enable` / `--disable` | Turns self-update on or off. Off by default. From another computer only `dine update --enable --on <machine>` (a device may turn updates on and resume them, never off or paused); everything else only at the machine. |
 | `dine update --channel edge\|stable` | Every passing commit on `main`, or tagged releases only. Switching from edge to stable installs nothing until a stable build is newer than the running one. |
 | `dine update --every 2m` | How often to check (default 2 min, at least once a minute). |
 | `dine update --gap 2m` | The least time between two updates of this machine (default 2 min, 1 min to 1 h). |
@@ -107,7 +107,7 @@ A new build's sandbox base image, when its recipe changed, is built in the backg
 | `dine update --cred NAME` | The stored credential whose value is the GitHub token that reads the releases (`none` for a public repository). |
 | `dine update --repo owner/name` | Where the releases are (default `aktech/dinery`). |
 
-The settings are in `~/.local/share/dine/update.json`, the history in `update-state.json` next to it. Settings > Machines shows each machine's update line, with Pause/Resume and Check now. Changing the settings is for the owner at the machine only, since they name a credential and where it is sent. Pausing, resuming and checking now are open to every device, as they can only install signed builds.
+The settings are in `~/.local/share/dine/update.json`, the history in `update-state.json` next to it. Settings > Machines shows each machine's update line, with Check now, and Resume when the machine's updates are paused. Changing the settings, pausing and turning updates off are for the owner at the machine only: the settings name a credential and where it is sent, and a lost device must not be able to stop fixes from installing. A device may turn updates on, resume them and check now, which can only install signed builds; each such change is sent to the owner as a message.
 
 ## Turning it on for the existing fleet
 
