@@ -294,7 +294,7 @@ async fn secrets_are_masked_before_a_transcript_is_stored() {
         &line(
             "user",
             serde_json::json!(
-                "use api_key=abcdef0123456789 and ghp_abcdefghijklmnopqrstuvwxyz0123 and placeholder-test-value"
+                "use api_key=k-0123456789abcdef and ghp_abcdefghijklmnopqrstuvwxyz0123 and placeholder-test-value"
             ),
         ),
     );
@@ -313,7 +313,7 @@ async fn secrets_are_masked_before_a_transcript_is_stored() {
     for bytes in [raw, chat] {
         let s = String::from_utf8_lossy(&bytes);
         for secret in [
-            "abcdef0123456789",
+            "k-0123456789abcdef",
             "abcdefghijklmnopqrstuvwxyz0123",
             "placeholder-test-value",
         ] {
