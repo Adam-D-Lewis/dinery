@@ -112,17 +112,6 @@ export function slugId(name: string, taken: string[]): string {
 	return id;
 }
 
-/** Pi's extra models from a machine's models.json, as `provider/model`. */
-export function piModels(json: string | undefined): string[] {
-	if (!json) return [];
-	try {
-		const providers = (JSON.parse(json) as { providers?: Record<string, { models?: { id?: unknown }[] }> }).providers ?? {};
-		return Object.entries(providers).flatMap(([p, v]) => (Array.isArray(v?.models) ? v.models.flatMap((m) => (typeof m?.id === "string" ? [`${p}/${m.id}`] : [])) : []));
-	} catch {
-		return [];
-	}
-}
-
 /** The network in a few words, for a definition's summary. */
 export function netWords(n: Network): string {
 	if (!n.allowlist) return n.deny.length ? `Internet, ${n.deny.length} blocked` : "Open internet";

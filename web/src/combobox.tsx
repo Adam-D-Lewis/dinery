@@ -19,7 +19,7 @@ const MOVES = new Set(["ArrowDown", "ArrowUp", "Home", "End"]);
 const SEARCH_FROM = 7;
 const WANTED = 360;
 
-function Chevron() {
+export function Chevron() {
 	return (
 		<svg class="cbx-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
 			<path d="m7 15 5 5 5-5M7 9l5-5 5 5" />
@@ -33,6 +33,7 @@ function OptionText({ o }: { o: Option }) {
 		<span class="cbx-text">
 			<span class="cbx-label">
 				{o.tone && <Glyph tone={o.tone} />}
+				{o.lead && <span class="cbx-lead">{o.lead}</span>}
 				{o.avatar && <Face image={o.avatar} email={o.label} size={20} class="cbx-avatar" />}
 				<span class="cbx-name">{o.label}</span>
 				<TagBadges tags={o.badges} />

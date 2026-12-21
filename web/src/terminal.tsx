@@ -35,6 +35,7 @@ import { CheckpointsButton, DownloadFilesButton, FailureLogButton, RecoverButton
 import { canResume, ResumeSheet } from "./resume-view";
 import { isShell } from "./shells";
 import { HeaderActions, HeaderLead, HeaderSub } from "./page-header";
+import { ModelSwitch } from "./model-picker";
 import { AgentArtifacts } from "./artifact-page";
 import { NoticeBar } from "./notice-bar";
 import { MemoryValue, PHONE, VitalsReadout, VitalsSheet } from "./vitals-view";
@@ -778,6 +779,11 @@ export function TerminalView({ dine, row, onBack, onSettings, onBrowser, onChang
 							<Icon.server size={12} />
 							{row.machine.name}
 						</span>
+						{row.agent.harness.kind !== "command" && !row.sandbox && (
+							<span class="term-sub-item term-model">
+								<ModelSwitch dine={dine} row={row} />
+							</span>
+						)}
 					</span>
 				</span>
 			</HeaderSub>

@@ -104,6 +104,13 @@ test("an approved proposal is the ordinary request, sent to the machine that hol
 	assert.deepEqual(approvalOf({ ...start, credentials: [] }, fleet), { machine: hub, req: { ...req, credentials: [] } }, "no credentials is an empty list, never the defaults");
 });
 
+test("a proposed start on a model names the model on its card and starts on exactly that model", () => {
+	const p = { kind: "new", projects: [], harness: { kind: "preset", id: "pi" }, prompt: "Say pong", credentials: ["fireworks"], model: "fireworks/accounts/fireworks/routers/x" } as const;
+	assert.equal(plain(cardOf(p, fleet).title), "Start Pi on model fireworks/accounts/fireworks/routers/x in an empty sandbox with credentials fireworks");
+	const got = approvalOf(p, fleet);
+	assert.ok("req" in got && got.req.op === "new" && got.req.model === "fireworks/accounts/fireworks/routers/x", JSON.stringify(got));
+});
+
 test("an approved proposal for a sandbox or machine the app does not know sends nothing and says why", () => {
 	for (const p of [{ kind: "remove", workspace: "zzzzzzzz" }, { kind: "answer", agent: "zzzzzzzz.1", text: "y" }, { kind: "new", projects: [], harness: { kind: "claude" }, prompt: "", credentials: [], machine: "elsewhere" }] as const) {
 		const got = approvalOf(p, fleet);

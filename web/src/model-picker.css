@@ -1,0 +1,130 @@
+/* The model pickers (model-picker.tsx): New agent's field and the header switch. */
+
+.cbx-lead {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	color: var(--ink-2);
+}
+
+.mp-chosen {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--s2);
+	min-width: 0;
+	flex: 1 1 auto;
+}
+
+.mp-chosen > svg {
+	flex: none;
+}
+
+.mp-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.mp-provider {
+	flex: none;
+	color: var(--ink-3);
+	font-size: var(--fs-xs);
+}
+
+.mp-needs {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin-top: var(--s2);
+}
+
+.mp-needs > svg {
+	flex: none;
+}
+
+.mp-needs.is-bad {
+	color: var(--danger);
+}
+
+/* In a header: one more item of its line (mark, words, the same gap), with an edge only on hover. Its padding is
+   taken back by its margin, so the line keeps its height and its neighbours keep their places. */
+.mp-switch.cbx-trigger {
+	width: auto;
+	max-width: 260px;
+	/* One text line tall with the mark alone too (a phone shows no name). */
+	min-height: calc(1lh + 4px);
+	margin: -2px 0 -2px -5px;
+	padding: 1px 4px;
+	border-color: transparent;
+	background: none;
+	color: inherit;
+	font-size: inherit;
+	line-height: inherit;
+}
+
+.mp-switch .mp-chosen {
+	flex: 0 1 auto;
+	gap: 4px;
+}
+
+/* A phone's header line is short: the mark stands for the model; the list names it. */
+@container page-bar (max-width: 700px) {
+	.mp-switch .mp-name {
+		display: none;
+	}
+}
+
+.mp-switch.cbx-trigger:hover,
+.mp-switch.cbx-trigger[aria-expanded="true"] {
+	border-color: var(--control-edge);
+	color: var(--ink);
+}
+
+.mp-switch .mp-provider {
+	display: none;
+}
+
+.mp-switch .cbx-chevron {
+	width: 12px;
+	height: 12px;
+}
+
+.mp-grant {
+	display: flex;
+	gap: var(--s2);
+	align-items: flex-start;
+	margin: 0;
+}
+
+.mp-grant > svg {
+	flex: none;
+	margin-top: 2px;
+}
+
+/* The header switch's list opens over the pinned agent screen, as the bell's panel does. */
+html.term-pinned .menu-wrap:has(.cbx-sheet) .menu-scrim,
+html.term-full .menu-wrap:has(.cbx-sheet) .menu-scrim {
+	z-index: 46;
+}
+
+html.term-pinned .cbx-sheet,
+html.term-full .cbx-sheet,
+html.term-pinned .cbx-pop,
+html.term-full .cbx-pop {
+	z-index: 47;
+}
+
+/* A model's second line starts under its name, past the provider's mark. */
+.cbx-opt:has(.cbx-lead) .cbx-detail {
+	padding-left: 22px;
+}
+
+/* A model that cannot be used yet: its name dimmed, the reason why kept readable. */
+.cbx-opt[aria-disabled="true"]:has(.cbx-lead) {
+	opacity: 1;
+}
+
+.cbx-opt[aria-disabled="true"]:has(.cbx-lead) .cbx-label {
+	opacity: 0.5;
+}

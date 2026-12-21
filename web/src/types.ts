@@ -16,6 +16,36 @@ export interface PairingInfo {
 }
 
 /** An agent preset for the picker, from `presets`. Older machines lack the request. */
+/** A model of the catalogue (`op: "models"`). */
+export interface ModelEntry {
+	id: string;
+	name: string;
+	context?: number | null;
+	reasoning?: boolean;
+	images?: boolean;
+}
+
+/** A provider of the catalogue: where its models are served, the key it needs, and the harnesses that run them. */
+export interface ProviderInfo {
+	/** The first half of a model's name: `fireworks` in `fireworks/accounts/...`. */
+	id: string;
+	name: string;
+	api: "open_ai" | "anthropic" | "google";
+	base_url: string;
+	/** The variable its key is read from; absent when it needs none. */
+	env?: string | null;
+	/** The credential preset that makes such a key. */
+	preset?: string | null;
+	/** The asker's stored credentials that fit it. */
+	credentials: string[];
+	source: "builtin" | "added" | "pi_models";
+	/** The harnesses that run its models, the one a start picks first. */
+	harnesses: string[];
+	/** Why its models cannot be used from this machine. */
+	unavailable?: string | null;
+	models: ModelEntry[];
+}
+
 export interface PresetInfo {
 	id: string;
 	name: string;
@@ -72,6 +102,8 @@ export interface AgentInfo {
 	unpushed_at?: number | null;
 	/** Its last turn was cut short and it waits: why, and what "Ask it to continue" sends. dine types nothing on its own. */
 	cut_short?: { why: string; prompt: string; at_ms: number } | null;
+	/** The model it runs on when one was chosen: `provider/model`, or the agent's own name for it. */
+	model?: string | null;
 }
 
 /** A message queued for an agent: typed in once it is ready, read once its turn starts. */
@@ -293,6 +325,10 @@ export type Request =
 	| { op: "resize"; workspace: string; resize: Resize }
 	| { op: "cred_add"; name: string; env: string; hosts: string[]; value?: string; headers: string[] }
 	| { op: "presets" }
+	/** The fleet's model catalogue as this machine sees it (docs/design/models.md). */
+	| { op: "models" }
+	/** Moves a running agent to another model on its own conversation; `grant` names the credential it needs and the sandbox lacks. */
+	| { op: "set_model"; agent: string; model: string; grant?: string }
 	| { op: "cred_list" }
 	| { op: "github_repos"; credential?: string; refresh?: boolean; name?: string }
 	| { op: "github_feed"; refresh?: boolean }
@@ -512,6 +548,7 @@ export type Response =
 	| { result: "github_feed"; accounts: GhAccount[] }
 	| { result: "github_pull"; pull: GhPull }
 	| { result: "presets"; presets: PresetInfo[] }
+	| { result: "models"; providers: ProviderInfo[]; default_model?: string | null }
 	| { result: "resize_plan"; plan: ResizePlan }
 	| { result: "placed"; paths: string[] }
 	| { result: "schedules"; schedules: Schedule[]; runs: Run[]; next: Record<string, number | null> }
@@ -695,7 +732,7 @@ export type Proposal =
 	| { kind: "remove"; workspace: string }
 	| { kind: "grant"; workspace: string; credential: string }
 	/** `machine`: the machine's id or name; absent, the control plane. */
-	| { kind: "new"; projects: ProjectSource[]; harness: Harness; prompt: string; credentials: string[]; machine?: string }
+	| { kind: "new"; projects: ProjectSource[]; harness: Harness; prompt: string; credentials: string[]; machine?: string; model?: string }
 	| { kind: "answer"; agent: string; text: string; screen?: string };
 
 /** Where a proposal is (dine_proto::chat::Decision). */

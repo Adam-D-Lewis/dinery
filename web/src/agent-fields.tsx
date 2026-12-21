@@ -190,7 +190,7 @@ export function useAccess(dine: Dine, m: MachineState | undefined, preset: Prese
 		const required = requiredSignIn(preset, creds);
 		// A bare start gets only the agent's own sign-in and what is switched on here.
 		setRows(startAccess(groupCreds(creds), { required, off: accessOff(profile, creds, credentialsOff(preset, creds, presets)), last: lastAccount, keep: initial ? new Set(initial) : null, edits: edits.current }));
-	}, [preset?.id, creds, presets, profile]);
+	}, [preset?.id, preset?.credential, creds, presets, profile]);
 	const picked = pickedCreds(creds ?? [], rows);
 	const set = (env: string, change: Partial<AccessRow>) => {
 		edits.current = { ...edits.current, [env]: { ...edits.current[env], ...change } };

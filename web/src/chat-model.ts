@@ -121,7 +121,8 @@ export function cardOf(p: Proposal, fleet: Fleet): Card {
 			const creds: Part[] = p.credentials.length ? [" with credentials ", ...p.credentials.flatMap((c, i): Part[] => (i ? [", ", { value: c }] : [{ value: c }]))] : [" with no credentials"];
 			const named = p.machine === undefined ? undefined : machineNamed(fleet, p.machine);
 			const where = p.machine === undefined ? (fleet.controlPlane ? `On ${fleet.controlPlane.name}, the control plane` : "On the control plane") : named ? `On ${named.name}` : `On ${p.machine} (not one of your machines)`;
-			return { title: ["Start ", ...harnessWords(p.harness), ...on, ...creds], where, ...(p.prompt ? { block: { kind: "prompt" as const, text: p.prompt } } : {}) };
+			const model: Part[] = p.model ? [" on model ", { value: p.model }] : [];
+			return { title: ["Start ", ...harnessWords(p.harness), ...model, ...on, ...creds], where, ...(p.prompt ? { block: { kind: "prompt" as const, text: p.prompt } } : {}) };
 		}
 	}
 }
@@ -132,7 +133,7 @@ export function approvalOf(p: Proposal, fleet: Fleet): { machine: MachineInfo; r
 		const machine = p.machine === undefined ? fleet.controlPlane : machineNamed(fleet, p.machine);
 		if (!machine) return { error: p.machine === undefined ? "The control plane is not known yet; nothing was started." : `${p.machine} is not one of your machines; nothing was started.` };
 		// The credentials are exactly these: an empty list grants none, never the defaults.
-		return { machine, req: { op: "new", projects: p.projects, agent: { harness: p.harness, prompt: p.prompt || null }, credentials: p.credentials, files: [], delegate: 0, browser_profiles: [] } };
+		return { machine, req: { op: "new", projects: p.projects, agent: { harness: p.harness, prompt: p.prompt || null }, credentials: p.credentials, files: [], delegate: 0, browser_profiles: [], ...(p.model ? { model: p.model } : {}) } };
 	}
 	const agent = p.kind === "answer" ? p.agent : undefined;
 	const workspace = p.kind === "answer" ? workspaceOfAgent(p.agent) : p.workspace;

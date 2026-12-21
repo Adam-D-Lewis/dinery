@@ -13,7 +13,9 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { Dine, MachineState } from "./dine";
 import type { AgentDef, CredInfo, Warning } from "./types";
-import { agentLine, blankDef, capabilities, withCredential, credFacts, defRunKey, netWords, piModels, scopeTag, slugId, warnings, type Capability } from "./agent-defs";
+import { agentLine, blankDef, capabilities, withCredential, credFacts, defRunKey, netWords, scopeTag, slugId, warnings, type Capability } from "./agent-defs";
+import { ModelNeeds, ModelPicker, modelLabel, useModels } from "./model-picker";
+import { fitOf, harnessFor } from "./models-view.ts";
 import { startMachine, useAgentDefs } from "./agent-defs-store";
 import { NewAgent } from "./new-agent";
 import { workflowFill } from "./workflow-fill";
@@ -546,25 +548,6 @@ export function WorkflowEditPage({ dine, id }: { dine: Dine; id: string | null }
 	);
 }
 
-/** Every online machine's Pi models, as options that pin their machine. */
-function usePiModels(dine: Dine): { value: string; label: string; detail: string; machine: string }[] {
-	const online = [...dine.states.values()].filter((s) => s.link === "online");
-	const [got, setGot] = useState<Record<string, string[]>>({});
-	const key = online.map((s) => s.machine.id).join(",");
-	useEffect(() => {
-		let live = true;
-		for (const s of online)
-			void dine.request(s.machine, { op: "machine_settings_get" }).then(
-				(r) => live && r.result === "machine_settings" && setGot((g) => ({ ...g, [s.machine.id]: piModels(r.settings.pi_models) })),
-				() => {},
-			);
-		return () => {
-			live = false;
-		};
-	}, [key]);
-	return online.flatMap((s) => (got[s.machine.id] ?? []).map((m) => ({ value: `${s.machine.id} ${m}`, label: m, detail: `On ${s.machine.name}`, machine: s.machine.id })));
-}
-
 const MEMORY: [number | null, string][] = [
 	[null, "As New agent gives"],
 	[1024, "1 GB"],
@@ -583,7 +566,7 @@ function DefEditor({ dine, initial, start, taken, onSave, onDone }: { dine: Dine
 	const wanted = d.harness.kind === "preset" ? d.harness.id : d.harness.kind;
 	const { presets, preset } = usePresets(dine, m, wanted);
 	const [command, setCommand] = useState(d.harness.kind === "command" ? d.harness.line : "");
-	const models = usePiModels(dine);
+	const catalog = useModels(dine, m?.machine);
 	const [err, setErr] = useState<string | null>(null);
 	const [saving, setSaving] = useState(false);
 	const isPi = preset?.id === "pi";
@@ -597,6 +580,15 @@ function DefEditor({ dine, initial, start, taken, onSave, onDone }: { dine: Dine
 	const mine = !initial || !!initial.builtin || owns(initial.owner);
 	const sum = editorSummaries(d, creds, live, Object.fromEntries([...dine.states.values()].map((x) => [x.machine.id, x.machine.name])));
 
+	// A model the agent cannot run picks the agent that can; its credential joins the workflow's, where it shows.
+	const pickModel = (v: string) => {
+		const provider = modelLabel(catalog.providers, v).provider;
+		const h = v ? harnessFor(catalog.providers ?? [], v) : null;
+		if (h && provider && !provider.harnesses.includes(wanted)) pickAgent(h);
+		const f = provider ? fitOf(provider) : null;
+		const add = f?.kind === "ready" ? f.credential : null;
+		setD((x) => ({ ...x, model: v || null, credentials: add && !x.credentials.includes(add) ? [...x.credentials, add] : x.credentials }));
+	};
 	const pickAgent = (id: string) => {
 		const p = presets?.find((x) => x.id === id);
 		if (!p) return;
@@ -658,27 +650,13 @@ function DefEditor({ dine, initial, start, taken, onSave, onDone }: { dine: Dine
 				<span class="label" id="agent-label"><Icon.bot size={14} /> Agent</span>
 				<AgentChoices presets={presets} preset={preset} machineName={m?.machine.name ?? "the machine"} onPick={pickAgent} command={command} onCommand={setCommand} />
 			</div>
-			{isPi ? (
+			{preset && (isPi || preset.id === "claude" || preset.id === "codex") && (
 				<div class="field">
 					<label for="def-model"><Icon.cpu size={14} /> Model</label>
-					<Combobox
-						id="def-model"
-						label="Model"
-						value={d.model ? `${d.machine ?? ""} ${d.model}` : ""}
-						options={[{ value: "", label: "The machine's default" }, ...models.map(({ machine: _, ...o }) => o)]}
-						onChange={(v) => {
-							const o = models.find((x) => x.value === v);
-							set(o ? { model: o.label, machine: o.machine } : { model: null });
-						}}
-					/>
-					<small class="hint">A model from a machine's own list (Settings &gt; Machines) runs there, so picking one pins the agent to that machine.</small>
+					<ModelPicker id="def-model" providers={catalog.providers} value={d.model ?? ""} onChange={pickModel} defaultDetail={`What ${preset.name} starts on by itself`} />
+					<ModelNeeds providers={catalog.providers} value={d.model ?? ""} />
 				</div>
-			) : preset && (preset.id === "claude" || preset.id === "codex") ? (
-				<div class="field">
-					<label for="def-model"><Icon.cpu size={14} /> Model</label>
-					<input id="def-model" class="input mono" value={d.model ?? ""} onInput={(e) => set({ model: e.currentTarget.value })} placeholder={`${preset.name}'s default`} autoCapitalize="off" spellcheck={false} />
-				</div>
-			) : null}
+			)}
 			<div class="field">
 				<label for="def-instructions"><Icon.file size={14} /> Instructions</label>
 				<Dictate dine={dine} onValue={(v) => set({ instructions: v })}>

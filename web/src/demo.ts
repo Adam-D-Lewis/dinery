@@ -2,6 +2,7 @@
 // screenshotting every screen without machines or sandboxes. Opened with
 // ?demo=<scenario>. Nothing here touches the network.
 
+import { DEMO_PROVIDERS } from "./demo-models.ts";
 import { demoSsh, demoSshKeys } from "./demo-ssh.ts";
 import { DEMO_FACE } from "./demo-avatar.ts";
 import { showDemoOwners } from "./demo-orgs.ts";
@@ -109,6 +110,7 @@ const checked = Math.floor(Date.now() / 1000) - 600;
 const DEMO_CREDS: CredInfo[] = [
 	{ name: "claude", env: "CLAUDE_CODE_OAUTH_TOKEN", hosts: ["api.anthropic.com"], identity: { kind: "claude", status: "unchecked", checked, ending: "Q2aa" } },
 	{ name: "claude-work", env: "CLAUDE_CODE_OAUTH_TOKEN", hosts: ["api.anthropic.com"], identity: { kind: "claude", status: "unchecked", checked, ending: "9xZb" } },
+	{ name: "fireworks", env: "FIREWORKS_API_KEY", hosts: ["api.fireworks.ai"], headers: ["Authorization"], identity: { kind: "key", status: "unchecked", checked, ending: "c4Wm" } },
 	{ name: "gemini", env: "GEMINI_API_KEY", hosts: ["generativelanguage.googleapis.com"], identity: { kind: "key", status: "unchecked", checked, ending: "u7Kd" } },
 	{ name: "github", env: "GH_TOKEN", hosts: ["github.com", "api.github.com"], identity: { kind: "github", status: "ok", checked, login: "octocat", name: "The Octocat", avatar: DEMO_AVATAR, scopes: "repo, read:org", ending: "Hk3s" } },
 	{ name: "grafana", env: "GRAFANA_CLOUD_API_KEY", hosts: ["grafana.example.com"], headers: ["Authorization"], identity: { kind: "key", status: "unchecked", checked, ending: "0fRt" } },
@@ -1124,6 +1126,16 @@ export class DemoDine {
 				// An older machine closes the stream on a request it cannot read.
 				if (na === "older") throw new Error("the stream closed");
 				return { result: "presets", presets: PRESETS.map(({ version: _, ...p }) => (na === "notready" && NOT_READY[p.id] ? { ...p, ready: false, not_ready: NOT_READY[p.id] } : p)) };
+			case "models":
+				// Each provider's credentials are the demo's own that hold its key, as a machine works them out.
+				return { result: "models", providers: DEMO_PROVIDERS.map((p) => ({ ...p, credentials: this.creds().filter((c) => !!p.env && (c.env === p.env || (p.id === "anthropic" && c.env === "CLAUDE_CODE_OAUTH_TOKEN"))).map((c) => c.name) })), default_model: "homelab/homelab-gpu" };
+			case "set_model": {
+				const a = this.states.get(m.id)?.workspaces.flatMap((w) => w.agents).find((x) => x.id === req.agent);
+				if (!a) return { result: "error", message: "no such agent" };
+				a.model = req.model;
+				this.emit();
+				return { result: "ok" };
+			}
 			case "cred_list":
 				if (na === "older") return { result: "credentials", credentials: [] } as Response;
 				return { result: "credentials", credentials: this.creds() } as Response;

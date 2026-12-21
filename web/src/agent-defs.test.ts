@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DEV_HOSTS } from "./network.ts";
-import { blankDef, netWords, capabilities, withCredential, credFacts, oauthLine, defRunKey, defOfRunKey, piModels, readOnly, scopeTag, shortScope, slugId, warnings, type DefDraft } from "./agent-defs.ts";
+import { blankDef, netWords, capabilities, withCredential, credFacts, oauthLine, defRunKey, defOfRunKey, readOnly, scopeTag, shortScope, slugId, warnings, type DefDraft } from "./agent-defs.ts";
 import type { CredInfo } from "./types";
 
 const cases = JSON.parse(readFileSync(new URL("./agent-warning-cases.json", import.meta.url), "utf8"));
@@ -59,13 +59,6 @@ test("a definition's starts are kept under their own run list", () => {
 	assert.equal(defRunKey("inbox-triage"), "agent:inbox-triage");
 	assert.equal(defOfRunKey("agent:inbox-triage"), "inbox-triage");
 	assert.equal(defOfRunKey("abc123"), null);
-});
-
-test("Pi's models on a machine are its models.json's, as provider/model", () => {
-	const json = JSON.stringify({ providers: { local: { baseUrl: "https://llm.example.lan/v1", models: [{ id: "qwen3-coder" }, { id: "gemma-4" }] }, anthropic: { baseUrl: "https://proxy.example.com" } } });
-	assert.deepEqual(piModels(json), ["local/qwen3-coder", "local/gemma-4"]);
-	assert.deepEqual(piModels(undefined), []);
-	assert.deepEqual(piModels("not json"), []);
 });
 
 test("an OAuth credential's row says its scopes and whether the machine's refresh works", () => {

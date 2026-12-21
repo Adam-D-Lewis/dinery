@@ -41,6 +41,8 @@ import { gets, ProposalFacts } from "./proposal-facts";
 import { BrowserField } from "./browser-profiles";
 import { credOf, GetsCreds } from "./cred-name";
 import { BootAccess } from "./boot-access";
+import { ModelNeeds, ModelPicker, modelBlocker, modelLabel, useModels } from "./model-picker";
+import { harnessFor } from "./models-view.ts";
 import { FreeMemory } from "./lifecycle-menu";
 import { outOfMemory } from "./lifecycle";
 import "./new-agent.css";
@@ -79,7 +81,8 @@ export function NewAgent({ dine, onStarted, fill = {}, onCancel: cancel }: { din
 	const asked = fill.proposed;
 	// Filled from a workflow: its values, all editable; Start makes a plain agent and leaves the workflow as it is.
 	const wf = fill.workflow;
-	const [model, setModel] = useState(wf?.model ?? "");
+	// A model asked for by name (`provider/model`) starts chosen; anything else is left to the agent.
+	const [model, setModel] = useState(wf?.model ?? (asked?.asked?.includes("/") ? asked.asked : ""));
 	const [instructions, setInstructions] = useState(wf?.instructions ?? "");
 	const [memory, setMemory] = useState(wf?.memory_mib ? String(wf.memory_mib) : "");
 	const machines = [...dine.states.values()];
@@ -125,7 +128,18 @@ export function NewAgent({ dine, onStarted, fill = {}, onCancel: cancel }: { din
 	// Once started, the boot is followed on the machine it started on, whatever the default does next.
 	const m = dine.states.get(started?.machine ?? machine ?? "");
 	const { presets, preset: p } = usePresets(dine, m, agent);
-	const access = useAccess(dine, m, p, presets, asked?.credentials, profile);
+	const models = useModels(dine, m?.machine);
+	// On a chosen model, the agent signs in with that model's credential, which Access then shows on and required.
+	const modelPreset = model.trim() ? modelLabel(models.providers, model.trim()).provider?.preset : null;
+	const pAccess = p && modelPreset ? { ...p, credential: modelPreset, sign_ins: [modelPreset] } : p;
+	const access = useAccess(dine, m, pAccess, presets, asked?.credentials, profile);
+	// Choosing a model the chosen agent cannot run picks the agent that can.
+	const pickModel = (v: string) => {
+		setModel(v);
+		const h = v ? harnessFor(models.providers ?? [], v) : null;
+		const runs = modelLabel(models.providers, v).provider?.harnesses.includes(agent) ?? true;
+		if (h && !runs) setAgent(h);
+	};
 	const repoList = useRepoList(dine, m);
 	const picked = access.picked;
 	const net = useNetworkChoice(dine, m, asked?.network ?? null);
@@ -241,7 +255,7 @@ export function NewAgent({ dine, onStarted, fill = {}, onCancel: cancel }: { din
 		: from && defs.loaded
 			? "That workflow is not there any more."
 			: startBlocker({ machine: m ? { name: m.machine.name, link: m.link } : undefined, none: noMachineReason(machines), presets, preset: p, command, repo: chosen.join(" ") });
-	const blocker = blocked ?? reachBlocker(unreachable);
+	const blocker = blocked ?? (def ? null : modelBlocker(models.providers, model.trim())) ?? reachBlocker(unreachable);
 	const start = async (e: Event) => {
 		e.preventDefault();
 		if (def && m && !blocker) return startDef(m.machine);
@@ -260,7 +274,7 @@ export function NewAgent({ dine, onStarted, fill = {}, onCancel: cancel }: { din
 			setUpload(null);
 			const grants = startGrants({ profile, notify, credentials, network: net.network, networkPicked: !net.isDefault, delegate });
 			const mib = Number(memory.trim());
-			const tune = wf ? { ...(model.trim() ? { model: model.trim() } : {}), ...(instructions.trim() ? { instructions: instructions.trim() } : {}), ...(mib > 0 ? { size: { cpus: null, memory_mib: Math.round(mib) } } : {}) } : {};
+			const tune = { ...(model.trim() ? { model: model.trim() } : {}), ...(wf && instructions.trim() ? { instructions: instructions.trim() } : {}), ...(wf && mib > 0 ? { size: { cpus: null, memory_mib: Math.round(mib) } } : {}) };
 			const r = await dine.request(m.machine, { op: "new", projects, agent: agentFor(p, command, prompt), ...grants, ...tune, ...(browser.length ? { browser_profiles: browser } : {}), ...(files.length ? { files } : {}) });
 			if (r.result === "created") {
 				remember(urls);
@@ -347,7 +361,7 @@ export function NewAgent({ dine, onStarted, fill = {}, onCancel: cancel }: { din
 						facts={[
 							{ icon: Icon.network, text: `Can reach: ${reachLabel(network)}` },
 							{ icon: Icon.key, text: `Gets: ${gets(def ? def.credentials.map((n) => credTitle(n, access.creds ?? [])) : access.creds === null ? null : picked.map((c) => credLabel(c).title))}`, node: <GetsCreds creds={def ? def.credentials.map((n) => credOf(n, access.creds ?? [])) : access.creds === null ? null : picked} /> },
-							...(asked.asked ? [{ icon: Icon.info, text: `Model ${asked.asked} was asked for. New agent has no model choice, so the agent uses its own default.` }] : []),
+							...(asked.asked ? [{ icon: Icon.cpu, text: model ? `Model: ${modelLabel(models.providers, model).name}` : `Model ${asked.asked} was asked for; it names no provider, so the agent uses its own default. Choose one under Model.` }] : []),
 						]}
 					/>
 				)}
@@ -409,11 +423,22 @@ export function NewAgent({ dine, onStarted, fill = {}, onCancel: cancel }: { din
 						</button>
 						<div class="disclosures na-settings" id="na-settings" hidden={!settingsOpen}>
 							<ProfileField profile={profile} notify={notify} onProfile={setProfile} onNotify={setNotify} disabled={busy} open={bare} />
+							{!wf && (
+								<Disclosure section="model" title="Model" icon={<Icon.cpu size={14} />} summary={{ text: model ? modelLabel(models.providers, model).name : "The agent's own default", attention: model && modelBlocker(models.providers, model) ? "needs a credential" : null }} open={!!asked?.asked}>
+									<div class="field">
+										<label for="na-model">Model</label>
+										<ModelPicker id="na-model" providers={models.providers} value={model} onChange={pickModel} defaultDetail={`What ${agentLabel} starts on by itself`} />
+										<ModelNeeds providers={models.providers} value={model} />
+										{models.error && <p class="hint">The models could not be listed: {models.error}</p>}
+									</div>
+								</Disclosure>
+							)}
 							{wf && (
 								<Disclosure section="wf-tune" title="Model and memory" icon={<Icon.cpu size={14} />} summary={{ text: [model.trim() || "Default model", Number(memory) > 0 ? `${memory} MB` : "default memory", instructions.trim() ? "added instructions" : null].filter(Boolean).join(" · "), attention: null }}>
 									<div class="field">
 										<label for="wf-model">Model</label>
-										<input id="wf-model" class="input" value={model} placeholder="The agent's default" autoCapitalize="off" spellcheck={false} onInput={(e) => setModel(e.currentTarget.value)} />
+										<ModelPicker id="wf-model" providers={models.providers} value={model} onChange={pickModel} defaultDetail={`What ${agentLabel} starts on by itself`} />
+										<ModelNeeds providers={models.providers} value={model} />
 									</div>
 									<div class="field">
 										<label for="wf-memory">Memory, MB</label>
@@ -428,7 +453,7 @@ export function NewAgent({ dine, onStarted, fill = {}, onCancel: cancel }: { din
 								</Disclosure>
 							)}
 							{machines.length > 1 && <MachineField dine={dine} value={machine ?? ""} onChange={setMachine} summary={machineLine} open={!wf && !!asked?.machine} />}
-							<AccessField dine={dine} m={m} access={access} preset={p} open={!wf && !!asked?.credentials} />
+							<AccessField dine={dine} m={m} access={access} preset={pAccess} open={!wf && !!asked?.credentials} />
 							<ReachNote dine={dine} problem={unreachable} onPick={setMachine} />
 							<Disclosure section="network" title="Network" icon={<Icon.network size={14} />} summary={{ text: asked ? reachLabel(network) : netLabel(network), attention: null }} open={!wf && !!asked?.network}>
 								<NetworkField

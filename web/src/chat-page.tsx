@@ -10,6 +10,7 @@ import type { Dine } from "./dine";
 import { Button, Icon, toast } from "./ui";
 import { goTo, goToPath } from "./link";
 import { HeaderSub } from "./page-header";
+import { ModelSwitch } from "./model-picker";
 import { renderMarkdown } from "./markdown";
 import { agentFor, presetName } from "./presets";
 import { AgentField, usePresets } from "./agent-fields";
@@ -153,6 +154,8 @@ export function ChatPage({ dine }: { dine: Dine }) {
 		dockTop.current = top;
 	});
 
+	// The orchestrator's own row, for its model: switched in place like any agent's.
+	const orchRow = chat.orch ? rows(dine).find((r) => r.agent.id === chat.orch!.agent) : undefined;
 	// The orchestrator and what it is doing, under the page's name in the app's header.
 	const who = chat.orch && (
 		<HeaderSub>
@@ -160,6 +163,7 @@ export function ChatPage({ dine }: { dine: Dine }) {
 				<span class={`chat-dot is-${chat.orch.state === "running" ? chat.orch.status.state : chat.orch.state}`} aria-hidden="true" />
 				{harnessLabel(chat.orch.harness)}
 			</span>
+			{orchRow && <ModelSwitch dine={dine} row={orchRow} />}
 		</HeaderSub>
 	);
 

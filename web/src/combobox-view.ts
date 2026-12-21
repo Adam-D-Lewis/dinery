@@ -1,6 +1,7 @@
 // The logic behind the app's one dropdown (combobox.tsx): which options a
 // search keeps, how they group, and where the keyboard moves.
 
+import type { ComponentChildren } from "preact";
 import type { Tone } from "./ui";
 
 /** One choice: a label, an optional muted second line, meta at the right and a group heading. */
@@ -18,6 +19,8 @@ export interface Option<V extends string = string> {
 	avatar?: string;
 	/** Its person's tags, shown as coloured pills after the label. */
 	badges?: string[];
+	/** A mark before the label, such as a model provider's. */
+	lead?: ComponentChildren;
 	disabled?: boolean;
 }
 
