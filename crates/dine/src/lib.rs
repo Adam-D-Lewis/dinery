@@ -34,6 +34,7 @@ pub mod device_key;
 pub mod dictation;
 pub mod disk;
 pub mod egress;
+pub mod exposure;
 pub mod failure;
 pub mod first_run;
 pub mod fleet;

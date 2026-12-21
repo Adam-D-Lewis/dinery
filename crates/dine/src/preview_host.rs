@@ -441,10 +441,18 @@ impl<B: Backend> Server<B> {
     }
 
     /// Serves the HTTPS proxy's connections on `listener` until dined
-    /// stops. With `proxies` named, a connection from any other address is
-    /// closed unanswered.
+    /// stops. A connection from the internet is closed unanswered
+    /// (`crate::exposure`), and with `proxies` named, one from any other
+    /// address too.
     pub async fn listen(self: Arc<Self>, listener: TcpListener, proxies: Vec<IpAddr>) {
+        let Ok(here) = listener.local_addr() else {
+            return;
+        };
         while let Ok((tcp, from)) = listener.accept().await {
+            if !crate::exposure::answers(here.ip(), from.ip()) {
+                tracing::debug!("a preview connection from {from}, on the internet: closed");
+                continue;
+            }
             if !proxies.is_empty() && !proxies.contains(&from.ip().to_canonical()) {
                 tracing::debug!("a preview connection from {from}, not the proxy: closed");
                 continue;

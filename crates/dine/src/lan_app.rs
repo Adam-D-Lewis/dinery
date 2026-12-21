@@ -95,11 +95,15 @@ impl LanApp {
         let url = format!("http://{}/", listener.local_addr()?);
         let task = tokio::spawn(async move {
             loop {
-                let Ok((conn, _)) = listener.accept().await else {
+                let Ok((conn, from)) = listener.accept().await else {
                     // Out of file descriptors, say: try again shortly.
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                     continue;
                 };
+                // Never the internet, even routed to this private address.
+                if !crate::exposure::answers(ip.into(), from.ip()) {
+                    continue;
+                }
                 let config = config.clone();
                 tokio::spawn(async move {
                     let _ = crate::app::respond(conn, |_| config()).await;

@@ -290,7 +290,14 @@ impl Daemon {
         gate: Arc<LanGate>,
         (workspace, port): (WorkspaceId, u16),
     ) {
-        while let Ok((mut tcp, _)) = listener.accept().await {
+        let Ok(here) = listener.local_addr() else {
+            return;
+        };
+        while let Ok((mut tcp, from)) = listener.accept().await {
+            // Never the internet, even routed to this private address.
+            if !crate::exposure::answers(here.ip(), from.ip()) {
+                continue;
+            }
             let (d, gate, workspace) = (self.clone(), gate.clone(), workspace.clone());
             tokio::spawn(async move {
                 // A browser that never finishes its request head is dropped.

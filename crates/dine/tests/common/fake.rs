@@ -60,7 +60,7 @@ impl World {
     }
 
     pub fn start_with(env: Vec<(String, String)>) -> World {
-        World::start_on(env, false)
+        World::start_on(env, None)
     }
 
     /// A world whose dined gets its sockets as systemd socket activation
@@ -70,12 +70,17 @@ impl World {
     }
 
     /// `start_activated`, dined also given `env`.
-    pub fn start_activated_with(mut env: Vec<(String, String)>) -> World {
-        env.push(("DINE_LAN_ORIGINS".into(), super::ws::ORIGIN.into()));
-        World::start_on(env, true)
+    pub fn start_activated_with(env: Vec<(String, String)>) -> World {
+        World::start_activated_at("127.0.0.1:0".parse().unwrap(), env)
     }
 
-    fn start_on(mut env: Vec<(String, String)>, activated: bool) -> World {
+    /// `start_activated_with`, the LAN-open port bound at `lan`.
+    pub fn start_activated_at(lan: std::net::SocketAddr, mut env: Vec<(String, String)>) -> World {
+        env.push(("DINE_LAN_ORIGINS".into(), super::ws::ORIGIN.into()));
+        World::start_on(env, Some(lan))
+    }
+
+    fn start_on(mut env: Vec<(String, String)>, lan: Option<std::net::SocketAddr>) -> World {
         let msb_dir = super::TempDir::new("dine-fake-msb");
         let msb = msb_dir.0.clone();
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-msb.sh");
@@ -89,9 +94,9 @@ impl World {
             ("FAKE_MSB".into(), msb.display().to_string()),
             ("MSB_HOME".into(), msb.display().to_string()),
         ]);
-        let d = match activated {
-            true => Dine::start_activated(env, offline_fleet),
-            false => Dine::start_with(env, offline_fleet),
+        let d = match lan {
+            Some(lan) => Dine::start_activated_at(lan, env, offline_fleet),
+            None => Dine::start_with(env, offline_fleet),
         };
         World::of(d, msb_dir)
     }

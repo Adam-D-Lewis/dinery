@@ -450,10 +450,20 @@ pub async fn serve(
     let files = Arc::new(tokio::sync::Semaphore::new(
         crate::artifact_http::MAX_AT_ONCE,
     ));
+    let Ok(here) = listener.local_addr() else {
+        return;
+    };
     loop {
         let Ok((mut tcp, peer)) = listener.accept().await else {
             continue;
         };
+        // From the internet: closed before a byte is read, so no header
+        // can say otherwise (docs/design/exposure.md).
+        if !crate::exposure::answers(here.ip(), peer.ip()) {
+            REFUSED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tracing::debug!("lan-open: closed a connection from {peer}, on the internet");
+            continue;
+        }
         let Ok(slot) = slots.clone().try_acquire_owned() else {
             tokio::spawn(async move {
                 let _ = tcp.write_all(&status(503, "Service Unavailable")).await;

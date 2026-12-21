@@ -94,6 +94,7 @@ mod e2e_signin;
 mod e2e_terminal;
 mod e2e_tools;
 mod egress_paths;
+mod exposure;
 mod finish_work;
 mod first_run;
 mod fleet;

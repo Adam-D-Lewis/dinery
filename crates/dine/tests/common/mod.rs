@@ -9,6 +9,7 @@ pub mod device;
 pub mod echo_port;
 pub mod fake;
 pub mod fleet;
+pub mod netns;
 pub mod pinned;
 pub mod secrets;
 pub mod ws;
@@ -87,13 +88,23 @@ impl Dine {
         env: Vec<(String, String)>,
         prepare: impl FnOnce(&std::path::Path),
     ) -> Dine {
+        Dine::start_activated_at("127.0.0.1:0".parse().unwrap(), env, prepare)
+    }
+
+    /// As `start_activated`, the LAN-open port bound at `lan`, as a
+    /// `dined-lan.socket` with `ListenStream=` that address would.
+    pub fn start_activated_at(
+        lan: std::net::SocketAddr,
+        env: Vec<(String, String)>,
+        prepare: impl FnOnce(&std::path::Path),
+    ) -> Dine {
         let home =
             std::env::temp_dir().join(format!("dine-e2e-{}-{}", std::process::id(), unique()));
         std::fs::create_dir_all(&home).unwrap();
         prepare(&home);
         let sockets = Sockets {
             unix: std::os::unix::net::UnixListener::bind(home.join("dined.sock")).unwrap(),
-            lan: std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap(),
+            lan: std::net::TcpListener::bind(lan).unwrap(),
         };
         let mut d = Dine {
             home,

@@ -63,6 +63,9 @@ impl PreviewHost {
                 })
             })
             .transpose()?;
+        if let Some(l) = listen {
+            crate::exposure::check_listen("DINE_PREVIEW_LISTEN", l).map_err(|e| e.to_string())?;
+        }
         let proxies = match (proxies, listen) {
             (None, _) => Vec::new(),
             (Some(_), None) => return Err("DINE_PREVIEW_PROXY needs DINE_PREVIEW_LISTEN".into()),

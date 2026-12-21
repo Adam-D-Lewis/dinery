@@ -726,6 +726,7 @@ pub async fn run(
             }
             None => tokio::net::TcpListener::bind(("0.0.0.0", crate::lan_open::PORT)).await?,
         };
+        crate::exposure::check_listen("LAN-open", l.local_addr()?)?;
         let secret = crate::lan_open::proxy_guard(&paths.data)?;
         match &secret.0 {
             g if g.enforcing() => tracing::info!(
