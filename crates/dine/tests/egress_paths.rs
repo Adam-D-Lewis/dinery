@@ -47,6 +47,8 @@ const DINED_OWN: &[&str] = &[
     "daemon/azure_setup.rs",
     "daemon/cloud.rs",
     "daemon/mod.rs",
+    // A TCP probe of a model provider, and its model list for Settings.
+    "daemon/models.rs",
     "daemon/voice.rs",
     "gcp.rs",
     "gcp_setup.rs",
