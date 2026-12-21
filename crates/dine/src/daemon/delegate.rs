@@ -388,18 +388,9 @@ impl Daemon {
     /// Whether the person whose sandbox `caller` is may still start, stop
     /// or change anything: not once they are a viewer, or removed.
     fn may_change(&self, caller: &Caller) -> anyhow::Result<()> {
-        match self
-            .acting_as(caller.owner.as_deref())
-            .map_err(anyhow::Error::msg)?
-        {
-            crate::authz::Principal::User {
-                email,
-                role: dine_proto::profile::Role::Viewer,
-            } => anyhow::bail!(
-                "{email} is a viewer now: their agents start, stop and change nothing"
-            ),
-            _ => Ok(()),
-        }
+        self.may_start_as(caller.owner.as_deref())
+            .map(drop)
+            .map_err(anyhow::Error::msg)
     }
 
     /// Whether `ws` is on this machine (an error when it is, but the caller

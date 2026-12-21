@@ -1526,3 +1526,71 @@ async fn the_orchestrators_profile_has_no_memory_learned_from_other_sandboxes() 
         "the orchestrator got learned memory"
     );
 }
+
+/// A schedule bob saved as a member starts nothing once he is a viewer:
+/// its next run fails, saying why, and no sandbox is made.
+#[tokio::test]
+async fn a_demoted_persons_schedule_starts_nothing() {
+    let w = people().await;
+    let mut s = schedule("bobs");
+    s.machine = w.d.machine().await.id;
+    s.paused = false;
+    s.when = dine_proto::schedule::When::At {
+        at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 2,
+    };
+    s.target.harness = Harness::Command {
+        line: common::SHELL.into(),
+    };
+    ok(as_(
+        &w,
+        BOB,
+        Request::ScheduleSave {
+            schedule: Box::new(s),
+        },
+    )
+    .await);
+    ok(as_(
+        &w,
+        ALICE,
+        Request::ProfileUpdate {
+            change: ProfileChange::SetUser {
+                email: BOB.into(),
+                role: Role::Viewer,
+            },
+        },
+    )
+    .await);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    let run = loop {
+        let runs = match as_(&w, BOB, Request::ScheduleList).await {
+            Response::Schedules { runs, .. } => runs,
+            other => panic!("{other:?}"),
+        };
+        if let Some(r) = runs
+            .into_iter()
+            .find(|r| r.schedule == "bobs" && (r.finished_ms.is_some() || r.agent.is_some()))
+        {
+            break r;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no run\n{}",
+            w.d.log()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    };
+    assert_eq!(
+        run.status,
+        dine_proto::schedule::RunStatus::Failed,
+        "{run:?}"
+    );
+    assert!(
+        run.message.as_deref().is_some_and(|m| m.contains("viewer")),
+        "{run:?}"
+    );
+    assert!(run.agent.is_none(), "{run:?}");
+}

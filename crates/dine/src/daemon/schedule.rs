@@ -149,9 +149,25 @@ impl Daemon {
     }
 
     /// Who run `r` of `s` starts as: whoever started it by hand, else the
-    /// schedule's owner. Refused for a person no longer on the list.
+    /// schedule's owner. Refused for a person no longer on the list, or a
+    /// viewer now (`may_start_as`).
     pub(super) fn run_principal(&self, r: &Run, s: &Schedule) -> Result<Principal, String> {
-        self.acting_as(r.started_by.as_deref().or(s.owner.as_deref()))
+        self.may_start_as(r.started_by.as_deref().or(s.owner.as_deref()))
+    }
+
+    /// `acting_as`, for something that starts, stops or changes agents:
+    /// refused once the person is a viewer, so a demotion stops their
+    /// schedules, workflows' runs and sandboxes' requests at once.
+    pub(super) fn may_start_as(&self, owner: Option<&str>) -> Result<Principal, String> {
+        match self.acting_as(owner)? {
+            Principal::User {
+                email,
+                role: dine_proto::profile::Role::Viewer,
+            } => Err(format!(
+                "{email} is a viewer now: nothing of theirs starts, stops or changes agents"
+            )),
+            p => Ok(p),
+        }
     }
 
     /// Who something recorded as `owner`'s acts as when it starts a
