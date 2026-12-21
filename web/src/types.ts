@@ -301,6 +301,24 @@ export type PolicyChange =
 	| { change: "unmount"; guest: string }
 	| { change: "resources"; cpus: number | null; memory_mib: number | null };
 
+/** How a device's request reached a machine: through the relay, directly from a private or a public address, or the CLI at the machine. */
+export type Via = "relay" | "lan" | "direct" | "local";
+
+/** A device's last request: when, the machine it reached (by id) and how. */
+export interface LastUsed {
+	at_ms: number;
+	machine: string;
+	via: Via;
+}
+
+/** A device of the fleet (`devices`); `last_used` only for those who may see it. */
+export interface DeviceInfo {
+	id: string;
+	name: string;
+	gateway?: boolean;
+	last_used?: LastUsed;
+}
+
 export interface MachineInfo {
 	id: string;
 	name: string;
@@ -371,6 +389,7 @@ export type Request =
 	| { op: "stop_agent"; agent: string }
 	| { op: "remove_agent"; agent: string }
 	| { op: "fleet" }
+	| { op: "devices" }
 	| { op: "conflict_list" }
 	| { op: "conflict_dismiss"; id: number }
 	| { op: "control_plane_status" }
@@ -509,6 +528,7 @@ export type Response =
 			kept_from_ms?: number;
 	  }
 	| { result: "fleet"; machines: MachineInfo[]; clients: { id: string; name: string }[]; relay?: string; control_plane?: string }
+	| { result: "devices"; devices: DeviceInfo[]; last_used_shown: boolean }
 	| { result: "conflicts"; conflicts: ImportConflict[] }
 	| { result: "control_plane_status"; status: ControlPlaneStatus }
 	| { result: "granted"; expires: number }

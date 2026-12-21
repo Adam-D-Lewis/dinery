@@ -10757,6 +10757,15 @@ a.ag-row-btn {
 	max-width: 880px;
 }
 
+/* A device's last use wraps without leaving a word alone on its line; a machine's name never breaks at its hyphen. */
+.devices-list .row-sub {
+	text-wrap: pretty;
+}
+
+.devices-list .used-on {
+	white-space: nowrap;
+}
+
 .page-head:has(> .head-actions) {
 	display: flex;
 	align-items: flex-start;

@@ -649,7 +649,7 @@ jobs:
 
   # The chat's layout check (web/tests/chat-layout.mjs): the built app in
   # its demo, a desktop and a phone, light and dark, every state of the
-  # chat. Fails on clipped, overflowing, overlapping or touching text and
+  # chat; then the Devices list's (web/tests/devices-layout.mjs). Fails on clipped, overflowing, overlapping or touching text and
   # controls, sideways scroll, missing icons and contrast below WCAG AA.
   # The runner's own Chrome drives it, so no browser is downloaded.
   chat-layout:
@@ -676,6 +676,8 @@ jobs:
           for _ in $(seq 50); do curl -fs http://127.0.0.1:8765/ >/dev/null && break; sleep 0.2; done
           mkdir -p "$RUNNER_TEMP/chat-layout"
           CHROMIUM="$(command -v google-chrome || command -v chromium)" node tests/chat-layout.mjs http://127.0.0.1:8765 "$RUNNER_TEMP/chat-layout"
+          # Profile > Devices (tests/devices-layout.mjs): the same faults, plus order, icons and last-use words.
+          CHROMIUM="$(command -v google-chrome || command -v chromium)" node tests/devices-layout.mjs http://127.0.0.1:8765 "$RUNNER_TEMP/chat-layout"
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

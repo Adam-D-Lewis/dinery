@@ -20,7 +20,7 @@ import { demoSchedules } from "./demo-schedules.ts";
 import { DEMO_GOOGLE, DEMO_GOOGLE_SEND, DEMO_PI_MODELS, demoAgents, demoDef } from "./demo-agents.ts";
 import type { Dine, MachineState, SignInState } from "./dine";
 import type { Link, LinkState } from "./link-state.ts";
-import type { AgentInfo, AgentMessage, CredInfo, HostOs, HostUsage, MachineInfo, MachineSettings, NetPart, NetRecord, NetSummaryRow, PortInfo, PresetInfo, Profile, ProjectChanges, Request, Resize, ResizePlan, Response, SandboxUsage, WorkspaceInfo } from "./types";
+import type { AgentInfo, AgentMessage, CredInfo, DeviceInfo, HostOs, HostUsage, MachineInfo, MachineSettings, NetPart, NetRecord, NetSummaryRow, PortInfo, PresetInfo, Profile, ProjectChanges, Request, Resize, ResizePlan, Response, SandboxUsage, WorkspaceInfo } from "./types";
 import { loadPresets } from "./presets.ts";
 import { size } from "./resize-view.ts";
 import type { ChromeLink } from "./browser/chrome";
@@ -809,9 +809,16 @@ let profile: Omit<Profile, "files"> & { files: Record<string, string> } = {
 };
 
 /** The devices signed in with a key, for Profile. */
-let demoDevices = [
-	{ id: "a1b2c3d4e5f60718293a4b5c6d7e8f90", name: "Alice's phone" },
-	{ id: "f0e1d2c3b4a5968778695a4b3c2d1e0f", name: "Work laptop" },
+const MIN = 60_000;
+/** The fleet's devices: one of each kind, used at different times and ways, one never; this browser is the first. */
+let demoDevices: DeviceInfo[] = [
+	{ id: "6f1d2c3b4a5968778695a4b3c2d1e0f00112233445566778899aabbccddeeff0", name: "iPhone browser", last_used: { at_ms: Date.now() - 20_000, machine: "m-workstation", via: "relay" } },
+	{ id: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90", name: "iPhone app", last_used: { at_ms: Date.now() - 3 * MIN, machine: "m-workstation", via: "relay" } },
+	{ id: "b7c8d9e0f1a2b3c4d5e6f708192a3b4cb7c8d9e0f1a2b3c4d5e6f708192a3b4c", name: "CLI on studio", last_used: { at_ms: Date.now() - 42 * MIN, machine: "m-studio", via: "local" } },
+	{ id: "c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2", name: "workstation LAN gateway", gateway: true, last_used: { at_ms: Date.now() - 2 * 60 * MIN, machine: "m-studio", via: "lan" } },
+	{ id: "d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4", name: "Mac browser", last_used: { at_ms: Date.now() - 26 * 60 * MIN, machine: "m-cloud-vm", via: "relay" } },
+	{ id: "e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6", name: "Linux desktop app", last_used: { at_ms: Date.now() - 5 * 24 * 60 * MIN, machine: "m-cloud-vm", via: "direct" } },
+	{ id: "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f", name: "iPhone Simulator (studio)" },
 ];
 
 const wire = (): Profile => ({ ...profile, files: Object.fromEntries(Object.entries(profile.files).map(([path, text]) => [path, { sha256: path, size: new TextEncoder().encode(text).length }])) });
@@ -1356,7 +1363,9 @@ export class DemoDine {
 			case "device_decide":
 				return { result: "ok" };
 			case "fleet":
-				return { result: "fleet", machines: [...this.states.values()].map((x) => x.machine), clients: demoDevices };
+				return { result: "fleet", machines: [...this.states.values()].map((x) => x.machine), clients: demoDevices.map(({ id, name }) => ({ id, name })) };
+			case "devices":
+				return { result: "devices", devices: demoDevices, last_used_shown: true };
 			case "revoke":
 				demoDevices = demoDevices.filter((d) => d.id !== req.id);
 				return { result: "ok" };

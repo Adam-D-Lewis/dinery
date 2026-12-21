@@ -3,10 +3,11 @@
 // signing out, and what only this device keeps (theme, time zone,
 // notifications). How agents and machines are set up is in Settings.
 
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { Dine } from "./dine";
 import { useMe } from "./use-me";
-import type { Profile } from "./types";
+import type { DeviceInfo, LastUsed, Profile } from "./types";
+import { byLastUse, deviceKind, lastUsedLine, lastUsedParts, type DeviceKind } from "./devices-view";
 import { Face, useAvatar } from "./avatar-view";
 import { forgetAvatar } from "./avatar";
 import { ROLES } from "./app-settings";
@@ -18,6 +19,7 @@ import { ownerZone } from "./schedules-view";
 import { ThemePicker } from "./theme-view";
 import { Link } from "./link";
 import { Button, Icon, toast } from "./ui";
+import { SettingsRow, SettingsRows } from "./settings-row";
 import { AddDevice } from "./add-device";
 
 export function ProfilePage({ dine }: { dine: Dine }) {
@@ -25,7 +27,9 @@ export function ProfilePage({ dine }: { dine: Dine }) {
 	const avatar = useAvatar(dine);
 	const me = useMe(dine, online?.machine);
 	const [profile, setProfile] = useState<Profile | null>(null);
-	const [devices, setDevices] = useState<{ id: string; name: string }[] | null>(null);
+	const [devices, setDevices] = useState<DeviceInfo[] | null>(null);
+	/** Whether this person sees when devices were used (an owner's right). */
+	const [usedShown, setUsedShown] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [adding, setAdding] = useState(false);
@@ -34,11 +38,25 @@ export function ProfilePage({ dine }: { dine: Dine }) {
 		if (!online) return;
 		const m = online.machine;
 		void dine.request(m, { op: "profile_get" }).then((r) => r.result === "profile" && setProfile(r.profile), fail);
-		void dine.request(m, { op: "fleet" }).then((r) => r.result === "fleet" && setDevices(r.clients), fail);
+		refreshDevices();
 	}, [online?.machine.id]);
-	const refreshDevices = () => {
-		if (online) void dine.request(online.machine, { op: "fleet" }).then((r) => r.result === "fleet" && setDevices(r.clients), fail);
-	};
+	/** The devices from the control plane, with when each was last used; from a control plane too old to say, the fleet's list. */
+	function refreshDevices() {
+		if (!online) return;
+		const m = online.machine;
+		void dine
+			.request(m, { op: "devices" })
+			.then(async (r) => {
+				if (r.result === "devices") {
+					setUsedShown(r.last_used_shown);
+					return setDevices([...r.devices].sort(byLastUse));
+				}
+				const f = await dine.request(m, { op: "fleet" });
+				if (f.result === "fleet") setDevices(f.clients);
+			})
+			.catch(fail);
+	}
+	const machineName = (id: string) => dine.states.get(id)?.machine.name ?? null;
 
 	const own = me?.email ? profile?.identities?.[me.email] : undefined;
 	/** A name when one is known; else the email (or this device) is the heading. */
@@ -124,28 +142,38 @@ export function ProfilePage({ dine }: { dine: Dine }) {
 						<p class="hint">No devices signed in with a key yet.</p>
 					</div>
 				) : (
-					<ul class="rows">
-						{devices.map((d) => (
-							<li class="row" key={d.id}>
-								<div class="file-row">
-									<span class="row-lead">
-										<span class="row-icon">
-											<Icon.monitor size={18} />
-										</span>
-										<span class="row-main">
-											<span class="row-title">{d.name}</span>
-											<span class="row-sub mono">{d.id === thisDevice ? "This device" : `${d.id.slice(0, 12)}…`}</span>
-										</span>
-									</span>
-									{maySignOut && d.id !== thisDevice && (
-										<ConfirmButton class="btn-quiet" disabled={busy} label={`Sign out ${d.name}`} confirm="Sign out?" onConfirm={() => void revoke(d.id, d.name)} icon={Icon.trash}>
-											Sign out
-										</ConfirmButton>
-									)}
-								</div>
-							</li>
-						))}
-					</ul>
+					<div class="devices-list">
+						<SettingsRows label="Devices">
+							{devices.map((d) => {
+								const here = d.id === thisDevice;
+								return (
+									<SettingsRow
+										key={d.id}
+										mark={
+											<span class="cred-icon">
+												<DeviceIcon device={d} />
+											</span>
+										}
+										title={d.name}
+										badges={here && <span class="fold-count you">This device</span>}
+										actions={
+											maySignOut &&
+											(here ? (
+												<span class="srow-slot" aria-hidden="true" />
+											) : (
+												<ConfirmButton class="btn-quiet" disabled={busy} label={`Sign out ${d.name}`} confirm="Sign out?" onConfirm={() => void revoke(d.id, d.name)} icon={Icon.logout}>
+													Sign out
+												</ConfirmButton>
+											))
+										}
+									>
+										{usedShown && <UsedLine used={d.last_used} machineName={machineName} />}
+										<span class="row-sub mono">{`${d.id.slice(0, 12)}…`}</span>
+									</SettingsRow>
+								);
+							})}
+						</SettingsRows>
+					</div>
 				)}
 				{maySignOut && online && (adding ? <AddDevice dine={dine} machine={(dine.fleetMachine() ?? online).machine} onClose={() => setAdding(false)} onAdded={refreshDevices} /> : <div class="panel-actions"><Button onClick={() => setAdding(true)}>Add a device</Button></div>)}
 				<p class="hint">{maySignOut ? "Signing out a device also signs out the devices it added. A device signed out must be added again to come back." : "Only an owner can add devices or sign them out."}</p>
@@ -191,6 +219,68 @@ export function ProfilePage({ dine }: { dine: Dine }) {
 				)}
 			</div>
 		</main>
+	);
+}
+
+const KIND_ICON: Record<DeviceKind, typeof Icon.monitor> = {
+	phone: Icon.phone,
+	browser: Icon.globe,
+	terminal: Icon.terminal,
+	gateway: Icon.server,
+	desktop: Icon.monitor,
+};
+
+/** A phone for the iPhone app, a globe for a browser, a terminal for the CLI, a server for a LAN gateway. */
+function DeviceIcon({ device }: { device: DeviceInfo }) {
+	const Kind = KIND_ICON[deviceKind(device)];
+	return <Kind size={18} />;
+}
+
+/** How long a touch is held before it counts as a long press. */
+const LONG_PRESS_MS = 500;
+
+/**
+ * "Last used 3 min ago on studio, through the relay", or "Never used". The exact time shows on hover (its title) and,
+ * on a touch screen, in place of the line after a long press, until the next one.
+ */
+function UsedLine({ used, machineName }: { used: LastUsed | undefined; machineName: (id: string) => string | null }) {
+	const [exact, setExact] = useState(false);
+	const held = useRef<number | undefined>(undefined);
+	if (!used) return <span class="row-sub">{lastUsedLine(undefined, machineName)}</span>;
+	const at = new Date(used.at_ms);
+	const full = at.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+	const letGo = () => window.clearTimeout(held.current);
+	return (
+		<time
+			class="row-sub"
+			dateTime={at.toISOString()}
+			title={full}
+			onPointerDown={(e) => {
+				if (e.pointerType === "touch") held.current = window.setTimeout(() => setExact((x) => !x), LONG_PRESS_MS);
+			}}
+			onPointerUp={letGo}
+			onPointerCancel={letGo}
+			onPointerLeave={letGo}
+			onContextMenu={(e) => e.preventDefault()}
+		>
+			{exact ? `Last used ${full}` : <Parts {...lastUsedParts(used, machineName)} />}
+		</time>
+	);
+}
+
+/** A last use's words, the machine's name kept whole (never broken at its hyphen). */
+function Parts({ when, on, how }: { when: string; on: string | null; how: string }) {
+	return (
+		<>
+			{when}
+			{on && (
+				<>
+					{" on "}
+					<span class="used-on">{on}</span>
+				</>
+			)}
+			{how}
+		</>
 	);
 }
 
