@@ -22,24 +22,70 @@ Why the peer address and not the listen address: a cloud VM's interface carries 
 | Home-network app | `DINE_LAN_ADDR` or the detected private address, TCP 7433 | off (`dine lan-app on`) | private sources only, even when a NAT forwards a public address to it | none: it serves only the app's files and `config.json` | `exposure::the_lan_app_takes_only_private_sources` |
 | LAN previews | same address, a port the OS picks | per preview link | private sources only | one-time link, then a per-listener HttpOnly cookie | shares `exposure::answers` with the above |
 | Preview server | `DINE_PREVIEW_LISTEN` | off | private sources only (and `DINE_PREVIEW_PROXY` when set); a public listen address refuses to start | preview session per origin | `exposure::previews_take_only_private_sources`, `exposure::previews_refuse_to_listen_on_a_public_address` |
-| Relay access check | 127.0.0.1:7436 on the relay host | relay host only | this host | see [The relay](#the-relay) | `relay_daemon.rs` |
-| Fleet relay (iroh-relay) | TCP 443, UDP 7842 | relay host only | the internet, by design | the relay admits only current fleet members, asked of `dined` at every connect | see [The relay](#the-relay) |
-| Relay counters | 127.0.0.1:9090 | relay host only | this host | none (loopback) | relay config tests |
-| Connect AWS callback | TCP 7843 | relay host only | closed from outside today | one-time codes | daily outside check |
+| Relay access check | 127.0.0.1:7436 on the relay host, held by `dine-relay-access.socket` | relay host only | this host | loopback; systemd holds the port while `dined` restarts, so no other local user can bind it and answer "yes" | `relay_daemon::nobody_else_can_answer_the_relays_check_while_dined_restarts` |
+| Fleet relay (iroh-relay) | TCP 443, UDP 7842 (QUIC address discovery) | relay host only | the internet, by design | admits only current fleet members, asked of `dined` at every connect; dropped when they leave | [The relay](#the-relay) |
+| iroh-relay's captive-portal HTTP | 127.0.0.1, a port the OS picks | relay host only | this host | none (loopback); TCP 80 is closed | `relay_host::the_relay_answers_the_internet_only_on_443_and_quic` |
+| Relay counters | 127.0.0.1:9090 | relay host only | this host | none (loopback) | same test: not reachable from outside |
+| Connect AWS callback | TCP 7843, all addresses | relay host only | closed from outside today (host firewall); the daily check fails if it opens | one-time codes | daily outside check |
 
 ## The relay
 
-A relay forwards encrypted QUIC packets between keys. It never holds a fleet key, so it can neither read nor alter traffic between a device and `dined`: every packet is sealed end to end and a changed one fails authentication and is dropped.
+A relay forwards QUIC packets between keys. It never holds a fleet key.
+
+- **Members only.** iroh-relay asks `dined` (`access.http`) about every key that connects, and `dined` says yes only for a current machine or device of the fleet. The one exception is a key the owner at the relay's host names for some minutes (`dine relay admit KEY`), so a new machine can `dine join` or a new device can ask for a code through the fleet's own relay. Before, any 16 unknown keys per 10 minutes got on and could relay to each other.
+- **Dropped when they leave.** iroh-relay asks only when a key connects. `dined` keeps every key it said yes to (`relay-answered`, so a restart forgets none) and, within 2 seconds of one no longer being admitted (revoked, or its admission ran out), restarts the relay: every connection drops, members reconnect at once, the departed key is refused. The cost is a reconnect of every member on each revoke.
+- **The check cannot be answered by anyone else.** systemd holds 127.0.0.1:7436 (`dine-relay-access.socket`) and passes it to `dined`; `dine-relay.service` and `dined.service` require it.
+- **Cannot read, change or replay.** Every packet between a device and `dined` is sealed by QUIC with TLS 1.3 between the two keys. The relay sees which keys talk, packet sizes and times, never content. A changed packet fails authentication and is dropped; a recorded connection played back fails the relay's fresh challenge and reaches no `dined`.
+- **Its host answers the internet on TCP 443 and UDP 7842 only.** No port 80 (iroh's captive-portal probe stays on loopback; a probe that cannot connect changes nothing in iroh), counters on loopback, no TLS before 1.2. iroh-relay 1.4.1 reads but does not apply its connection-rate settings, so none are set; the per-client receive limit (4 MiB/s, 16 MiB bursts) applies to members.
 
 ## The outside check
 
-A scheduled GitHub Actions workflow scans every public address the fleet has, from outside, every day, and fails on anything not in a short allowlist. The hosts and the allowlist are one file in the repository, so a new host is one line.
+`.github/workflows/exposure.yml` runs every day (and on changes to its files) on a GitHub runner, with no secret. `scripts/exposure-scan.py` reads `.github/exposure.toml`, which lists each host's public addresses (plus what its name resolves to) and what it may answer, and checks every TCP port, a set of UDP ports with probes a DNS or QUIC server answers, HTTPS paths that must be 404, and TLS 1.0 and 1.1. Anything else fails the run, which is the owner's alarm. A new host is one more `[[host]]`. `scripts/exposure_scan_test.py` runs first and proves the scanner reports a listener it should.
 
-## Slices
+## Tests, and the broken build each failed on first
 
-1. Source-address rule for every TCP listener, refusal of public bind addresses. Done.
-2. LAN-open requires the proxy secret on every connection; no header names the first owner. Done.
-3. Wrong invite codes spoil no open invite. Done.
-4. Relay admits only current members, drops revoked ones, access check on a socket systemd holds.
-5. The relay's own config: no port 80, no public counters; tested against the real iroh-relay.
-6. The daily outside check.
+| Test | Broken how | Failure seen |
+| --- | --- | --- |
+| `exposure::lan_open_takes_only_private_sources` | the build before the source check | "stranger 198.51.100.7 got an answer: HTTP/1.1 101" |
+| `exposure::lan_open_refuses_to_start_on_a_public_address` | same | dined served LAN-open on 203.0.113.1 |
+| `exposure::previews_refuse_to_listen_on_a_public_address` | the listen check removed | "dined started" |
+| `exposure::previews_take_only_private_sources` | the build before | a stranger got "HTTP/1.1 404" from the preview server |
+| `exposure::the_lan_app_takes_only_private_sources` | the build before | a stranger got `config.json` |
+| `exposure::by_default_dined_listens_on_loopback_only_and_iroh_refuses_strangers` | dined made to bind 0.0.0.0:0 at start | "dined listens on 0.0.0.0:41949" |
+| `exposure::the_first_owner_is_named_at_the_machine_never_by_a_header` | the build before | the first email named became the owner |
+| `lan_open::over_a_real_websocket::list_watch_and_the_origin_rule` (with `DINE_LAN_TRUST_NETWORK=1`) | the build before | a connection with no secret got "101" |
+| `pairing::wrong_guesses_never_spoil_an_open_code` | the build before | "the owner's code was spoiled" |
+| `relay_live::strangers_cannot_use_the_fleets_relay_even_between_themselves` | the build before (guest places) | "a stranger got onto the relay" |
+| `relay_live::a_revoked_device_is_dropped_from_the_relay_at_once` | the build before | "the revoked phone still uses the relay" |
+| `relay_daemon::the_relay_refuses_a_key_the_fleet_does_not_know` | the build before | the first stranger was admitted |
+| `relay_daemon::nobody_else_can_answer_the_relays_check_while_dined_restarts` | the build before (dined ignored the passed socket) | the check was never answered |
+| `relay_host::the_relay_answers_the_internet_only_on_443_and_quic` | the config before | "TCP ports open to the internet: [80, 443]" |
+| `relay_live::the_relay_cannot_read_or_alter_what_a_device_and_dined_say` | the oracle checked against bytes the relay does see in clear (the destination key) | "the relay read ..." (so the recorder sees what is in clear); the changed-packet half blocks the request while changing |
+| `relay_live::roles_hold_over_the_relay_whatever_a_request_claims` | a viewer allowed `ProfileUpdate` in `authz.rs` | "a viewer changed files" |
+| `relay_live::a_replayed_connection_is_refused` | not broken: the fresh challenge is iroh-relay's own, with no dine code to break | |
+| `scripts/exposure_scan_test.py` | the scanner made to ignore TCP | "TCP ... answers not found" |
+
+All of these run in every CI run: the tests that need an address on the internet run in a user and network namespace of their own (`tests/common/netns.rs`), and the relay tests start the pinned iroh-relay themselves (`tests/common/relay.rs`).
+
+## What still reaches dined from the internet, and why it is safe
+
+- **iroh's UDP socket**, on every address, a port the OS picks. Direct paths between machines need it. Every connection is authenticated by key in the TLS handshake and refused unless the key is a member, with two exceptions any key may open: the join channel (one request per connection, a 128-bit one-time invite; wrong ones spoil nothing) and the pair channel (asks for a code a person must approve).
+- **Through the relay**, nothing: only members get on.
+
+## Choices
+
+- Binding every address stays allowed for LAN-open and previews (London's `dined-lan.socket` binds 0.0.0.0:7435), because each connection is filtered by its source address; a specific public address is refused at start.
+- A tailnet address counts as private only on a listener the owner put on the tailnet's own address (`DINE_LAN_ADDR`).
+- The relay's guest places are gone. A new machine or a device that asks for a code needs the owner at the relay's host (`dine relay admit KEY`), or `dine device add KEY`.
+- LAN-open has no mode without the proxy's secret, and the first owner is listed with `dine user add EMAIL --role owner`.
+- Connect AWS's callback (TCP 7843) is left as it is; it is closed from outside today and the daily check fails if it opens.
+
+## Not done
+
+- A Linux installer test that a default install writes no `dined-lan.socket`: the Linux branch picks its backend from `/dev/kvm` and needs systemd, so it needs a harness of its own (the macOS one does not cover it).
+- Sign-in end to end (`e2e_signin.rs`) still boots real sandboxes and runs with `scripts/e2e.sh` only.
+
+## Deploying
+
+- `dined` (both machines): by self-update. On London, LAN-open now needs the sign-in proxy to send `X-Dine-Proxy-Secret` and to reach port 7435 from a private address.
+- The relay's host (Box): run `dine relay enable --host relay.iakte.ch --contact <the same email>` once after the update. It writes the new iroh-relay config (port 80 closed), `dine-relay-access.socket` and the `dined` drop-in, and restarts `dined` and the relay. Until then `dined` binds 7436 itself (with a warning) and the daily outside check fails on TCP 80.

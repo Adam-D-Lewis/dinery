@@ -213,7 +213,7 @@ The callback marked the code used ("verifying") and ran the session check as an 
 - **Connect AWS's pending list is changed without a lock** (`aws_connect.rs` read, change, write), so two calls at once can both see a code as unused. Fix: one mutex or transaction around each change.
 - **Minted cloud tokens are stored unsealed** in the readable `meta` column (`state/db.rs`); a backup taken within a token's lifetime holds live tokens. Fix: move `minted` into the sealed secret.
 - **A person's credential tag is 32 bits** (`scope.rs:15`); about 2^32 hashes find another listed email with the same tag. Fix: 128 bits, or store the owner's email.
-- **Another local user can answer the relay's access check while dined restarts**, by binding 127.0.0.1:7436 first and saying yes to everyone. Fix: systemd socket activation for 7436.
+- **Another local user can answer the relay's access check while dined restarts**, by binding 127.0.0.1:7436 first and saying yes to everyone. Fixed: `dine-relay-access.socket` holds the port (`relay_daemon::nobody_else_can_answer_the_relays_check_while_dined_restarts`, [exposure](../design/exposure.md)).
 - **The SSH broker leaves `~C` escapes on** (`ssh_broker.rs:385`, `-tt`); OpenSSH before 9.2 allows runtime forwards through it. Fix: `-o EscapeChar=none`.
 - **Postgres answers a cleartext password request under `sslmode=require`** (`pg_proxy.rs:726`) without checking the server certificate; a man in the middle reads the password. The default `verify-full` is not affected. Fix: refuse cleartext and md5 unless `verify-full`.
 - **GitHub App installation tokens are not narrowed** to the sandbox's repository or permissions; a sandbox granted the connection can push to every repository of the installation. Fix: pass `repositories` and `permissions` when minting.
@@ -249,7 +249,7 @@ Checked live and sound:
 Not probed, and the checks to run from a host on the LAN or the internet:
 - machine-a from the LAN: `nmap -sT -p- --max-rate 100 192.0.2.10`; `curl -sk -H 'Origin: https://dine.example.com' -H 'X-Auth-Request-Email: alice@example.com' http://192.0.2.10:7435/` (must be 403); the same through `https://dine.example.com` without a sign-in (must redirect to the sign-in); `testssl.sh dine.example.com`.
 - Port 7843 on relay.example.com: `openssl s_client -connect relay.example.com:7843 -alpn dine-connect/1` (the certificate's SHA-256 must be the pin the control plane registered); one `POST` with a junk code (must be refused, nothing echoed).
-- The relay's access check with a key that is not in the fleet: an iroh client with a fresh key must be refused at relay.example.com.
+- The relay's access check with a key that is not in the fleet: an iroh client with a fresh key must be refused at relay.example.com. Now every unknown key is refused, the first one too (`relay_live::strangers_cannot_use_the_fleets_relay_even_between_themselves`); before, 16 per 10 minutes got on.
 - `dine.example.com` does not resolve from the sandbox's resolver.
 
 ## Checked and sound
