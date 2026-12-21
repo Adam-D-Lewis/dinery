@@ -233,11 +233,19 @@ impl Db {
         // A new database is bound from its first row, kept by whichever
         // opener comes first (two at once must not both insert it), then
         // checked by every one.
-        let first = self.seal(KEY_CHECK_BOUND, "key_check");
-        c.execute(
-            "INSERT OR IGNORE INTO key_check (id, sealed) VALUES (1, ?1)",
-            [first],
-        )?;
+        // Read first: an existing database takes no write lock here.
+        let had: Option<Vec<u8>> = c
+            .query_row("SELECT sealed FROM key_check WHERE id = 1", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if had.is_none() {
+            let first = self.seal(KEY_CHECK_BOUND, "key_check");
+            c.execute(
+                "INSERT OR IGNORE INTO key_check (id, sealed) VALUES (1, ?1)",
+                [first],
+            )?;
+        }
         let have: Vec<u8> = c.query_row("SELECT sealed FROM key_check WHERE id = 1", [], |r| {
             r.get(0)
         })?;
