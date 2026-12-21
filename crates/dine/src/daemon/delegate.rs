@@ -531,6 +531,9 @@ impl Daemon {
         model: Option<String>,
     ) -> anyhow::Result<Response> {
         let child = child_of(caller, 0).map_err(anyhow::Error::msg)?;
+        if let Some(m) = model.as_deref().filter(|m| !m.trim().is_empty()) {
+            self.check_reachable(m.trim()).await?;
+        }
         // The asking agent, when the sandbox says which and it is its own.
         let by = from
             .and_then(|f| f.parse::<AgentId>().ok())

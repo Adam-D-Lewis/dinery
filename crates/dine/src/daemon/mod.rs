@@ -1272,6 +1272,9 @@ impl Daemon {
                 bare,
                 tune,
             } => {
+                if let Some(m) = tune.model.as_deref().filter(|m| !m.trim().is_empty()) {
+                    self.check_reachable(m.trim()).await?;
+                }
                 let known = self.known_credentials().await?;
                 let chrome = self.chrome_choose_all(&browser_profiles, p).await?;
                 // The CLI signed in as a device asks as that device, whose

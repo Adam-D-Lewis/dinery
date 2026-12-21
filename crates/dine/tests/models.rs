@@ -421,3 +421,55 @@ async fn an_agent_inside_a_sandbox_chooses_models_but_never_credentials() {
         "{l:?}"
     );
 }
+
+/// Sets the fleet's Pi models.json to `json`.
+fn set_pi_models(w: &World, json: &str) {
+    let file = w.msb.join("pi-models.json");
+    std::fs::write(&file, json).unwrap();
+    let out = run(
+        w,
+        &["machine", "set", "--pi-models", &file.display().to_string()],
+    );
+    assert!(out.status.success(), "{}", said(&out));
+}
+
+/// A provider on a network this machine is not on (the owner's LAN model
+/// server, seen from another machine) is listed as unavailable here, with
+/// why, and a start on it is refused before anything is made; one this
+/// machine reaches is offered.
+#[tokio::test]
+async fn a_provider_this_machine_cannot_reach_is_shown_unavailable_and_refused() {
+    let w = world();
+    let here = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = here.local_addr().unwrap().port();
+    set_pi_models(
+        &w,
+        &format!(
+            r#"{{"providers":{{"lab":{{"baseUrl":"https://llm.lan.invalid/v1","api":"openai-completions","models":[{{"id":"gpu"}}]}},"near":{{"baseUrl":"http://127.0.0.1:{port}/v1","api":"openai-completions","models":[{{"id":"small"}}]}}}}}}"#
+        ),
+    );
+    let text = said(&run(&w, &["models"]));
+    assert!(
+        text.contains("unavailable here: llm.lan.invalid does not resolve on this machine"),
+        "{text}"
+    );
+    let near = text
+        .lines()
+        .skip_while(|l| !l.starts_with("near "))
+        .nth(1)
+        .unwrap_or("");
+    assert!(!near.contains("unavailable"), "{text}");
+
+    let out = run(&w, &["new", "hello", "--model", "lab/gpu", "--no-attach"]);
+    assert!(!out.status.success());
+    assert!(
+        said(&out).contains("llm.lan.invalid does not resolve"),
+        "{}",
+        said(&out)
+    );
+    nothing_made(&w);
+
+    let (id, _) = new_ok(&w, &["hello", "--model", "near/small"]);
+    w.wait_running(&id).await;
+    drop(here);
+}

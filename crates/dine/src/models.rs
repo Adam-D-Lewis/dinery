@@ -112,6 +112,25 @@ pub fn url_host(url: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
+/// The port of a base URL: its own, else the scheme's.
+pub fn url_port(url: &str) -> Option<u16> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let after = match authority.strip_prefix('[') {
+        Some(v6) => v6.split_once(']')?.1,
+        None => authority.rsplit_once(':').map_or("", |(_, p)| p),
+    };
+    match after.trim_start_matches(':') {
+        "" => match scheme.to_ascii_lowercase().as_str() {
+            "https" => Some(443),
+            "http" => Some(80),
+            _ => None,
+        },
+        p => p.parse().ok(),
+    }
+}
+
 /// Whether credential host pattern `pattern` (`api.x.com`, `*.x.com`)
 /// covers `host`.
 fn covers(pattern: &str, host: &str) -> bool {
@@ -470,6 +489,15 @@ mod tests {
         let fw = find(&cat, "fireworks/m").unwrap();
         assert_eq!(fw.env.as_deref(), Some("FIREWORKS_API_KEY"));
         assert!(fw.credentials.is_empty());
+    }
+
+    #[test]
+    fn a_base_urls_port_is_its_own_or_its_schemes() {
+        assert_eq!(url_port("https://llm.example.org/v1"), Some(443));
+        assert_eq!(url_port("http://10.0.0.5:8080/v1"), Some(8080));
+        assert_eq!(url_port("http://[fd00::1]:9000/v1"), Some(9000));
+        assert_eq!(url_port("http://[fd00::1]/v1"), Some(80));
+        assert_eq!(url_port("ftp://x/"), None);
     }
 
     #[test]
