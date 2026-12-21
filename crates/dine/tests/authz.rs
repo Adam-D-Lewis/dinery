@@ -53,7 +53,10 @@ fn every_request() -> Vec<Request> {
         Request::Start {
             workspace: "abcd1234".parse().unwrap(),
         },
-        Request::Remove { workspace: ws },
+        Request::Remove {
+            workspace: ws,
+            force: false,
+        },
         Request::StopAgent {
             agent: "abcd1234.1".parse().unwrap(),
         },
@@ -493,7 +496,10 @@ fn every_device_of_the_owner_may_stop_agents_and_stop_or_delete_sandboxes() {
         Request::Start {
             workspace: ws.clone(),
         },
-        Request::Remove { workspace: ws },
+        Request::Remove {
+            workspace: ws,
+            force: false,
+        },
     ];
     let client = Principal::Client(SecretKey::generate().public());
     for p in [Principal::Owner, client, Principal::LanOpen] {

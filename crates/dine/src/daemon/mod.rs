@@ -55,6 +55,7 @@ mod services;
 mod sprites;
 mod ssh;
 mod streams;
+mod transcripts;
 mod update;
 mod usage;
 mod users;
@@ -221,6 +222,8 @@ pub struct Daemon {
     profile_unreadable: std::sync::atomic::AtomicBool,
     /// Documents agents published here (`crate::artifacts`).
     artifacts: crate::artifacts::Store,
+    /// Transcript captures under way, and what each sent (`daemon::transcripts`).
+    captures: transcripts::Captures,
     /// Phone calls agents asked for here (`crate::calls`).
     calls: crate::calls::Store,
     /// Orchestrator chats kept here (`daemon::orchestrator`).
@@ -480,6 +483,7 @@ pub async fn run(
             None => Vault::elsewhere(),
         },
         artifacts: crate::artifacts::Store::new(paths.data.join("artifacts")),
+        captures: Default::default(),
         calls: crate::calls::Store::new(paths.data.join("calls")),
         chats: orchestrator::Chats::new(paths.data.join("chat")),
         failures: crate::failure::Logs::new(paths.data.join("failures")),
@@ -803,6 +807,7 @@ pub async fn run(
     tokio::spawn(d.clone().idle_loop());
     tokio::spawn(d.clone().reclaim_loop());
     tokio::spawn(d.clone().rollout_loop());
+    tokio::spawn(d.clone().transcript_backfill());
     {
         let d = d.clone();
         tokio::spawn(async move { d.msb.protect_host_services().await });
@@ -1293,7 +1298,33 @@ impl Daemon {
                 Response::Ok
             }
             Request::Start { workspace } => self.start(&workspace).await?,
-            Request::Remove { workspace } => self.remove(&workspace).await?,
+            Request::Remove { workspace, force } => self.remove(&workspace, force).await?,
+            Request::TranscriptList { query } => self.transcript_list(p, query)?,
+            Request::TranscriptGet { workspace } => self.transcript_get(p, &workspace)?,
+            Request::TranscriptRead {
+                workspace,
+                name,
+                offset,
+            } => self.transcript_read(p, &workspace, &name, offset)?,
+            Request::TranscriptDelete { workspace } => self.transcript_delete(p, &workspace)?,
+            Request::CpTranscriptPut {
+                workspace,
+                meta,
+                deleted,
+            } => {
+                let Principal::Machine(k) = p else {
+                    anyhow::bail!("not allowed");
+                };
+                Response::TranscriptLogs {
+                    logs: self.cp_transcript_put(&workspace, &meta.0, deleted, &k.to_string())?,
+                }
+            }
+            r @ Request::CpTranscriptLog { .. } => {
+                let Principal::Machine(k) = p else {
+                    anyhow::bail!("not allowed");
+                };
+                self.cp_transcript_log(r, &k.to_string())?
+            }
             Request::ResizePlan { workspace, resize } => Response::ResizePlan {
                 plan: self.resize_plan(&workspace, &resize).await?,
             },

@@ -152,6 +152,7 @@ impl Daemon {
 
     /// A turn ended: save what it did.
     pub(super) fn on_turn_end(self: &Arc<Self>, id: &WorkspaceId) {
+        self.transcript_soon(id);
         let (d, id) = (self.clone(), id.clone());
         tokio::spawn(async move {
             if let Err(e) = d.checkpoint_now(&id).await {

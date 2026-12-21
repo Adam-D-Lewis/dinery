@@ -813,7 +813,7 @@ pub fn session_id(s: &str) -> bool {
 
 /// `url` without a user or password in it, or none when it is no URL a
 /// clone should name.
-fn plain_url(url: &str) -> Option<String> {
+pub(crate) fn plain_url(url: &str) -> Option<String> {
     if url.starts_with('-') || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return None;
     }

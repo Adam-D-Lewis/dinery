@@ -1413,13 +1413,18 @@ impl Daemon {
         let msb = self.msb_for(&w)?;
         if w.state == SandboxState::Running {
             self.chrome_save(&msb, &w).await;
+            if let Err(e) = self.transcript_capture(id, false).await {
+                tracing::warn!("transcript of {id} before it stops: {e:#}");
+            }
         }
         msb.stop(&id.sandbox_name()).await?;
         self.set_state(id, SandboxState::Stopped, None);
         Ok(Response::Ok)
     }
 
-    pub(super) async fn remove(&self, id: &WorkspaceId) -> anyhow::Result<Response> {
+    /// Deletes a sandbox once its transcript is stored a last time; with
+    /// `force`, even when that fails.
+    pub(super) async fn remove(&self, id: &WorkspaceId, force: bool) -> anyhow::Result<Response> {
         self.require(id)?;
         // Cancel a creation in progress; its lock guard drops with it.
         if let Some(task) = self.creating.lock().unwrap().remove(id) {
@@ -1427,6 +1432,16 @@ impl Daemon {
         }
         let lock = self.lock_for(id);
         let _held = lock.lock().await;
+        if let Err(e) = self.transcript_capture(id, true).await {
+            if !force {
+                anyhow::bail!(
+                    "{id} was not deleted: its transcript could not be stored ({e:#}). \
+                     `dine rm --force {id}` deletes it without a last capture"
+                );
+            }
+            tracing::warn!("deleting {id} without a last transcript capture: {e:#}");
+            self.transcript_mark_deleted(id).await;
+        }
         let w = self.require(id)?;
         self.stop_monitors(id);
         let msb = self.msb_for(&w).unwrap_or_else(|_| self.msb.clone());
@@ -1458,6 +1473,7 @@ impl Daemon {
         self.forget_presence(id);
         self.changed();
         self.grants_close(id).await;
+        self.transcript_forget(id);
         Ok(Response::Ok)
     }
 

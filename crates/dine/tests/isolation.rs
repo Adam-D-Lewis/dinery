@@ -210,6 +210,7 @@ async fn a_persons_live_stream_never_names_another_persons_sandbox() {
         },
         Request::Remove {
             workspace: ws.clone(),
+            force: false,
         },
     ] {
         // Some are refused in some states; only what reaches bob counts.

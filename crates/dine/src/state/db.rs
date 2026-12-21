@@ -94,7 +94,38 @@ const MIGRATIONS: &[&str] = &[
         body TEXT NOT NULL
     ) STRICT;
     CREATE INDEX chrome_profile_uses_by_workspace ON chrome_profile_uses (workspace);",
+    // 3: transcripts of workspaces (docs/design/transcripts.md). A log's
+    // pieces are kept by generation: a new copy is written beside the kept
+    // one and swapped in when whole.
+    "CREATE TABLE transcripts (
+        workspace TEXT PRIMARY KEY,
+        owner TEXT,
+        machine TEXT NOT NULL,
+        created_ms INTEGER NOT NULL,
+        updated_ms INTEGER NOT NULL,
+        deleted_ms INTEGER,
+        meta BLOB NOT NULL
+    ) STRICT;
+    CREATE TABLE transcript_logs (
+        workspace TEXT NOT NULL REFERENCES transcripts (workspace) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        generation INTEGER NOT NULL,
+        size INTEGER NOT NULL,
+        PRIMARY KEY (workspace, name)
+    ) STRICT;
+    CREATE TABLE transcript_pieces (
+        workspace TEXT NOT NULL REFERENCES transcripts (workspace) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        generation INTEGER NOT NULL,
+        at INTEGER NOT NULL,
+        len INTEGER NOT NULL,
+        data BLOB NOT NULL,
+        PRIMARY KEY (workspace, name, generation, at)
+    ) STRICT;",
 ];
+
+mod transcripts;
+pub use transcripts::{TranscriptRow, TranscriptWrite};
 
 const KEY_CHECK: &[u8] = b"dine control plane key check v1";
 

@@ -128,7 +128,11 @@ dine new https://github.com/octocat/Hello-World --agent claude "explain this rep
 | `dine stop WS` | Stop a sandbox. Its agents resume on `dine start`. |
 | `dine start WS` | Start a stopped sandbox and resume its agents; on a running sandbox, start its stopped agents again (`dine kill` stops one). |
 | `dine pause AGENT` | Pause a sandbox to give its memory back, keeping its disk. Takes the sandbox or any agent in it. Refused while an agent works, waits for input or has a terminal attached. It starts again by itself when anything needs it. [pause.md](../pause.md) |
-| `dine rm WS` | Delete a workspace and its sandbox. |
+| `dine rm WS` | Delete a workspace and its sandbox, after storing its transcript a last time. Refused when that fails; `--force` deletes it anyway. [transcripts.md](../transcripts.md) |
+| `dine transcript ls [TEXT]` | Agents' conversations, also of deleted sandboxes, newest first; with TEXT, those holding each of its words. |
+| `dine transcript show WS` | A transcript as Markdown. `--agent N` for one agent. |
+| `dine transcript export WS` | Write it to `-o FILE` (or standard output): Markdown, or `--raw` for the harness's own log. |
+| `dine transcript rm WS` | Delete a transcript for good. |
 | `dine set WS` | Resize: `--cpus N`, `--memory SIZE` (steps of 128M), `--disk SIZE` (only grows), `--dry-run`. Says first whether it applies live or restarts the sandbox. [resize.md](../resize.md) |
 | `dine vitals WS` | CPU and memory over time, with starts, stops, resizes and out-of-memory kills. `--range 1h|24h|7d|30d|all`. |
 | `dine logs WS` | The full log of the sandbox's last failure: the error, the command dinery ran, how it ended, what it printed and the end of the sandbox's own logs. |

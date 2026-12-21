@@ -21,8 +21,8 @@ One transcript per workspace, kept on the control plane, made of:
 ## When it is captured
 
 - **At every turn end** (`on_turn_end`), a capture of that workspace runs in the background, at most one at a time per workspace; a turn end during a capture runs one more after it. A crash or a lost machine then loses at most the turn under way.
-- **Before the VM stops** (`stop`, `pause`), as Chrome profiles are saved, so a stopped sandbox's transcript is current and `rm` need not boot it.
-- **A final capture before `rm`.** `remove` captures (booting a stopped sandbox for it only when the workspace ran since its last complete capture), then marks the transcript deleted, and only then removes the VM. If the capture fails (the control plane is down, the sandbox does not answer, the store is full), `rm` fails, names why, and deletes nothing. `dine rm --force` (and **Delete without transcript** in the app, shown after such a failure) deletes anyway; the transcript keeps what earlier captures stored and is marked deleted when the control plane can be reached.
+- **Before the VM stops** (`stop`, `pause`), as Chrome profiles are saved, so what happened up to the stop is kept even if the machine is lost afterwards.
+- **A final capture before `rm`.** `remove` captures (a stopped or paused sandbox's VM is started for it, its agents are not), then marks the transcript deleted, and only then removes the VM. If the capture fails (the control plane is down, the sandbox does not answer, the store is full), `rm` fails, names why, and deletes nothing. `dine rm --force` (and **Delete without transcript** in the app, shown after such a failure) deletes anyway; the transcript keeps what earlier captures stored and is marked deleted when the control plane can be reached.
 - Schedules' automatic cleanup removes run sandboxes through the same path: a capture that fails leaves the sandbox for the next cleanup pass.
 - **Backfill.** On its first start with this feature, each machine captures every workspace it holds (running, paused, stopped) once, one at a time; stopped ones are read without starting their agents. Done once per workspace (`Workspace::transcript_backfilled`), retried at the next start for those that failed.
 
@@ -72,7 +72,7 @@ Log names are checked on the worker and again on the control plane (`transcripts
 
 ## Slices
 
-Each is tested and pushed on its own; until the last, captures run but the app's page is behind `?transcripts=1`.
+Each is tested and pushed on its own. Captures go live with slice 3; the app's page ships when the owner deploys the web app.
 
 1. This note.
 2. Storage and API on the control plane: schema 3, `CpTranscriptPut`/`CpTranscriptLog`, `TranscriptList`/`Get`/`Read`/`Delete`, authorization, limits.

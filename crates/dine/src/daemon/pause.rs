@@ -437,6 +437,9 @@ impl Daemon {
         let stopped = async {
             let msb = self.msb_for(&w)?;
             self.chrome_save(&msb, &w).await;
+            if let Err(e) = self.transcript_capture(id, false).await {
+                tracing::warn!("transcript of {id} before its pause: {e:#}");
+            }
             msb.stop(&id.sandbox_name()).await
         }
         .await;

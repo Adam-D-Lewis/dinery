@@ -5,6 +5,6 @@ mod db;
 mod key;
 mod sealed;
 
-pub use db::{Conflict, Db, DbError, Import};
+pub use db::{Conflict, Db, DbError, Import, TranscriptRow, TranscriptWrite};
 pub use key::{CREDENTIAL, Key, KeySource};
 pub use sealed::{IDENTITY, MAGIC, PRIVATE_FILES, Sealed, seal_after};

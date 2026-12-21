@@ -195,7 +195,7 @@ Fields: `name: type`. `?` marks a field that may be left out (it has a default o
 | `interrupt` | `agent` | `ok`: one Esc sent into its terminal, nothing else typed. Refused for an exited agent or a sandbox not running. dine never sends it on its own | edit (anyone who may attach) | `dine interrupt AGENT` |
 | `stop` | `workspace` | `ok` | edit | `dine stop WS` |
 | `start` | `workspace` | `ok` | edit | `dine start WS` |
-| `remove` | `workspace` | `ok` | edit | `dine rm WS` |
+| `remove` | `workspace`, `force?: bool` | `ok` once its transcript is stored a last time; refused, deleting nothing, when that fails, unless `force` ([transcripts](transcripts.md)) | edit | `dine rm WS [--force]` |
 | `pause` | `workspace` | `ok` | edit | `dine pause AGENT` |
 | `stop_agent` | `agent` | `ok` | edit | `dine kill AGENT` |
 | `remove_agent` | `agent` | `ok` | edit | |
@@ -350,7 +350,7 @@ Credential values never leave the machine and never enter a sandbox; sandboxes g
 
 `dine workflows` is an alias of `dine agents`. Saved agent definitions are the app's workflows.
 
-### 5.10 Artifacts and calls
+### 5.10 Artifacts, transcripts and calls
 
 | op | fields | response | who | CLI |
 |---|---|---|---|---|
@@ -364,6 +364,12 @@ Credential values never leave the machine and never enter a sandbox; sandboxes g
 | `call_limits_set` | `limits: calls::Limits` | `ok` | shared | |
 | `call_connect` | `key` | `calls` | shared | |
 | `call_disconnect` | none | `ok` | shared | |
+| `transcript_list` | `query?` | `transcripts {transcripts}`: those the asker may see, newest first; with `query`, those holding each of its words | all | `dine transcript ls [TEXT]` |
+| `transcript_get` | `workspace` | `transcript {transcript}` | all | |
+| `transcript_read` | `workspace`, `name`, `offset` | `transcript_bytes {data, size}`: up to 1 MiB (base64) of log `name` (`<agent>/chat.jsonl`, or `<agent>/<harness>/<file>`, the harness's own) | all | `dine transcript show WS`, `dine transcript export WS [--raw]` |
+| `transcript_delete` | `workspace` | `ok` | edit | `dine transcript rm WS` |
+
+Transcripts are answered by the control plane: a worker passes these on. A person sees only the transcripts of their own workspaces.
 
 Agents publish artifacts and ask for calls from inside their sandbox (`dine artifact publish`, `dine call`), through `from_sandbox`, not through these requests.
 
@@ -469,6 +475,8 @@ These come only from other machines (or a joining one). Owner, devices, LanOpen 
 | `cp_aws_sign` | `request: Secret` | `aws_signed` | worker |
 | `cp_chrome_profile_get` | `profile`, `owner?`, `workspace`, `agent`, `started_by?` | `held_chrome_profile` | worker |
 | `cp_chrome_profile_put` | `profile`, `workspace`, `archive?`, `force?` | `ok` | worker |
+| `cp_transcript_put` | `workspace`, `meta: Secret` (JSON of `transcripts::Meta`), `deleted?` | `transcript_logs {logs}` | worker (only the machine that first stored that workspace's transcript) |
+| `cp_transcript_log` | `workspace`, `name`, `at`, `data: Secret` (base64, at most 1 MiB), `replace?`, `last?` | `ok` | worker (the same) |
 | `cp_aws_callback` | `code`, `trust_anchor_arn`, `profile_arn`, `role_arn` | | the relay's host |
 | `cp_callback_register` | `url`, `pin` | | the relay's host |
 | `ssh_uses_record` | `uses` | `ok` | worker |
@@ -482,7 +490,7 @@ These come only from other machines (or a joining one). Owner, devices, LanOpen 
 | `run_check` | `run` | `run_report` | control plane |
 | `run_cleanup` | `workspaces` | | control plane |
 
-That is 170 ops in all.
+That is 176 ops in all.
 
 ## 6. Examples
 

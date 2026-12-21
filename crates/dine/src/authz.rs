@@ -185,6 +185,9 @@ fn role_allows(role: Role, r: &Request) -> bool {
                 | ArtifactList
                 | ArtifactGet { .. }
                 | ArtifactRead { .. }
+                | TranscriptList { .. }
+                | TranscriptGet { .. }
+                | TranscriptRead { .. }
                 | CallList
                 | NetAudit { .. }
                 | ControlPlaneStatus
@@ -209,7 +212,7 @@ pub fn named_workspace(r: &Request) -> Option<&WorkspaceId> {
         Stop { workspace }
         | Pause { workspace }
         | Start { workspace }
-        | Remove { workspace }
+        | Remove { workspace, .. }
         | ResizePlan { workspace, .. }
         | Resize { workspace, .. }
         | UpdatePolicy { workspace, .. }
@@ -325,6 +328,10 @@ pub fn authorize(p: &Principal, r: &Request, now: u64) -> bool {
             | CpAwsSign { .. }
             | CpChromeProfileGet { .. }
             | CpChromeProfilePut { .. }
+            // A worker keeps its workspaces' transcripts there; the control
+            // plane holds each to the machine that first stored it.
+            | CpTranscriptPut { .. }
+            | CpTranscriptLog { .. }
             // The relay's host hands on a stack's report and says where
             // its public connect callback is.
             | CpAwsCallback { .. }
@@ -365,6 +372,8 @@ pub fn authorize(p: &Principal, r: &Request, now: u64) -> bool {
             | CpAwsSign { .. }
             | CpChromeProfileGet { .. }
             | CpChromeProfilePut { .. }
+            | CpTranscriptPut { .. }
+            | CpTranscriptLog { .. }
             | CpAwsCallback { .. }
             | CpCallbackRegister { .. }
             | CredsChanged { .. }
@@ -577,6 +586,11 @@ pub fn authorize(p: &Principal, r: &Request, now: u64) -> bool {
             | ArtifactGet { .. }
             | ArtifactRead { .. }
             | ArtifactDelete { .. }
+            // Transcripts of the device's workspaces (people: their own).
+            | TranscriptList { .. }
+            | TranscriptGet { .. }
+            | TranscriptRead { .. }
+            | TranscriptDelete { .. }
             // Calls the device's agents asked for (members: their own);
             // the key and limits are the owner's (`role_allows`).
             | CallList

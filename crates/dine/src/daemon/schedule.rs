@@ -636,7 +636,7 @@ impl Daemon {
         workspaces: Vec<WorkspaceId>,
     ) -> anyhow::Result<Response> {
         for ws in workspaces.into_iter().filter(|ws| self.get(ws).is_some()) {
-            match self.remove(&ws).await {
+            match self.remove(&ws, false).await {
                 Ok(_) => tracing::info!("removed {ws}: its scheduled run finished"),
                 Err(e) => tracing::warn!("removing {ws} after its scheduled run: {e:#}"),
             }
@@ -999,7 +999,7 @@ impl Daemon {
             }
         }
         for ws in gone.into_iter().filter(|ws| self.get(ws).is_some()) {
-            match self.remove(&ws).await {
+            match self.remove(&ws, false).await {
                 Ok(_) => tracing::info!("removed {ws}: its scheduled run finished"),
                 Err(e) => tracing::warn!("removing {ws} after its scheduled run: {e:#}"),
             }

@@ -1,0 +1,8 @@
+[
+	{ "entry": { "role": "user", "kind": "text", "text": "fix the flaky test\n" }, "markdown": "**User**\n\nfix the flaky test\n\n" },
+	{ "entry": { "role": "assistant", "kind": "text", "text": "## Done\n\nAll **12** pass." }, "markdown": "**Assistant**\n\n## Done\n\nAll **12** pass.\n\n" },
+	{ "entry": { "role": "assistant", "kind": "thinking", "text": "Look at the log." }, "markdown": "<details><summary>Thinking</summary>\n\nLook at the log.\n\n</details>\n\n" },
+	{ "entry": { "role": "assistant", "kind": "tool", "tool": "Bash", "text": "cargo test" }, "markdown": "**Tool: Bash**\n\n```\ncargo test\n```\n\n" },
+	{ "entry": { "role": "user", "kind": "result", "text": "a ``` fence inside\n" }, "markdown": "**Result**\n\n````\na ``` fence inside\n````\n\n" },
+	{ "entry": { "role": "system", "kind": "text", "text": "100 bytes of this log were left out here" }, "markdown": "_100 bytes of this log were left out here_\n\n" }
+]

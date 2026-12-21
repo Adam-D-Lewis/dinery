@@ -906,7 +906,11 @@ pub(super) fn for_control_plane(r: &Request) -> bool {
     use Request::*;
     matches!(
         r,
-        CredAdd { .. }
+        TranscriptList { .. }
+            | TranscriptGet { .. }
+            | TranscriptRead { .. }
+            | TranscriptDelete { .. }
+            | CredAdd { .. }
             | CredList
             | CredRemove { .. }
             | CredCheck { .. }
@@ -1001,6 +1005,8 @@ fn of_fleet_state(r: &Request) -> bool {
                 | CpAwsSign { .. }
                 | CpChromeProfileGet { .. }
                 | CpChromeProfilePut { .. }
+                | CpTranscriptPut { .. }
+                | CpTranscriptLog { .. }
                 | CpAwsCallback { .. }
                 | CpCallbackRegister { .. }
                 // The control plane's database or credentials, though

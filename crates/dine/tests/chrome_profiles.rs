@@ -832,7 +832,8 @@ async fn a_sign_in_opens_chrome_in_a_sandbox_of_its_own_and_save_keeps_it_as_a_p
     sign_in_as_agent(&w, &cancel, "chat.example.org");
     assert_eq!(
         w.d.request(Request::Remove {
-            workspace: cancel.workspace.clone()
+            workspace: cancel.workspace.clone(),
+            force: false,
         })
         .await,
         Response::Ok

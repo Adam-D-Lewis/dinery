@@ -196,6 +196,7 @@ fn requests_that_use_a_sandbox_wake_it_and_the_rest_do_not() {
         },
         Request::Remove {
             workspace: ws.clone(),
+            force: false,
         },
         Request::Pause {
             workspace: ws.clone(),

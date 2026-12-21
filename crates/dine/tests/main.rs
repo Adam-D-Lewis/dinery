@@ -199,6 +199,7 @@ mod state_db;
 mod state_version;
 mod stopped_start;
 mod stuck;
+mod transcripts;
 mod units;
 mod unknown_request;
 mod update;

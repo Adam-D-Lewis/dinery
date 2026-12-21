@@ -402,7 +402,11 @@ pub async fn fresh_sandbox(socket: &Path) -> Result<Option<String>, String> {
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     };
-    let _ = ask(Request::Remove { workspace: ws }).await;
+    let _ = ask(Request::Remove {
+        workspace: ws,
+        force: true,
+    })
+    .await;
     outcome
 }
 

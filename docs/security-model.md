@@ -50,6 +50,7 @@ For the attacks this defends against, one by one, see [Security](security.md). T
 | SSH private keys | The control plane. `dined` makes each login itself, to pinned host keys only ([ssh-keys.md](ssh-keys.md)). | Sandboxes. |
 | Browser sign-ins (cookies) | The control plane, sealed. A sandbox's Chrome is signed in through a proxy on the host ([browser-profiles.md](browser-profiles.md)). | Sandboxes. |
 | The database key | `~/.config/dine/db.key` (mode 0600), handed to `dined` by systemd. Never in the data directory. | Backups of the data directory, if you keep it apart. |
+| Agents' transcripts | The control plane's database, each piece sealed on its own; scrubbed of anything credential-like before it leaves the worker ([transcripts](transcripts.md)). | Anyone who may not see the workspace. |
 | Each machine's own key | Its data directory, sealed. | Other machines. |
 | Each device's key | The device: the Keychain in the iPhone and desktop apps, local storage in a browser. | Anywhere else. Machines know only its public half. |
 

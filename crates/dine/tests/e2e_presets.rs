@@ -133,6 +133,7 @@ async fn every_on_demand_preset_installs_and_runs() {
         let removed = d
             .request(Request::Remove {
                 workspace: shell.workspace.clone(),
+                force: false,
             })
             .await;
         assert_eq!(removed, Response::Ok);

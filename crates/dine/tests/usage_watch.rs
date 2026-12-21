@@ -443,6 +443,7 @@ async fn vitals_outlive_a_restart_come_back_by_the_minute_and_go_with_the_sandbo
         &sock,
         Request::Remove {
             workspace: STOPPED.parse().unwrap(),
+            force: false,
         },
     )
     .await;

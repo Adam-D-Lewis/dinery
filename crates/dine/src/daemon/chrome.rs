@@ -918,7 +918,7 @@ impl Daemon {
         );
         // Kept: the sandbox goes without handing anything back again.
         self.update(id, |w| w.chrome.clear());
-        self.remove(id).await?;
+        self.remove(id, true).await?;
         Ok(Response::ChromeProfileSaved { profile })
     }
 
@@ -953,7 +953,7 @@ impl Daemon {
             tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
             if d.get(&id).is_some_and(|w| w.signin.is_some()) {
                 tracing::info!("{id}: the Chrome profile sign-in ran out of time; nothing kept");
-                if let Err(e) = d.remove(&id).await {
+                if let Err(e) = d.remove(&id, true).await {
                     tracing::warn!("{id}: removing the sign-in: {e:#}");
                 }
             }

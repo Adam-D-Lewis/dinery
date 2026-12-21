@@ -145,7 +145,14 @@ async fn sign_in(paths: &Paths, name: String, update: bool) -> anyhow::Result<()
         _ = tokio::signal::ctrl_c() => false,
     };
     if !keep {
-        ask(paths, &Request::Remove { workspace: ws }).await?;
+        ask(
+            paths,
+            &Request::Remove {
+                workspace: ws,
+                force: true,
+            },
+        )
+        .await?;
         anyhow::bail!("cancelled: nothing kept");
     }
     print_saved(ask(paths, &Request::ChromeProfileSave { workspace: ws }).await?)

@@ -108,6 +108,7 @@ pub mod state_version;
 pub mod store;
 pub mod stuck;
 pub mod token_providers;
+pub mod transcripts;
 #[cfg(target_os = "linux")]
 pub mod trim;
 pub mod units;

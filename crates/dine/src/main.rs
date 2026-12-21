@@ -22,6 +22,7 @@ mod cli_resize;
 mod cli_schedule;
 mod cli_signin;
 mod cli_ssh;
+mod cli_transcripts;
 mod cli_update;
 mod cli_vitals;
 mod cli_voice;
@@ -288,8 +289,14 @@ enum Cmd {
         cmd: Option<cli_audit::AuditCmd>,
         workspace: Option<WorkspaceId>,
     },
-    /// Delete a workspace and its sandbox.
-    Rm { workspace: WorkspaceId },
+    /// Delete a workspace and its sandbox. Its transcript is stored a
+    /// last time first; if that fails, nothing is deleted.
+    Rm {
+        workspace: WorkspaceId,
+        /// Delete it even when its transcript cannot be stored.
+        #[arg(long)]
+        force: bool,
+    },
     /// Open a port served inside a sandbox in this computer's browser.
     Open {
         workspace: WorkspaceId,
@@ -533,6 +540,11 @@ enum Cmd {
     Agents {
         #[command(subcommand)]
         cmd: cli_agents::AgentsCmd,
+    },
+    /// Agents' conversations, kept after their sandboxes are deleted.
+    Transcript {
+        #[command(subcommand)]
+        cmd: cli_transcripts::TranscriptCmd,
     },
     /// Work that starts on its own: new agents or prompts, once or on a cron.
     Schedule {
@@ -889,6 +901,7 @@ fn reaches_another_machine(cmd: &Cmd) -> bool {
         | Cmd::Unmount { .. }
         | Cmd::Agents { .. }
         | Cmd::Schedule { .. }
+        | Cmd::Transcript { .. }
         | Cmd::Set { .. }
         | Cmd::Update(_)
         | Cmd::Cred { .. } => true,
@@ -1244,9 +1257,9 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 other => anyhow::bail!("unexpected reply: {other:?}"),
             }
         }
-        Cmd::Rm { workspace } => ok(connect()
+        Cmd::Rm { workspace, force } => ok(connect()
             .await?
-            .request(&Request::Remove { workspace })
+            .request(&Request::Remove { workspace, force })
             .await?)?,
         Cmd::Open {
             workspace,
@@ -1653,6 +1666,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Cmd::Voice { cmd } => cli_voice::run(&paths, cmd).await?,
         Cmd::Project { cmd } => cli_policy::project(&paths, cmd).await?,
         Cmd::Schedule { cmd } => cli_schedule::run(&paths, cmd).await?,
+        Cmd::Transcript { cmd } => cli_transcripts::run(&paths, cmd).await?,
         Cmd::Delegate { workspace, level } => {
             let delegate = match level.as_str() {
                 "off" | "0" => 0,

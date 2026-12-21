@@ -31,6 +31,7 @@ pub mod schedule;
 pub mod share;
 pub mod ssh;
 pub mod term;
+pub mod transcripts;
 pub mod turn_end;
 pub mod unpushed;
 pub mod update;
@@ -1329,8 +1330,13 @@ pub enum Request {
     Start {
         workspace: WorkspaceId,
     },
+    /// Deletes a sandbox, after storing its transcript a last time
+    /// (docs/design/transcripts.md). `force` deletes it even when that
+    /// capture fails.
     Remove {
         workspace: WorkspaceId,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        force: bool,
     },
     /// Pauses a sandbox to give its memory back (docs/pause.md): refused
     /// while any agent in it works, waits for input or has a terminal
@@ -2073,6 +2079,51 @@ pub enum Request {
     /// Deletes a document for good. Replies `Ok`.
     ArtifactDelete {
         id: String,
+    },
+    /// The transcripts the asker may see, newest first; with `query`, those
+    /// holding each of its words (`transcripts::Transcript::matches`).
+    /// Answered by the control plane. Replies `Transcripts`.
+    TranscriptList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+    },
+    /// One workspace's transcript. Replies `Transcript`.
+    TranscriptGet {
+        workspace: WorkspaceId,
+    },
+    /// Up to `transcripts::PIECE` bytes of one of its logs from `offset`.
+    /// Replies `TranscriptBytes`.
+    TranscriptRead {
+        workspace: WorkspaceId,
+        name: String,
+        offset: u64,
+    },
+    /// Deletes a transcript for good; its sandbox, if any, stays. Replies `Ok`.
+    TranscriptDelete {
+        workspace: WorkspaceId,
+    },
+    /// A worker stores what it knows of one of its workspaces
+    /// (`transcripts::Meta`, as JSON), and with `deleted`, that the
+    /// workspace is gone. Replies `TranscriptLogs`: the logs kept so far.
+    CpTranscriptPut {
+        workspace: WorkspaceId,
+        meta: control::Secret,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        deleted: bool,
+    },
+    /// A worker stores a piece of one of a workspace's logs: with
+    /// `replace`, of a new copy of it, begun at offset 0 and kept once
+    /// the `last` piece arrives; else added at its end (`at` its size).
+    /// `data` in base64. Replies `Ok`.
+    CpTranscriptLog {
+        workspace: WorkspaceId,
+        name: String,
+        at: u64,
+        data: control::Secret,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        replace: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        last: bool,
     },
     /// Starts the asker's orchestrator (docs/design/orchestrator.md) on
     /// this machine, the control plane: one per owner. Replies `Created`.
@@ -3179,6 +3230,22 @@ pub enum Response {
     },
     Artifacts {
         artifacts: Vec<artifacts::Artifact>,
+    },
+    Transcripts {
+        transcripts: Vec<transcripts::Transcript>,
+    },
+    Transcript {
+        transcript: transcripts::Transcript,
+    },
+    /// A piece of a log (`Request::TranscriptRead`): `data` in base64, and
+    /// the size of all of it.
+    TranscriptBytes {
+        data: String,
+        size: u64,
+    },
+    /// The logs a transcript keeps (`Request::CpTranscriptPut`).
+    TranscriptLogs {
+        logs: Vec<transcripts::Log>,
     },
     /// A document and its body (see `Request::ArtifactGet`).
     Artifact {
