@@ -269,14 +269,26 @@ fn claim_longer_than_lease_expires_at_lease() {
     let mut b = claiming("b", now);
     b.claim.as_mut().unwrap().until = u64::MAX;
     assert!(coord::blocker("a", std::slice::from_ref(&b), now + coord::LEASE - 1).is_some());
-    assert_eq!(coord::blocker("a", std::slice::from_ref(&b), now + coord::LEASE), None);
-    assert_eq!(coord::first_claim(std::slice::from_ref(&b), now + coord::LEASE), None);
-    assert_eq!(coord::blocker("a", std::slice::from_ref(&b), now + 100 * 365 * 86_400), None);
+    assert_eq!(
+        coord::blocker("a", std::slice::from_ref(&b), now + coord::LEASE),
+        None
+    );
+    assert_eq!(
+        coord::first_claim(std::slice::from_ref(&b), now + coord::LEASE),
+        None
+    );
+    assert_eq!(
+        coord::blocker("a", std::slice::from_ref(&b), now + 100 * 365 * 86_400),
+        None
+    );
 
     let mut future = claiming("b", now);
     future.claim.as_mut().unwrap().since = u64::MAX - 10;
     future.claim.as_mut().unwrap().until = u64::MAX;
-    assert_eq!(coord::blocker("a", std::slice::from_ref(&future), now), None);
+    assert_eq!(
+        coord::blocker("a", std::slice::from_ref(&future), now),
+        None
+    );
     let mut settled = claiming("b", 0);
     settled.claim = None;
     settled.last = Some(UpdateEvent {
@@ -311,7 +323,13 @@ fn a_build_that_failed_on_any_machine_is_installed_on_none() {
 fn the_newest_record_of_each_machine_is_kept() {
     let mut known = std::collections::BTreeMap::new();
     coord::merge(&mut known, "me", "b", vec![claiming("b", 10)], 100);
-    coord::merge(&mut known, "me", "b", vec![claiming("b", 5), claiming("me", 99)], 100);
+    coord::merge(
+        &mut known,
+        "me",
+        "b",
+        vec![claiming("b", 5), claiming("me", 99)],
+        100,
+    );
     assert_eq!(
         known.len(),
         1,
@@ -1025,10 +1043,21 @@ fn a_release_key_dropped_into_the_data_directory_is_not_trusted() {
     let gh = github::Github::start();
     let m = Machine::with(&gh.url, Vec::new(), |_| {});
     std::fs::write(m.home.join("data/update-keys.pem"), &public).unwrap();
-    publish(&gh, &dir, &private, "1111111111111111111111111111111111111111", 10, b"#!/bin/sh\nexit 1\n");
+    publish(
+        &gh,
+        &dir,
+        &private,
+        "1111111111111111111111111111111111111111",
+        10,
+        b"#!/bin/sh\nexit 1\n",
+    );
     let s = m.cli(&["update", "--now"]);
     assert!(s.contains("does not match any trusted release key"), "{s}");
-    assert!(!m.home.join(".local/lib/dine-1111111111111111111111111111111111111111").exists());
+    assert!(
+        !m.home
+            .join(".local/lib/dine-1111111111111111111111111111111111111111")
+            .exists()
+    );
 }
 
 #[test]

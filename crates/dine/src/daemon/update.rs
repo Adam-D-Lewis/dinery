@@ -73,7 +73,14 @@ impl Daemon {
         let (Some(incoming), Some(sender)) = (incoming, sender) else {
             return;
         };
-        if !self.fleet.lock().unwrap().members().machines.contains_key(sender) {
+        if !self
+            .fleet
+            .lock()
+            .unwrap()
+            .members()
+            .machines
+            .contains_key(sender)
+        {
             return;
         }
         let me = self.identity.public().to_string();
@@ -162,12 +169,20 @@ impl Daemon {
 
     /// Tells the owner when anyone but the owner at the machine changed its
     /// update settings, so a change they did not make is seen.
-    fn update_settings_changed(&self, before: &UpdateSettings, after: &UpdateSettings, p: &Principal) {
+    fn update_settings_changed(
+        &self,
+        before: &UpdateSettings,
+        after: &UpdateSettings,
+        p: &Principal,
+    ) {
         use dine_proto::notify::EventKind;
         if *p == Principal::Owner || before == after {
             return;
         }
-        let what = match (before.enabled != after.enabled, before.paused != after.paused) {
+        let what = match (
+            before.enabled != after.enabled,
+            before.paused != after.paused,
+        ) {
             (true, _) => "turned self-update on",
             (_, true) => "resumed self-update",
             _ => "changed its update settings",

@@ -247,8 +247,7 @@ impl Db {
                 true
             }
         };
-        self.bound
-            .store(bound, std::sync::atomic::Ordering::SeqCst);
+        self.bound.store(bound, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
 
@@ -304,8 +303,7 @@ impl Db {
             [self.seal(KEY_CHECK_BOUND, "key_check")],
         )?;
         tx.commit()?;
-        self.bound
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.bound.store(true, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }
 
@@ -378,7 +376,13 @@ impl Db {
         Ok(())
     }
 
-    fn join(&self, name: &str, meta: &str, secret: &[u8], tag: Option<&[u8]>) -> Result<Credential> {
+    fn join(
+        &self,
+        name: &str,
+        meta: &str,
+        secret: &[u8],
+        tag: Option<&[u8]>,
+    ) -> Result<Credential> {
         self.check_tag("credentials", name, meta, tag)?;
         let mut c: Credential = serde_json::from_str(meta)?;
         let s: CredentialSecret =
@@ -410,8 +414,8 @@ impl Db {
         type Row = (String, String, Vec<u8>, Option<Vec<u8>>);
         let rows: Vec<Row> = {
             let conn = self.conn.lock().unwrap();
-            let mut st = conn
-                .prepare("SELECT name, meta, secret, bound FROM credentials ORDER BY name")?;
+            let mut st =
+                conn.prepare("SELECT name, meta, secret, bound FROM credentials ORDER BY name")?;
             st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
                 .collect::<std::result::Result<_, _>>()?
         };
@@ -962,7 +966,12 @@ impl Db {
             "INSERT INTO documents (name, body, updated_ms, bound) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (name) DO UPDATE SET body = excluded.body,
              updated_ms = excluded.updated_ms, bound = excluded.bound",
-            params![name, body, now_ms() as i64, self.tag("documents", name, &body)],
+            params![
+                name,
+                body,
+                now_ms() as i64,
+                self.tag("documents", name, &body)
+            ],
         )?;
         Ok(())
     }

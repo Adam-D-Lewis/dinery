@@ -178,13 +178,21 @@ fn a_key_file_in_the_clear_is_refused() {
     let data = dir.0.join("data");
     std::fs::create_dir_all(&data).unwrap();
     let chosen = iroh::SecretKey::generate();
-    let hex: String = chosen.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    let hex: String = chosen
+        .to_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     std::fs::write(data.join("identity"), &hex).unwrap();
     std::fs::write(data.join("service-key"), "chosen-service-key").unwrap();
     let sealed = dine::state::Sealed::with_key_file(&dir.0.join("db.key"), &data).unwrap();
     let err = sealed.identity().expect_err("a planted identity was taken");
     assert!(err.to_string().contains("not sealed"), "{err:#}");
-    assert_eq!(std::fs::read_to_string(data.join("identity")).unwrap(), hex, "left as found");
+    assert_eq!(
+        std::fs::read_to_string(data.join("identity")).unwrap(),
+        hex,
+        "left as found"
+    );
     let remade = sealed
         .read_or_remake(&data.join("service-key"), || Ok(b"made-by-dine".to_vec()))
         .unwrap();
@@ -195,7 +203,11 @@ fn a_key_file_in_the_clear_is_refused() {
 #[tokio::test]
 async fn dined_never_runs_as_an_identity_planted_in_the_clear() {
     let chosen = iroh::SecretKey::generate();
-    let hex: String = chosen.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    let hex: String = chosen
+        .to_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     let env = vec![
         ("DINE_GUEST".to_owned(), guest().display().to_string()),
         ("DINE_BACKEND".to_owned(), "msb".to_owned()),
@@ -243,7 +255,9 @@ fn every_file(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
             let p = e.path();
             match e.file_type() {
                 Ok(t) if t.is_dir() => todo.push(p),
-                Ok(t) if t.is_file() => out.push((p.clone(), std::fs::read(&p).unwrap_or_default())),
+                Ok(t) if t.is_file() => {
+                    out.push((p.clone(), std::fs::read(&p).unwrap_or_default()))
+                }
                 _ => {}
             }
         }
@@ -275,18 +289,28 @@ async fn the_push_signing_key_and_subscriptions_are_sealed() {
     let data = d.home.join("data");
     let deadline = Instant::now() + Duration::from_secs(10);
     while data.join("push.json").exists() {
-        assert!(Instant::now() < deadline, "push.json was never removed\n{}", d.log());
+        assert!(
+            Instant::now() < deadline,
+            "push.json was never removed\n{}",
+            d.log()
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     d.crash();
     let raw = std::fs::read(data.join("push.sealed")).unwrap();
-    assert!(dine::state::Sealed::is_sealed(&raw), "push.sealed is in the clear");
+    assert!(
+        dine::state::Sealed::is_sealed(&raw),
+        "push.sealed is in the clear"
+    );
     let opened = common::sealed(&d.home)
         .read(&data.join("push.sealed"))
         .unwrap()
         .unwrap();
     let kept: serde_json::Value = serde_json::from_slice(&opened).unwrap();
-    assert_eq!(kept["vapid"], old, "the key an older dine kept was not taken over");
+    assert_eq!(
+        kept["vapid"], old,
+        "the key an older dine kept was not taken over"
+    );
     for (f, bytes) in every_file(&data) {
         assert!(
             !bytes.windows(old.len()).any(|w| w == old.as_bytes()),
@@ -307,17 +331,24 @@ async fn the_cli_device_key_is_sealed_and_a_planted_one_is_never_admitted() {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let first = String::from_utf8_lossy(&o.stdout).trim().to_owned();
     let raw = std::fs::read(&at).unwrap();
-    assert!(dine::state::Sealed::is_sealed(&raw), "cli-device.key is in the clear");
+    assert!(
+        dine::state::Sealed::is_sealed(&raw),
+        "cli-device.key is in the clear"
+    );
     // The same key again: it opens.
     let o = w.d.cli(&["device", "key"]);
     assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), first);
 
     let chosen = iroh::SecretKey::generate();
-    let hex: String = chosen.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    let hex: String = chosen
+        .to_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     std::fs::remove_file(&at).unwrap();
     {
-        use std::os::unix::fs::OpenOptionsExt;
         use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
         let mut f = std::fs::OpenOptions::new()
             .create_new(true)
             .write(true)
@@ -333,9 +364,16 @@ async fn the_cli_device_key_is_sealed_and_a_planted_one_is_never_admitted() {
         .output()
         .unwrap();
     assert!(!o.status.success(), "a planted key was used");
-    assert!(String::from_utf8_lossy(&o.stderr).contains("in the clear"), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("in the clear"),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
     let fleet = std::fs::read_to_string(w.d.home.join("data/fleet.json")).unwrap();
     let fleet = dine::fleet::Fleet::from_json(&fleet).unwrap();
-    assert!(!fleet.is_client(&chosen.public()), "the planted key was admitted");
+    assert!(
+        !fleet.is_client(&chosen.public()),
+        "the planted key was admitted"
+    );
     w.d.crash();
 }

@@ -139,7 +139,9 @@ impl PushState {
     pub(super) fn retire_legacy(&mut self) {
         if let Some(legacy) = self.legacy.take() {
             match std::fs::remove_file(&legacy) {
-                Ok(()) => tracing::info!("removed {}: the push key is sealed now", legacy.display()),
+                Ok(()) => {
+                    tracing::info!("removed {}: the push key is sealed now", legacy.display())
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => tracing::warn!("removing {}: {e}", legacy.display()),
             }

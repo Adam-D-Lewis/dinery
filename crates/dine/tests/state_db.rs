@@ -212,7 +212,8 @@ fn open(home: &Path) -> Db {
 fn tampered_meta_does_not_open() {
     let home = tmp();
     let db = open(&home);
-    db.credential_put(&cred("github", "canary-secret-value")).unwrap();
+    db.credential_put(&cred("github", "canary-secret-value"))
+        .unwrap();
     db.credential_put(&cred("other", "value-2")).unwrap();
     drop(db);
     rewrite(
@@ -220,14 +221,28 @@ fn tampered_meta_does_not_open() {
         "UPDATE credentials SET meta = replace(meta, 'api.github.com', 'attacker.example.net') WHERE name = 'github'",
     );
     let db = open(&home);
-    let err = db.credential_get("github").expect_err("a moved credential opened");
+    let err = db
+        .credential_get("github")
+        .expect_err("a moved credential opened");
     assert!(matches!(err, dine::state::DbError::Tampered(_)), "{err}");
-    assert!(db.credentials().is_err(), "the list opened a moved credential");
-    assert_eq!(db.credential_get("other").unwrap().unwrap().value, "value-2");
+    assert!(
+        db.credentials().is_err(),
+        "the list opened a moved credential"
+    );
+    assert_eq!(
+        db.credential_get("other").unwrap().unwrap().value,
+        "value-2"
+    );
 
     // Nor can the binding be dropped.
-    rewrite(&home, "UPDATE credentials SET bound = NULL WHERE name = 'other'");
-    assert!(db.credential_get("other").is_err(), "an unbound credential opened");
+    rewrite(
+        &home,
+        "UPDATE credentials SET bound = NULL WHERE name = 'other'",
+    );
+    assert!(
+        db.credential_get("other").is_err(),
+        "an unbound credential opened"
+    );
 }
 
 /// The fleet's settings (the mail server the SMTP password is sent to among
@@ -263,7 +278,8 @@ fn a_database_from_before_binding_opens_until_it_is_bound() {
     drop(db);
     // As an older dine left it: no bindings, and its own key check.
     let c = rusqlite::Connection::open(home.join("data/state.db")).unwrap();
-    c.execute("UPDATE credentials SET bound = NULL", []).unwrap();
+    c.execute("UPDATE credentials SET bound = NULL", [])
+        .unwrap();
     c.execute("UPDATE documents SET bound = NULL", []).unwrap();
     c.execute(
         "UPDATE key_check SET sealed = ?1 WHERE id = 1",
@@ -273,11 +289,17 @@ fn a_database_from_before_binding_opens_until_it_is_bound() {
     drop(c);
 
     let db = open(&home);
-    assert_eq!(db.credential_get("github").unwrap().unwrap().value, "value-1");
+    assert_eq!(
+        db.credential_get("github").unwrap().unwrap().value,
+        "value-1"
+    );
     assert!(db.doc_get::<serde_json::Value>("mail").unwrap().is_some());
     db.bind().unwrap();
     drop(db);
-    rewrite(&home, "UPDATE credentials SET bound = NULL WHERE name = 'github'");
+    rewrite(
+        &home,
+        "UPDATE credentials SET bound = NULL WHERE name = 'github'",
+    );
     let db = open(&home);
     assert!(db.credential_get("github").is_err(), "unbound after bind");
     assert!(db.doc_get::<serde_json::Value>("mail").unwrap().is_some());

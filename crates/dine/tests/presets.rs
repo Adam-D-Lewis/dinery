@@ -207,7 +207,10 @@ fn sandbox_installs_are_pinned_and_checked() {
                 assert!(script.contains(&format!(" {name}@{}\n", package.version)));
                 // Its dependencies are frozen at a reviewed time, not floating.
                 assert!(is_utc_time(deps_before), "{}: {deps_before}", p.id);
-                assert!(script.contains(&format!("--before={deps_before} ")), "{script}");
+                assert!(
+                    script.contains(&format!("--before={deps_before} ")),
+                    "{script}"
+                );
                 assert_eq!(script.contains("--ignore-scripts"), !scripts, "{}", p.id);
                 assert_eq!(script.contains("--omit=optional"), !optional, "{}", p.id);
             }
@@ -235,7 +238,10 @@ fn sandbox_installs_are_pinned_and_checked() {
             } => {
                 assert!(script.contains(&format!("--python {python} {name}=={}", package.version)));
                 assert!(is_utc_time(deps_before), "{}: {deps_before}", p.id);
-                assert!(script.contains(&format!("--exclude-newer {deps_before} ")), "{script}");
+                assert!(
+                    script.contains(&format!("--exclude-newer {deps_before} ")),
+                    "{script}"
+                );
                 assert!(script.contains("| sha256sum -c"), "uv itself is checked");
             }
         }

@@ -991,7 +991,10 @@ fn a_device_may_resume_updates_but_never_pause_them() {
     ] {
         assert!(!authorize(&p, &pause, 0), "{p:?} paused updates");
         assert!(authorize(&p, &resume, 0), "{p:?} could not resume");
-        assert!(authorize(&p, &Request::UpdateNow, 0), "{p:?} could not check now");
+        assert!(
+            authorize(&p, &Request::UpdateNow, 0),
+            "{p:?} could not check now"
+        );
     }
     assert!(authorize(&Principal::Owner, &pause, 0));
 }
