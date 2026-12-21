@@ -93,19 +93,30 @@ impl LanApp {
             .await
             .map_err(|e| anyhow::anyhow!("cannot listen on {ip}:{}: {e}", self.port))?;
         let url = format!("http://{}/", listener.local_addr()?);
+        // Anyone on the network reaches it: a cap on connections, and on
+        // connections from one address, before a byte is read, and a
+        // deadline on the request head, so idle ones hold nothing for long.
+        let gate =
+            crate::accept::Gate::new(crate::app::MAX_CONNECTIONS, crate::app::MAX_PER_SOURCE);
         let task = tokio::spawn(async move {
             loop {
-                let Ok((conn, from)) = listener.accept().await else {
-                    // Out of file descriptors, say: try again shortly.
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                    continue;
+                let (conn, from) = match listener.accept().await {
+                    Ok(c) => c,
+                    Err(e) => {
+                        crate::accept::after_error("the home-network app", &e).await;
+                        continue;
+                    }
                 };
                 // Never the internet, even routed to this private address.
                 if !crate::exposure::answers(ip.into(), from.ip()) {
                     continue;
                 }
+                let Some(pass) = gate.admit(from.ip()) else {
+                    continue;
+                };
                 let config = config.clone();
                 tokio::spawn(async move {
+                    let _pass = pass;
                     let _ = crate::app::respond(conn, |_| config()).await;
                 });
             }

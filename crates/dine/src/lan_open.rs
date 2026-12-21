@@ -28,7 +28,12 @@ pub const PORT: u16 = 7435;
 const MAX_CONNECTIONS: usize = 64;
 /// The HTTP request head of the handshake.
 const MAX_HEAD: usize = 8 * 1024;
-const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
+const HEAD_TIMEOUT: Duration = Duration::from_secs(5);
+/// Connections still sending their head, at once and from one address:
+/// a WebSocket's slot is taken only once the proxy's secret checked, so
+/// silent neighbours hold these only, and at most their share of them.
+const MAX_HEADS: usize = 64;
+const HEADS_PER_SOURCE: usize = 8;
 /// A WebSocket with no message either way for this long is closed, as tunnels are.
 const IDLE: Duration = Duration::from_secs(300);
 /// How often dined pings, so a browser that is still there is heard from.
@@ -101,11 +106,17 @@ impl ProxyGuard {
         self
     }
 
+    /// Whether `peer` may be the proxy: one of its pinned addresses, when
+    /// they are pinned. Checked at accept, before a byte is read.
+    pub fn may_be_proxy(&self, peer: std::net::IpAddr) -> bool {
+        self.addresses
+            .as_ref()
+            .is_none_or(|a| a.contains(&peer.to_canonical()))
+    }
+
     /// Whether a connection from `peer` carrying `got` is the proxy's.
     pub fn check(&self, peer: std::net::IpAddr, got: Option<&str>) -> bool {
-        if let Some(a) = &self.addresses
-            && !a.contains(&peer.to_canonical())
-        {
+        if !self.may_be_proxy(peer) {
             return false;
         }
         got.is_some_and(|g| {
@@ -318,6 +329,7 @@ pub async fn serve(d: Arc<Daemon>, listener: TcpListener, origins: Origins, guar
     });
     let guard = Arc::new(guard);
     let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
+    let heads = crate::accept::Gate::new(MAX_HEADS, HEADS_PER_SOURCE);
     let files = Arc::new(tokio::sync::Semaphore::new(
         crate::artifact_http::MAX_AT_ONCE,
     ));
@@ -325,8 +337,12 @@ pub async fn serve(d: Arc<Daemon>, listener: TcpListener, origins: Origins, guar
         return;
     };
     loop {
-        let Ok((mut tcp, peer)) = listener.accept().await else {
-            continue;
+        let (mut tcp, peer) = match listener.accept().await {
+            Ok(c) => c,
+            Err(e) => {
+                crate::accept::after_error("LAN-open", &e).await;
+                continue;
+            }
         };
         // From the internet: closed before a byte is read, so no header
         // can say otherwise (docs/design/exposure.md).
@@ -335,15 +351,22 @@ pub async fn serve(d: Arc<Daemon>, listener: TcpListener, origins: Origins, guar
             tracing::debug!("lan-open: closed a connection from {peer}, on the internet");
             continue;
         }
-        let Ok(slot) = slots.clone().try_acquire_owned() else {
+        // Not the pinned proxy: closed before a byte is read.
+        if !guard.may_be_proxy(peer.ip()) {
+            REFUSED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            continue;
+        }
+        let Some(head_pass) = heads.admit(peer.ip()) else {
             tokio::spawn(async move {
                 let _ = tcp.write_all(&status(503, "Service Unavailable")).await;
             });
             continue;
         };
         let (d, origins, guard, files) = (d.clone(), origins.clone(), guard.clone(), files.clone());
+        let slots = slots.clone();
         tokio::spawn(async move {
-            if let Err(e) = connection(d, tcp, peer.ip(), &origins, &guard, slot, files).await {
+            let ctx = (head_pass, slots, files);
+            if let Err(e) = connection(d, tcp, peer.ip(), &origins, &guard, ctx).await {
                 tracing::debug!("lan-open connection ended: {e:#}");
             }
         });
@@ -356,14 +379,17 @@ async fn connection(
     peer: std::net::IpAddr,
     origins: &Origins,
     guard: &ProxyGuard,
-    slot: tokio::sync::OwnedSemaphorePermit,
-    files: Arc<tokio::sync::Semaphore>,
+    (head_pass, slots, files): (
+        crate::accept::Pass,
+        Arc<tokio::sync::Semaphore>,
+        Arc<tokio::sync::Semaphore>,
+    ),
 ) -> anyhow::Result<()> {
     let head = tokio::time::timeout(HEAD_TIMEOUT, read_head(&mut tcp)).await??;
+    drop(head_pass);
     // A terminal moving work, with no sign-in (`handoff_http`): its own
     // slots, and only what its one-time code or token allows.
     if let Some(asked) = crate::handoff_http::asked(&head) {
-        drop(slot);
         let Ok(_conn) = d.handoff_conns().try_acquire_owned() else {
             tcp.write_all(&status(503, "Service Unavailable")).await?;
             return Ok(());
@@ -396,7 +422,6 @@ async fn connection(
     // which a browser sends with no Origin. Images take slots of their own,
     // so a page of many cannot hold the app's WebSockets back.
     if let Some(asked) = crate::artifact_http::asked(&head) {
-        drop(slot);
         let Ok(_file) = files.try_acquire_owned() else {
             tcp.write_all(&status(503, "Service Unavailable")).await?;
             return Ok(());
@@ -408,7 +433,6 @@ async fn connection(
         }
         return crate::artifact_http::serve(d, &head, asked, tcp).await;
     }
-    let _slot = slot;
     if !origins.allows(origin(&head).as_deref()) {
         tcp.write_all(&status(403, "Forbidden")).await?;
         anyhow::bail!("refused a WebSocket from a disallowed origin");
@@ -418,6 +442,11 @@ async fn connection(
         tcp.write_all(&status(403, "Forbidden")).await?;
         anyhow::bail!("refused a WebSocket that did not come through the sign-in proxy");
     }
+    // A WebSocket's slot, once it is the proxy's.
+    let Ok(_slot) = slots.try_acquire_owned() else {
+        tcp.write_all(&status(503, "Service Unavailable")).await?;
+        return Ok(());
+    };
     // The sign-in proxy in front of this port names the person; see docs/users.md.
     let who = d.lan_principal(
         header(&head, "x-auth-request-email").as_deref(),

@@ -49,7 +49,13 @@ pub async fn forward(
         });
     }
     loop {
-        let (tcp, _) = listener.accept().await?;
+        let tcp = match listener.accept().await {
+            Ok((c, _)) => c,
+            Err(e) => {
+                crate::accept::after_error("dine open", &e).await;
+                continue;
+            }
+        };
         let (socket, workspace) = (socket.to_owned(), workspace.clone());
         let connect = move || {
             let (socket, workspace) = (socket.clone(), workspace.clone());

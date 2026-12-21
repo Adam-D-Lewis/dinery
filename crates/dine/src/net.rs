@@ -100,6 +100,10 @@ const PAIRING_STREAMS: usize = 300;
 /// connections cannot hold the slots (a device asks every 5 to 15 s).
 const PAIRING_IDLE: std::time::Duration = std::time::Duration::from_secs(20);
 
+/// How long a joining machine has to send its one request and get the
+/// answer.
+const JOIN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// Machines joining that may be mid-request at once.
 const MAX_NEWCOMERS: usize = 8;
 static NEWCOMER_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_NEWCOMERS);
@@ -139,11 +143,15 @@ async fn serve_connection(d: Arc<Daemon>, conn: Connection) -> anyhow::Result<()
             conn.close(3u32.into(), b"busy");
             anyhow::bail!("refused {remote}: too many join connections");
         };
-        let (send, recv) =
-            tokio::time::timeout(std::time::Duration::from_secs(10), conn.accept_bi()).await??;
-        api::serve(d, principal, Some(remote), tokio::io::join(recv, send)).await?;
+        // One deadline for the whole request, so a stranger holds a slot
+        // for seconds, not the minute the steps' own timeouts add up to.
+        let asked = async {
+            let (send, recv) = conn.accept_bi().await?;
+            api::serve(d, principal, Some(remote), tokio::io::join(recv, send)).await
+        };
+        tokio::time::timeout(JOIN_DEADLINE, asked).await??;
         // Closing now could drop the reply in flight: let the client close first.
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), conn.closed()).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), conn.closed()).await;
         conn.close(0u32.into(), b"done");
         return Ok(());
     }

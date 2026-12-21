@@ -69,6 +69,7 @@ Set these in front of the install command, like `curl -fsSL .../install.sh | DIN
 | `DINE_APP_URL` | The web app's address (see the installer). LAN-open mode accepts its Origin. |
 | `DINE_LAN_OPEN` | `1` is the same as `dine daemon --lan-open`. |
 | `DINE_LAN_ORIGINS` | More Origins LAN-open accepts, comma separated. |
+| `DINE_APP_HOSTS` | Host names `dine app` and the home-network app answer besides addresses and `localhost`, comma separated (a proxy's name in front of `dine app`). Any other `Host` gets 421. |
 | `DINE_LAN_PROXY_SECRET` | The secret the sign-in proxy must send in `X-Dine-Proxy-Secret`. Without it, `dined` makes one and keeps it in `lan-proxy-secret` beside the database key (`~/.config/dine/`). |
 | `DINE_LAN_ADDR`, `DINE_PREVIEW_DOMAIN`, `DINE_PREVIEW_LISTEN`, `DINE_PREVIEW_PROXY` | Previews, as for the installer. |
 | `DINE_RELAY` | Use this relay URL for this machine when the fleet has none set (`dine relay set` wins). Default: n0's public relays. |

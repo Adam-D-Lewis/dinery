@@ -411,7 +411,14 @@ async fn serve_agent(
     grants: Arc<Vec<Grant>>,
     uses: Arc<Mutex<Vec<Use>>>,
 ) {
-    while let Ok((mut c, _)) = l.accept().await {
+    loop {
+        let mut c = match l.accept().await {
+            Ok((c, _)) => c,
+            Err(e) => {
+                crate::accept::after_error("an SSH agent", &e).await;
+                continue;
+            }
+        };
         let (grants, uses) = (grants.clone(), uses.clone());
         tokio::spawn(async move {
             let mut s = AgentSession::default();

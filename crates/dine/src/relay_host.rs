@@ -171,6 +171,7 @@ fn render_callback_unit(bin: &Path, dir: &Path, host: &str) -> String {
          After=network-online.target\n\n\
          [Service]\n\
          ExecStart={} relay callback --listen [::]:{port} --dir {} --host {host}\n\
+         LimitNOFILE=65536\n\
          Restart=always\n\
          RestartSec=1\n\n\
          [Install]\n\

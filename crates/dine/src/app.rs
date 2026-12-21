@@ -167,10 +167,21 @@ pub async fn serve(
 type Config = std::sync::Arc<(Option<String>, FleetConfig)>;
 
 async fn accept(listener: TcpListener, preview_port: u16, config: Config) -> anyhow::Result<()> {
+    let gate = crate::accept::Gate::new(MAX_CONNECTIONS, MAX_PER_SOURCE);
     loop {
-        let (conn, _) = listener.accept().await?;
+        let (conn, from) = match listener.accept().await {
+            Ok(c) => c,
+            Err(e) => {
+                crate::accept::after_error("dine app", &e).await;
+                continue;
+            }
+        };
+        let Some(pass) = gate.admit(from.ip()) else {
+            continue;
+        };
         let config = config.clone();
         tokio::spawn(async move {
+            let _pass = pass;
             let _ = respond(conn, |host| {
                 let (origin, fleet) = &*config;
                 // The preview origin is the same host name on the next port.
@@ -186,33 +197,78 @@ async fn accept(listener: TcpListener, preview_port: u16, config: Config) -> any
     }
 }
 
+/// The most connections the app's server holds at once, and from one
+/// address: it serves files, which take a moment each.
+pub const MAX_CONNECTIONS: usize = 128;
+pub const MAX_PER_SOURCE: usize = 32;
+
+/// How long a connection may take to send its request head.
+pub const HEAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The host part of a `Host` header value: its name or address, without
+/// the port, IPv6 brackets kept off.
+fn host_name(h: &str) -> &str {
+    let h = h.trim();
+    if let Some(rest) = h.strip_prefix('[') {
+        return rest.split(']').next().unwrap_or("");
+    }
+    h.rsplit_once(':').map_or(h, |(name, _)| name)
+}
+
+/// Whether the app answers a request naming `host`: an address (a page
+/// can only name one by its address, which a rebound name never is),
+/// `localhost`, or a name the owner lists in `DINE_APP_HOSTS` (comma
+/// separated, for a proxy in front of `dine app`). A page on any other
+/// name whose DNS answer was swapped for this machine's address (DNS
+/// rebinding) gets 421 and reads nothing, the fleet's machine list
+/// included.
+pub fn host_allowed(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    if host.parse::<std::net::IpAddr>().is_ok() || host == "localhost" {
+        return true;
+    }
+    std::env::var("DINE_APP_HOSTS").is_ok_and(|l| {
+        l.split(',')
+            .map(|n| n.trim().to_ascii_lowercase())
+            .any(|n| !n.is_empty() && n == host)
+    })
+}
+
 /// Answers one request with a file of the app or `config.json`, which
-/// `config` makes from the request's host name. Nothing else is served.
+/// `config` makes from the request's host name. Nothing else is served,
+/// and nothing to a request naming another host (`host_allowed`) or one
+/// whose head does not come within `HEAD_TIMEOUT`.
 pub(crate) async fn respond(
     mut conn: TcpStream,
     config: impl FnOnce(&str) -> FleetConfig,
 ) -> anyhow::Result<()> {
     let mut buf = vec![0u8; 8192];
-    let n = conn.read(&mut buf).await?;
+    let n = tokio::time::timeout(HEAD_TIMEOUT, conn.read(&mut buf)).await??;
     let head = String::from_utf8_lossy(&buf[..n]);
     let mut parts = head.split_whitespace();
     let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or("/"));
-    let host = head
-        .lines()
-        .find_map(|l| {
-            l.strip_prefix("Host: ")
-                .or_else(|| l.strip_prefix("host: "))
-        })
-        .map(|h| {
-            h.rsplit_once(':')
-                .map_or(h, |(name, _)| name)
-                .trim()
-                .to_owned()
-        })
+    let named = head.lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim().eq_ignore_ascii_case("host").then(|| v.trim())
+    });
+    if !named.map(host_name).is_some_and(host_allowed) {
+        let body = b"this server answers its own addresses only";
+        let header = format!(
+            "HTTP/1.1 421 Misdirected Request\r\ncontent-type: text/plain\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            body.len()
+        );
+        conn.write_all(header.as_bytes()).await?;
+        conn.write_all(body).await?;
+        return Ok(());
+    }
+    let host = named
+        .map(host_name)
+        .map(str::trim)
         .filter(|h| {
             h.bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
         })
+        .map(str::to_owned)
         .unwrap_or_else(|| "127.0.0.1".into());
     let config = serde_json::Value::Object(config(&host)).to_string();
     let dynamic = (path == "/config.json").then(|| config.as_bytes().to_vec());
@@ -253,7 +309,30 @@ pub(crate) async fn respond(
 
 #[cfg(test)]
 mod tests {
-    use super::{cache_control, export_files, is_app_route};
+    use super::{cache_control, export_files, host_allowed, host_name, is_app_route};
+
+    /// WEB-6: a DNS-rebinding page names its own host, never this
+    /// machine's address: it is refused.
+    #[test]
+    fn a_foreign_host_header_is_refused() {
+        for h in [
+            "127.0.0.1:7433",
+            "10.9.0.1:7433",
+            "[::1]:8080",
+            "localhost:8080",
+            "localhost",
+        ] {
+            assert!(host_allowed(host_name(h)), "{h}");
+        }
+        for h in [
+            "rebind.attacker.example:7433",
+            "rebind.attacker.example",
+            "",
+            "dine.example.com",
+        ] {
+            assert!(!host_allowed(host_name(h)), "{h}");
+        }
+    }
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("dine-export-{name}-{}", std::process::id()));

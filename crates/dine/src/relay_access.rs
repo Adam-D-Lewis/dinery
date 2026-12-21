@@ -104,8 +104,12 @@ impl Gate {
 
 pub async fn serve(listener: TcpListener, gate: Arc<Gate>) {
     loop {
-        let Ok((conn, _)) = listener.accept().await else {
-            continue;
+        let conn = match listener.accept().await {
+            Ok((c, _)) => c,
+            Err(e) => {
+                crate::accept::after_error("the relay's access check", &e).await;
+                continue;
+            }
         };
         let gate = gate.clone();
         tokio::spawn(async move {

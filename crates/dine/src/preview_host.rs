@@ -448,7 +448,14 @@ impl<B: Backend> Server<B> {
         let Ok(here) = listener.local_addr() else {
             return;
         };
-        while let Ok((tcp, from)) = listener.accept().await {
+        loop {
+            let (tcp, from) = match listener.accept().await {
+                Ok(c) => c,
+                Err(e) => {
+                    crate::accept::after_error("the preview server", &e).await;
+                    continue;
+                }
+            };
             if !crate::exposure::answers(here.ip(), from.ip()) {
                 tracing::debug!("a preview connection from {from}, on the internet: closed");
                 continue;

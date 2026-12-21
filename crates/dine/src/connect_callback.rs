@@ -39,6 +39,9 @@ pub const ALPN: &[u8] = b"dine-connect/1";
 const MAX_HEAD: usize = 4096;
 const MAX_BODY: usize = 4096;
 const READ_SECS: u64 = 10;
+/// Connections at once, and from one address, before the TLS handshake.
+const MAX_CONNECTIONS: usize = 256;
+const MAX_PER_SOURCE: usize = 16;
 
 /// What a stack sends.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, serde::Serialize)]
@@ -254,6 +257,7 @@ impl Inbox {
 /// identity kept in `dir` (made for `host` the first time), leaving each
 /// call in `dir`'s [`Inbox`]. Runs until stopped.
 pub async fn run(listen: &str, dir: &Path, host: &str) -> anyhow::Result<()> {
+    crate::accept::raise_fd_limit();
     // Listening before the certificate exists: a caller that saw the pin
     // (dined registers it once the file is there) is never refused.
     let l = TcpListener::bind(listen).await?;
@@ -290,34 +294,49 @@ struct Window {
 pub async fn serve(listener: TcpListener, tls: CallbackTls, limits: Limits, forward: Forward) {
     let windows: Arc<Mutex<std::collections::HashMap<std::net::IpAddr, Window>>> = Arc::default();
     let acceptor = tls.acceptor;
+    // Before the TLS handshake: at most so many connections at once, and
+    // from one address (an IPv6 /64 is one), so idle ones cannot take every
+    // descriptor or keep a real call waiting.
+    let gate = crate::accept::Gate::new(MAX_CONNECTIONS, MAX_PER_SOURCE);
     loop {
-        let Ok((tcp, from)) = listener.accept().await else {
+        let (tcp, from) = match listener.accept().await {
+            Ok(c) => c,
+            Err(e) => {
+                crate::accept::after_error("the connect callback", &e).await;
+                continue;
+            }
+        };
+        let Some(pass) = gate.admit(from.ip()) else {
             continue;
         };
-        let (acceptor, forward, windows) = (acceptor.clone(), forward.clone(), windows.clone());
+        // Counted per address before the handshake, which costs the most.
+        let allowed = {
+            let mut all = windows.lock().unwrap();
+            let minute = Duration::from_secs(60);
+            // Callers gone quiet are forgotten, so the map stays small.
+            if all.len() > 4096 {
+                all.retain(|_, w| w.start.elapsed() < minute);
+            }
+            let w = all
+                .entry(crate::accept::source(from.ip()))
+                .or_insert(Window {
+                    start: Instant::now(),
+                    count: 0,
+                });
+            if w.start.elapsed() >= minute {
+                w.start = Instant::now();
+                w.count = 0;
+            }
+            w.count += 1;
+            w.count <= limits.per_minute
+        };
+        let (acceptor, forward) = (acceptor.clone(), forward.clone());
         tokio::spawn(async move {
+            let _pass = pass;
             let Ok(Ok(mut s)) =
                 tokio::time::timeout(Duration::from_secs(READ_SECS), acceptor.accept(tcp)).await
             else {
                 return;
-            };
-            let allowed = {
-                let mut all = windows.lock().unwrap();
-                let minute = Duration::from_secs(60);
-                // Callers gone quiet are forgotten, so the map stays small.
-                if all.len() > 4096 {
-                    all.retain(|_, w| w.start.elapsed() < minute);
-                }
-                let w = all.entry(from.ip().to_canonical()).or_insert(Window {
-                    start: Instant::now(),
-                    count: 0,
-                });
-                if w.start.elapsed() >= minute {
-                    w.start = Instant::now();
-                    w.count = 0;
-                }
-                w.count += 1;
-                w.count <= limits.per_minute
             };
             let status = match allowed {
                 false => 429,

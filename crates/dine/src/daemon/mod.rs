@@ -349,6 +349,9 @@ pub async fn run(
     // Before anything reads or writes state: never act on state a newer
     // dined wrote (docs/design/grants.md).
     let state_found = crate::state_version::admit(&paths.data)?;
+    // As many open files as the system lets this user have: connections
+    // never run dined out of them before its own limits apply.
+    crate::accept::raise_fd_limit();
     // First, so no program dined starts inherits the passed sockets.
     let passed = crate::activation::passed();
     let relay_access = relay_access
@@ -794,7 +797,18 @@ pub async fn run(
                 tracing::warn!(
                     "answering the relay's access checks on {addr}, a port dined binds itself: another local user could take it while dined restarts. Run `dine relay enable` again so systemd holds it"
                 );
-                Some(tokio::net::TcpListener::bind(addr).await?)
+                // Taken by something else: the relay then lets nobody on
+                // (or whoever answers there decides), but dined itself and
+                // every sandbox go on.
+                match tokio::net::TcpListener::bind(addr).await {
+                    Ok(l) => Some(l),
+                    Err(e) => {
+                        tracing::error!(
+                            "cannot answer the relay's access checks on {addr} ({e}): something else holds the port. Run `dine relay enable` again so systemd holds it"
+                        );
+                        None
+                    }
+                }
             }
             None => None,
         },
@@ -884,7 +898,14 @@ pub async fn run(
     let mut relay_moved = false;
     loop {
         let conn = tokio::select! {
-            c = listener.accept() => c?.0,
+            c = listener.accept() => match c {
+                Ok((c, _)) => c,
+                // Out of descriptors, say: dined waits and goes on.
+                Err(e) => {
+                    crate::accept::after_error("the CLI socket", &e).await;
+                    continue;
+                }
+            },
             _ = term.recv() => break,
             _ = int.recv() => break,
             _ = d.role_moved.notified() => {

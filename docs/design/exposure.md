@@ -85,9 +85,24 @@ All of these run in every CI run: the tests that need an address on the internet
 - iroh-relay (and the AWS callback, when on) run as `dined`'s own user. A remote bug in iroh-relay's TLS or WebSocket code would reach `dined`'s data directory. Running them as a system user of their own, with only the certificate directory writable, needs root once: a job for the host's Ansible.
 - A relay restart on every revoke drops every member for a moment; iroh-relay 1.4.1's binary offers no per-key disconnect.
 - A preview key's grants are read when its connection opens, so a removed person's open preview connection keeps its tunnels until the grant's 12 hours end; a home-network preview connection already open lives until 5 minutes idle.
-- Anyone who reaches a machine's iroh UDP port directly can hold the 16 pair and 8 join places, which keeps new devices and machines waiting (no data reached).
+- Anyone who reaches a machine's iroh UDP port directly can hold the 16 pair and 8 join places, which keeps new devices and machines waiting (no data reached). A join place is held at most 15 seconds per connection.
 - A forwarder that rewrites the source address (Docker's userland proxy, a tunnel such as Cloudflare Tunnel, ngrok or Tailscale Funnel) makes internet traffic look local. LAN-open still needs the proxy's secret; the home-network app and LAN previews have only the source check, their link and cookie: never put such a forwarder in front of them.
 - GitHub's runners have no IPv6, so the outside check cannot scan IPv6 addresses; a host with an AAAA record fails the check as unreachable rather than passing. London is not in `.github/exposure.toml`: its public address is not in this repository.
+
+## Load nobody signed in can make (security review NET-2, NET-3, NET-5, NET-6, NET-8, NET-9)
+
+Every listener takes connections through `crate::accept`: an accept error never ends a listener (before, the CLI socket's loop ended `dined` on it) and never makes it spin (three loops spun a core each while out of file descriptors); out of descriptors or memory, it waits 100 ms and logs once a minute. `dined` and the connect callback raise their open-file limit to the hard limit at start, and the units the installer and `dine relay enable` write set `LimitNOFILE=65536`.
+
+| Listener | Before a byte is read | Head |
+| --- | --- | --- |
+| Home-network app and `dine app` | at most 128 connections, 32 from one address (an IPv6 /64 counts as one); the rest closed at once | 10 s, and only for a `Host` that is an address, `localhost` or in `DINE_APP_HOSTS` (else 421, so a DNS-rebinding page reads no `config.json`) |
+| LAN-open | not a pinned proxy address: closed; at most 64 connections sending their head, 8 from one address; a WebSocket's slot (64) is taken only once the proxy's secret checked | 5 s |
+| Connect AWS callback | at most 256 connections, 16 from one address (a /64), before the TLS handshake; the per-minute limit counted per address before the handshake | 10 s |
+| Join channel (iroh) | 8 at once | the whole request in 15 s |
+
+A relay's access-check port that `dined` binds itself (a host set up before systemd held it) and finds taken no longer stops `dined`: it logs the error and runs on.
+
+Tests: `listeners::daemon_survives_running_out_of_descriptors`, `listeners::silent_neighbours_do_not_starve_the_proxy`, `listeners::a_flood_of_idle_connections_leaves_room_for_a_stack`, `listeners::dined_runs_when_the_relay_access_port_is_taken`, `lan_app::idle_neighbours_cannot_hold_the_home_network_app`, `lan_app::a_rebound_page_reads_no_config`, `lan_users::a_lan_host_without_the_proxy_secret_cannot_name_itself_owner`. Each failed on the build without its fix.
 
 ## Not done
 

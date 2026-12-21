@@ -340,6 +340,7 @@ Restart=on-failure
 RestartSec=2
 KillMode=process
 TimeoutStopSec=90
+LimitNOFILE=65536
 OOMPolicy=continue
 Environment=PATH=$bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 Environment=DINE_APP_URL=${DINE_APP_URL:-http://127.0.0.1:7433/}

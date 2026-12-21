@@ -52,14 +52,17 @@ async fn handshake(secret: &str) -> String {
     let req = format!(
         "GET /ws HTTP/1.1\r\nHost: dine\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nOrigin: {ORIGIN}\r\nX-Dine-Proxy-Secret: {secret}\r\n\r\n"
     );
-    tcp.write_all(req.as_bytes()).await.unwrap();
+    // A connection closed before it is read may refuse the write or reset.
+    if tcp.write_all(req.as_bytes()).await.is_err() {
+        return String::new();
+    }
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n") {
         let mut b = [0u8; 1];
-        if tcp.read(&mut b).await.unwrap() == 0 {
-            break;
+        match tcp.read(&mut b).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => head.push(b[0]),
         }
-        head.push(b[0]);
     }
     String::from_utf8(head).unwrap()
 }
@@ -104,13 +107,11 @@ async fn the_printed_config_and_a_pinned_proxy_address() {
         eprintln!("skipped the dined half: this host intercepts loopback TCP");
         return;
     }
-    // From 127.0.0.1, which is not the proxy: the right secret is not enough.
+    // From 127.0.0.1, which is not the proxy: the right secret is not
+    // enough, and the connection is closed before a byte is read.
     let dined = start(&home);
     let head = handshake(secret.trim()).await;
-    assert!(
-        head.starts_with("HTTP/1.1 403"),
-        "not the proxy's address: {head}"
-    );
+    assert!(head.is_empty(), "not the proxy's address: {head}");
     drop(dined);
 
     // Pinned to this address instead, the same connection is taken.

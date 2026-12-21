@@ -136,6 +136,7 @@ mod lan_app;
 mod lan_open;
 mod lan_proxy;
 mod lan_users;
+mod listeners;
 mod machine;
 mod machine_daemon;
 mod messages;

@@ -269,7 +269,8 @@ fn the_lan_app_takes_only_private_sources() {
             .trim_end_matches('/')
             .parse()
             .unwrap();
-        let head = "GET /config.json HTTP/1.1\r\nHost: dine\r\nConnection: close\r\n\r\n";
+        // As a browser names it: by its address.
+        let head = &format!("GET /config.json HTTP/1.1\r\nHost: {at}\r\nConnection: close\r\n\r\n");
         for from in NEIGHBOURS
             .iter()
             .filter(|a| a.parse::<IpAddr>().unwrap().is_ipv4())

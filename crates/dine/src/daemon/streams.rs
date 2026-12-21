@@ -291,7 +291,14 @@ impl Daemon {
         let Ok(here) = listener.local_addr() else {
             return;
         };
-        while let Ok((tcp, from)) = listener.accept().await {
+        loop {
+            let (tcp, from) = match listener.accept().await {
+                Ok(c) => c,
+                Err(e) => {
+                    crate::accept::after_error("a LAN preview", &e).await;
+                    continue;
+                }
+            };
             // Never the internet, even routed to this private address.
             if !crate::exposure::answers(here.ip(), from.ip()) {
                 continue;
