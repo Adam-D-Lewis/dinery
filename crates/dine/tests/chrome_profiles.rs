@@ -424,8 +424,9 @@ async fn an_agent_given_several_profiles_runs_a_chrome_on_each_and_each_is_hande
     // Sorted by name: Personal, then Work.
     assert_eq!(saved, [true, false]);
 
-    // With the first removed, the next boot runs the other where the first
-    // ran, and the other's old directory is wiped.
+    // With the first removed, the sandbox keeps both grants (only a revoke
+    // ends one, docs/design/grants.md): the first's directory is wiped and
+    // its Chrome has no cookie proxy, and the other keeps its own place.
     assert_eq!(
         w.d.request(Request::ChromeProfileRemove {
             profile: "Work".into()
@@ -441,22 +442,23 @@ async fn an_agent_given_several_profiles_runs_a_chrome_on_each_and_each_is_hande
         Response::Ok
     );
     w.wait_running(&id).await;
-    assert_eq!(w.d.agent(&id).await.0.browser_profiles, ["Personal"]);
-    let pa = proxied_sites(ports[0]).await;
-    assert!(
-        pa.contains("\"calendar.example.com\"") && pa.contains("\"mail.example.com\""),
-        "{pa}"
+    assert_eq!(
+        w.d.agent(&id).await.0.browser_profiles,
+        ["Work", "Personal"]
     );
-    assert!(!second.join("Default/Cookies").exists());
-    let skill = std::fs::read_to_string(
-        w.guest(&id)
-            .join("home/dine/.claude/skills/dine-connectors/SKILL.md"),
-    )
-    .unwrap();
+    let pb = proxied_sites(ports[1]).await;
     assert!(
-        skill.contains("**Personal**: http://127.0.0.1:9222") && !skill.contains("Work"),
-        "{skill}"
+        pb.contains("\"calendar.example.com\"") && pb.contains("\"mail.example.com\""),
+        "{pb}"
     );
+    assert!(!first.join("Default/Cookies").exists());
+    let started = w.launches();
+    let again = started
+        .iter()
+        .rev()
+        .find(|l| l.starts_with("launch chrome "))
+        .unwrap();
+    assert!(!again.contains("--proxy-pac-url"), "{again}");
     let _ = std::fs::remove_dir_all(work);
     let _ = std::fs::remove_dir_all(personal);
 }
@@ -501,7 +503,9 @@ async fn a_read_only_profile_keeps_what_it_had_and_a_removed_one_is_wiped_from_t
     stop(&w, &id).await;
     wait_state(&w, &id, dine_proto::SandboxState::Stopped).await;
 
-    // Removed, no sandbox starts with it, and one that had it loses it.
+    // Removed, no sandbox starts with it, and one that had it starts
+    // without it, keeping the grant (docs/design/grants.md): only a revoke
+    // or removing the sandbox ends one.
     assert_eq!(
         w.d.request(Request::ChromeProfileRemove {
             profile: "Work".into()
@@ -540,6 +544,8 @@ async fn a_read_only_profile_keeps_what_it_had_and_a_removed_one_is_wiped_from_t
         !guest_chrome(&w, &id).join("Default/Cookies").exists(),
         "a removed profile's cookies stayed in the sandbox"
     );
+    let (ws, _) = w.d.agent(&id).await;
+    assert_eq!(ws.browser_profiles, ["Work"], "the grant was dropped");
     let _ = std::fs::remove_dir_all(dir);
 }
 

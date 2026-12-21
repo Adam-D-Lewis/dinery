@@ -256,8 +256,9 @@ pub struct Daemon {
     /// Each running sandbox's host services (`services`): its cluster proxy.
     services: Mutex<HashMap<WorkspaceId, services::Held>>,
     /// Each running sandbox's Chrome profiles as dine holds them: their
-    /// cookies on the host, behind the cookie proxy, by Chrome slot.
-    chrome_held: Mutex<HashMap<WorkspaceId, Vec<chrome::HeldProfile>>>,
+    /// cookies on the host, behind the cookie proxy, by Chrome slot; none
+    /// for one this machine could not get (`chrome_load`).
+    chrome_held: Mutex<HashMap<WorkspaceId, Vec<Option<chrome::HeldProfile>>>>,
     /// Files dropped into the app, by SHA-256, until placed in a sandbox
     /// (or for as long as a schedule names them).
     files: crate::blobs::Blobs,

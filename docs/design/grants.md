@@ -1,6 +1,6 @@
 # Grants never vanish
 
-Status: being built (see [Slices](#slices)). This note records the decisions.
+Status: built (see [Slices](#slices)); reviewed (see [Security review](#security-review)). This note records the decisions.
 
 ## The failure
 
@@ -35,9 +35,13 @@ Found by reading every path that runs at start, on reconcile, on a fleet sync an
 | Grants judged "another person's" | `lifecycle::reconcile` / `revoke_foreign` | revoked on every start | removed; notice only |
 | Same, on a worker's first sync | `profile::profile_reached` | revoked | removed; notice only |
 | Same, on any change to the people | profile task `take_back_foreign` | revoked | removed; notice only |
-| Grants the vault did not list | `control::drop_gone_grants` | revoked at every hold | kept; the sandbox starts without the value; notice |
+| Grants the vault did not list | `control::drop_gone_grants` | revoked at every hold (also right after a control plane handover, before its import finished) | kept; the sandbox starts without the value; notice; it returns when the value does |
+| Chrome profiles a sandbox was given that the control plane did not hand over | `chrome::chrome_load` | dropped from the sandbox at start, the later profiles moving up a slot | kept; that slot starts empty and signed out, nothing is handed back for it at stop (so an empty profile never overwrites the real one), notice |
+| A worker's credentials "not loaded yet" when one granted value is missing | `control::held_credentials` | the sandbox failed to start | it starts with the values it has |
 
-(The audit table is completed as each slice lands; see Slices.)
+Checked and left as they are, because they change only on an explicit request or touch only dined's own bookkeeping: resources (`resize`, `update_policy` resources), network and mounts (`PolicyChange` only), the delegate level (`set_delegate`), the network default (read once, when a sandbox is made), the start-time fix-ups in `daemon::run` (`since`, `fresh_vm`), the secret-rule repair (`rules::repair_rules` regenerates msb's rules from the policy, never the policy), the proofs a worker hands on once the control plane recorded them, the grant ledger's `narrow`/`close` (they follow the worker's own policy, which now changes only by a revoke or removal), and the profile and schedules a worker adopts from the control plane (the control plane's copy is the fleet's; a worker keeps none of its own).
+
+Not covered: version skew between machines. The state version guards one machine's data directory. A fleet whose machines run different builds still exchanges profiles, schedules and ledger requests; a newer field an older machine does not know is dropped when it rewrites that document. Self-update moves a fleet to one build within minutes, which keeps the window small, but nothing refuses it.
 
 ## Slices
 
@@ -48,4 +52,5 @@ Each is pushed to main on its own, tests first.
 3. State version; an older `dined` refuses newer state.
 4. Grant records and the migration that stamps existing grants.
 5. Downgrades are refused by self-update's rollback, the deploy receiver and the installer, unless forced.
-6. The rest of the audit; the independent security review and its fixes.
+6. Chrome profiles a sandbox was given follow the same rule (from the audit).
+7. The independent security review and its fixes.

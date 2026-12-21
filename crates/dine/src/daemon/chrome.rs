@@ -506,48 +506,46 @@ impl Daemon {
     // On the machine running the sandbox.
 
     /// Puts each of `w`'s profiles into its own directory in the guest
-    /// before its Chromes start. A removed profile is wiped from the guest
-    /// instead, and the sandbox forgets it, the ones after it moving up.
+    /// before its Chromes start. One that cannot be had (removed, or not
+    /// on a control plane just taken over) leaves its directory empty and
+    /// its Chrome signed out; the sandbox keeps the grant, nothing is
+    /// handed back for it, and the owners are told (docs/design/grants.md).
     pub(super) async fn chrome_load(&self, msb: &Backend, w: &Workspace) -> anyhow::Result<()> {
-        let mut kept = Vec::new();
         let mut archives = Vec::new();
         for c in &w.chrome {
-            match self.chrome_held(w, c).await? {
-                Some(tar) => {
-                    archives.push(Archive::parse(&tar)?);
-                    kept.push(c.profile.clone());
+            let archive = match self.chrome_held(w, c).await? {
+                Some(tar) => Some(Archive::parse(&tar)?),
+                None => {
+                    self.tell_grant(
+                        w,
+                        &format!("Chrome profile {}", c.name),
+                        "missing",
+                        format!(
+                            "Sandbox {} ({}) was given the Chrome profile {}, but {} could not get it, so its Chrome starts signed out. The grant is kept: the profile comes back at its next start once it is there again.",
+                            w.id,
+                            w.name,
+                            c.name,
+                            self.name()
+                        ),
+                    );
+                    None
                 }
-                None => tracing::warn!(
-                    "{}: the Chrome profile {} was removed; the sandbox starts without it",
-                    w.id,
-                    c.name
-                ),
-            }
+            };
+            archives.push(archive);
         }
         // An agent's sandbox gets each profile without its cookies or local
         // storage; the machine holds the cookies behind the cookie proxy.
         let mut held = Vec::new();
         if w.signin.is_none() {
             for a in &archives {
-                let jar = Arc::new(crate::cookie_jar::Jar::new(a.cookies()?));
-                held.push(HeldProfile {
-                    stored: a.clone(),
-                    proxy: Arc::new(crate::cookie_proxy::CookieProxy::new(
-                        jar,
-                        crate::cookie_proxy::ProxyKey::load_or_make(
-                            &self.sealed,
-                            &self.data_dir.join(PROXY_KEY),
-                        )?,
-                        Vec::new(),
-                    )),
-                });
+                held.push(a.as_ref().map(|a| self.held_profile(a)).transpose()?);
             }
         }
-        // The profiles left take the first directories, in order.
+        // Each profile in its own directory, by its place in `w.chrome`.
         let sandbox = w.id.sandbox_name();
-        for n in 0..w.chrome.len() {
+        for (n, archive) in archives.iter().enumerate() {
             let dir = Slot::of(n).dir;
-            match archives.get(n) {
+            match archive {
                 Some(a) => {
                     let given = match w.signin {
                         Some(_) => a.clone(),
@@ -567,11 +565,25 @@ impl Daemon {
                 }
             }
         }
-        if kept.len() < w.chrome.len() {
-            self.update(&w.id, |w| w.chrome.retain(|c| kept.contains(&c.profile)));
-        }
         self.chrome_held.lock().unwrap().insert(w.id.clone(), held);
         Ok(())
+    }
+
+    /// A profile as this machine holds it for a running sandbox: its
+    /// archive, and its cookies behind a cookie proxy of its own.
+    fn held_profile(&self, a: &Archive) -> anyhow::Result<HeldProfile> {
+        let jar = Arc::new(crate::cookie_jar::Jar::new(a.cookies()?));
+        Ok(HeldProfile {
+            stored: a.clone(),
+            proxy: Arc::new(crate::cookie_proxy::CookieProxy::new(
+                jar,
+                crate::cookie_proxy::ProxyKey::load_or_make(
+                    &self.sealed,
+                    &self.data_dir.join(PROXY_KEY),
+                )?,
+                Vec::new(),
+            )),
+        })
     }
 
     /// The held profiles of `w` from its archives, without touching the
@@ -580,21 +592,9 @@ impl Daemon {
     async fn chrome_rehold(&self, w: &Workspace) -> anyhow::Result<()> {
         let mut held = Vec::new();
         for c in &w.chrome {
-            let Some(tar) = self.chrome_held(w, c).await? else {
-                break;
-            };
-            let a = Archive::parse(&tar)?;
-            held.push(HeldProfile {
-                proxy: Arc::new(crate::cookie_proxy::CookieProxy::new(
-                    Arc::new(crate::cookie_jar::Jar::new(a.cookies()?)),
-                    crate::cookie_proxy::ProxyKey::load_or_make(
-                        &self.sealed,
-                        &self.data_dir.join(PROXY_KEY),
-                    )?,
-                    Vec::new(),
-                )),
-                stored: a,
-            });
+            let archive = self.chrome_held(w, c).await?;
+            let a = archive.as_deref().map(Archive::parse).transpose()?;
+            held.push(a.as_ref().map(|a| self.held_profile(a)).transpose()?);
         }
         self.chrome_held.lock().unwrap().insert(w.id.clone(), held);
         Ok(())
@@ -637,12 +637,15 @@ impl Daemon {
     /// Each Chrome slot's flags for its cookie proxy, by slot.
     pub(super) fn chrome_flags(&self, id: &WorkspaceId) -> Vec<Vec<String>> {
         let held = self.chrome_held.lock().unwrap();
+        // A slot whose profile is not held runs with no cookie proxy.
         held.get(id).map_or_else(Vec::new, |h| {
             h.iter()
                 .enumerate()
                 .map(|(n, p)| {
-                    p.proxy
-                        .chrome_flags(dine_proto::mux::COOKIE_PORT + n as u16)
+                    p.as_ref().map_or_else(Vec::new, |p| {
+                        p.proxy
+                            .chrome_flags(dine_proto::mux::COOKIE_PORT + n as u16)
+                    })
                 })
                 .collect()
         })
@@ -656,13 +659,18 @@ impl Daemon {
         w: &Workspace,
     ) -> Vec<(u16, Arc<crate::cookie_proxy::CookieProxy>)> {
         let held = self.chrome_held.lock().unwrap();
-        for p in held.get(&w.id).into_iter().flatten() {
+        for p in held.get(&w.id).into_iter().flatten().flatten() {
             p.proxy.set_network(w.policy.network.clone());
         }
         held.get(&w.id).map_or_else(Vec::new, |h| {
             h.iter()
                 .enumerate()
-                .map(|(n, p)| (dine_proto::mux::COOKIE_PORT + n as u16, p.proxy.clone()))
+                .filter_map(|(n, p)| {
+                    Some((
+                        dine_proto::mux::COOKIE_PORT + n as u16,
+                        p.as_ref()?.proxy.clone(),
+                    ))
+                })
                 .filter(|(port, _)| dine_proto::mux::SERVICE_PORTS.contains(port))
                 .collect()
         })
@@ -736,6 +744,7 @@ impl Daemon {
                         .unwrap()
                         .get(&w.id)
                         .and_then(|h| h.get(n))
+                        .and_then(Option::as_ref)
                         .map(|h| (h.stored.clone(), h.proxy.jar().all()));
                     // Not held (this machine restarted and has not loaded
                     // it yet): nothing is handed back, so nothing is lost.
