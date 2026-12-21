@@ -19,7 +19,7 @@ dine machine set --control-plane                 # on the machine that takes it:
 dine machine set --control-plane --to MACHINE    # on the control plane
 ```
 
-The move is a numbered handover the control plane signs in the fleet log, so every member reads the same answer. Only the control plane hands its role on: the owner at a worker is whoever controls that worker, so a worker's own claim moves nothing. Each machine keeps the handover it accepted for each number (`fleet-pins.json` beside the log), so a former control plane cannot rewrite its past later, even with its key stolen; `dined` logs an error when it sees one try. The control plane cannot be removed (`dine revoke`) until it has handed its role on. `dine fleet` marks it.
+The move is a numbered handover the control plane signs in the fleet log, so every member reads the same answer. Only the control plane hands its role on: the owner at a worker is whoever controls that worker, so a worker's own claim moves nothing. The old control plane stays up, serving none of the role's state, until the new one has the log (it pushed it, or the new one synced), for at most a minute, then restarts as a worker. Each machine keeps the handover it accepted for each number (`fleet-pins.json` beside the log), so a former control plane cannot rewrite its past later, even with its key stolen; `dined` logs an error when it sees one try. The control plane cannot be removed (`dine revoke`) until it has handed its role on. `dine fleet` marks it.
 
 A control plane that is gone for good (its disk lost) cannot hand its role on, and no other machine or device can take it: that is the owner's decision to make by hand (start a new fleet, or restore the old control plane's data directory and key on a new host).
 
