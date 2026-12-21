@@ -73,7 +73,7 @@ One machine is the control plane: it holds the fleet's credentials, profile, sch
 | --- | --- |
 | A relay operator or someone on the network | QUIC with TLS 1.3 end to end; relays see only ciphertext and endpoint ids. |
 | A lost phone or laptop | `dine revoke <key>` removes it from every machine at the next fleet sync (seconds) and closes its connections. A device cannot add a device by key, create invites, mount host folders or change the relay or update settings, so it cannot widen its own reach. It can let a new device in by the code that device shows; revoking it also removes every device it let in. |
-| Another user on the same host | `dined`'s socket is mode 0600 and checks the caller's uid (`SO_PEERCRED`); the data directory is 0700. Open item: on a self-hosted relay's host, another local user could answer the relay's membership check on 127.0.0.1:7436 while `dined` restarts. |
+| Another user on the same host | `dined`'s socket is mode 0600 and checks the caller's uid (`SO_PEERCRED`); the data directory is 0700. On a self-hosted relay's host, systemd holds the relay's membership-check port (127.0.0.1:7436) while `dined` restarts, so another local user cannot bind it and answer for `dined` (`relay_daemon::nobody_else_can_answer_the_relays_check_while_dined_restarts`). |
 | The host of a separately served web app | It could serve code that steals a device key. Use `dine app`, or a host you control that installs only bundles signed by the release key (`scripts/web-pull.sh`). |
 | A compromised dependency | Exact version pins, committed lockfiles, `cargo audit` and `npm audit` in CI, GitHub Actions pinned by commit. |
 

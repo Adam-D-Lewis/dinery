@@ -745,7 +745,27 @@ pub async fn run(
     }
     // The fleet relay's host runs the public connect callback, a process of
     // its own (`connect_callback`): dined empties its inbox.
-    if relay_access.is_some() || std::env::var_os("DINE_CONNECT_CALLBACK_PORT").is_some() {
+    // The relay's access check: on the port systemd holds for it
+    // (`dine-relay-access.socket`), else, as before that socket existed, on
+    // one dined binds itself, which another local user could take while
+    // dined restarts.
+    let relay_listener = match passed.relay_access()? {
+        Some(l) => {
+            crate::relay_access::listen_addr(&l.local_addr()?.to_string())?;
+            l.set_nonblocking(true)?;
+            Some(tokio::net::TcpListener::from_std(l)?)
+        }
+        None => match relay_access {
+            Some(addr) => {
+                tracing::warn!(
+                    "answering the relay's access checks on {addr}, a port dined binds itself: another local user could take it while dined restarts. Run `dine relay enable` again so systemd holds it"
+                );
+                Some(tokio::net::TcpListener::bind(addr).await?)
+            }
+            None => None,
+        },
+    };
+    if relay_listener.is_some() || std::env::var_os("DINE_CONNECT_CALLBACK_PORT").is_some() {
         let d = d.clone();
         tokio::spawn(async move {
             if let Err(e) = d.serve_connect_callback().await {
@@ -753,8 +773,8 @@ pub async fn run(
             }
         });
     }
-    if let Some(addr) = relay_access {
-        let l = tokio::net::TcpListener::bind(addr).await?;
+    if let Some(l) = relay_listener {
+        let addr = l.local_addr()?;
         let fleet = d.clone();
         let data = paths.data.clone();
         let admits: crate::relay_access::Admits = Arc::new(move |k| {

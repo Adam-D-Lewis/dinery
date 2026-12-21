@@ -58,6 +58,8 @@ pub struct Dine {
 pub struct Sockets {
     pub unix: std::os::unix::net::UnixListener,
     pub lan: std::net::TcpListener,
+    /// The relay access check's port (`dine-relay-access.socket`), when held.
+    pub relay_access: Option<std::net::TcpListener>,
 }
 
 impl Dine {
@@ -106,6 +108,7 @@ impl Dine {
         let sockets = Sockets {
             unix: std::os::unix::net::UnixListener::bind(home.join("dined.sock")).unwrap(),
             lan: std::net::TcpListener::bind(lan).unwrap(),
+            relay_access: None,
         };
         let mut d = Dine {
             home,
@@ -115,6 +118,37 @@ impl Dine {
         };
         d.spawn_daemon();
         d
+    }
+
+    /// As `start_activated`, also holding the relay access check's port on
+    /// 127.0.0.1, as `dine-relay-access.socket` does on a relay's host.
+    pub fn start_activated_relay(
+        env: Vec<(String, String)>,
+        prepare: impl FnOnce(&std::path::Path),
+    ) -> Dine {
+        let home =
+            std::env::temp_dir().join(format!("dine-e2e-{}-{}", std::process::id(), unique()));
+        std::fs::create_dir_all(&home).unwrap();
+        prepare(&home);
+        let sockets = Sockets {
+            unix: std::os::unix::net::UnixListener::bind(home.join("dined.sock")).unwrap(),
+            lan: std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap(),
+            relay_access: Some(std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap()),
+        };
+        let mut d = Dine {
+            home,
+            daemon: None,
+            env,
+            sockets: Some(sockets),
+        };
+        d.spawn_daemon();
+        d
+    }
+
+    /// Where the relay access check of `start_activated_relay` listens.
+    pub fn relay_access_addr(&self) -> std::net::SocketAddr {
+        let s = self.sockets.as_ref().unwrap();
+        s.relay_access.as_ref().unwrap().local_addr().unwrap()
     }
 
     /// Where the LAN-open WebSocket of an activated dined listens.
@@ -561,26 +595,34 @@ impl Term {
 /// `LISTEN_PID`, `LISTEN_FDS` and `LISTEN_FDNAMES` set as systemd sets them.
 /// The returned fds are the inheritable copies the shell moves to 3 and 4;
 /// drop them once the child is spawned.
-fn activated(s: &Sockets) -> (Command, [std::os::fd::OwnedFd; 2]) {
+fn activated(s: &Sockets) -> (Command, Vec<std::os::fd::OwnedFd>) {
     use std::os::fd::AsRawFd;
     let inheritable = |fd: &dyn std::os::fd::AsFd| {
         let d = rustix::io::fcntl_dupfd_cloexec(fd, 10).unwrap();
         rustix::io::fcntl_setfd(&d, rustix::io::FdFlags::empty()).unwrap();
         d
     };
-    let fds = [inheritable(&s.unix), inheritable(&s.lan)];
-    let script = format!(
-        r#"exec 3<&{} 4<&{} {}<&- {}<&-; LISTEN_PID=$$ exec "$0" daemon --lan-open"#,
-        fds[0].as_raw_fd(),
-        fds[1].as_raw_fd(),
-        fds[0].as_raw_fd(),
-        fds[1].as_raw_fd()
-    );
+    let mut fds = vec![inheritable(&s.unix), inheritable(&s.lan)];
+    let mut names = "api:lan".to_owned();
+    if let Some(r) = &s.relay_access {
+        fds.push(inheritable(r));
+        names.push_str(":relay-access");
+    }
+    let moves: String = fds
+        .iter()
+        .enumerate()
+        .map(|(i, f)| format!("{}<&{} ", 3 + i, f.as_raw_fd()))
+        .collect();
+    let closes: String = fds
+        .iter()
+        .map(|f| format!("{}<&- ", f.as_raw_fd()))
+        .collect();
+    let script = format!(r#"exec {moves}{closes}; LISTEN_PID=$$ exec "$0" daemon --lan-open"#);
     // bash, as dash cannot name an fd above 9.
     let mut c = Command::new("bash");
     c.args(["-c", &script, BIN])
-        .env("LISTEN_FDS", "2")
-        .env("LISTEN_FDNAMES", "api:lan");
+        .env("LISTEN_FDS", fds.len().to_string())
+        .env("LISTEN_FDNAMES", names);
     (c, fds)
 }
 

@@ -39,6 +39,9 @@ const CALLBACK_UNIT: &str = "dine-connect-callback.service";
 /// The front an earlier dine put on port 443, taken away by `enable`.
 const OLD_FRONT_UNIT: &str = "dine-relay-front.service";
 const DROPIN: &str = "dined.service.d/relay-access.conf";
+/// systemd holds the access check's port and passes it to dined, so the
+/// port is never free for another local user while dined restarts.
+const ACCESS_SOCKET: &str = "dine-relay-access.socket";
 /// CAP_NET_BIND_SERVICE.
 const BIND_CAP: u32 = 10;
 
@@ -95,6 +98,9 @@ impl Layout {
     fn dropin(&self) -> PathBuf {
         self.units.join(DROPIN)
     }
+    fn access_socket(&self) -> PathBuf {
+        self.units.join(ACCESS_SOCKET)
+    }
 }
 
 /// A DNS name: letters, digits, dashes and dots, with a dot in it.
@@ -140,7 +146,8 @@ fn render_unit(bin: &Path, config: &Path) -> String {
          # down. Written by `dine relay enable`. See docs/relay.md.\n\
          [Unit]\n\
          Description=dine relay (iroh-relay {VERSION}, fleet members only)\n\
-         After=network-online.target\n\n\
+         After=network-online.target {ACCESS_SOCKET}\n\
+         Requires={ACCESS_SOCKET}\n\n\
          [Service]\n\
          ExecStart={} --config-path {}\n\
          Environment=RUST_LOG=info\n\
@@ -191,9 +198,29 @@ fn install_callback_bin(dest: &Path) -> anyhow::Result<bool> {
 
 fn render_dropin(port: u16) -> String {
     format!(
-        "# Written by `dine relay enable`: dined answers the relay's access checks.\n\
+        "# Written by `dine relay enable`: dined answers the relay's access checks,\n\
+         # on the port {ACCESS_SOCKET} holds.\n\
+         [Unit]\n\
+         Requires={ACCESS_SOCKET}\n\
+         After={ACCESS_SOCKET}\n\n\
          [Service]\n\
+         Sockets={ACCESS_SOCKET}\n\
          Environment=DINE_RELAY_ACCESS=127.0.0.1:{port}\n"
+    )
+}
+
+fn render_access_socket(port: u16) -> String {
+    format!(
+        "# Written by `dine relay enable`: the relay's access check, on a port\n\
+         # systemd holds while dined restarts, so nobody else can answer it.\n\
+         [Unit]\n\
+         Description=dine: the relay's access check (127.0.0.1:{port})\n\n\
+         [Socket]\n\
+         ListenStream=127.0.0.1:{port}\n\
+         FileDescriptorName=relay-access\n\
+         Service=dined.service\n\n\
+         [Install]\n\
+         WantedBy=sockets.target\n"
     )
 }
 
@@ -424,7 +451,11 @@ pub async fn enable(paths: &Paths, host: &str, contact: &str, port: u16) -> anyh
         &render_callback_unit(&l.callback_bin(), &callback_dir, host),
     )?;
     write(&l.dropin(), &render_dropin(port))?;
+    write(&l.access_socket(), &render_access_socket(port))?;
     systemctl(&["daemon-reload"])?;
+    // Started by dined's restart below, which requires it: an older dined
+    // may still hold the port itself until then.
+    systemctl(&["enable", ACCESS_SOCKET])?;
     // A front an earlier dine put on 443 lets go of it first.
     if l.old_front_unit().exists() {
         let _ = systemctl(&["disable", "--now", OLD_FRONT_UNIT]);
@@ -433,6 +464,9 @@ pub async fn enable(paths: &Paths, host: &str, contact: &str, port: u16) -> anyh
         systemctl(&["daemon-reload"])?;
         relay_changed = true;
     }
+    // dined first, onto the port systemd now holds; then the relay, which
+    // asks it.
+    systemctl(&["restart", "dined.service"])?;
     systemctl(&["enable", "--now", UNIT])?;
     if relay_changed {
         systemctl(&["restart", UNIT])?;
@@ -441,7 +475,6 @@ pub async fn enable(paths: &Paths, host: &str, contact: &str, port: u16) -> anyh
     if callback_changed {
         systemctl(&["restart", CALLBACK_UNIT])?;
     }
-    systemctl(&["restart", "dined.service"])?;
     // User services keep running after logout and start at boot.
     if loginctl(&["enable-linger"]).is_none() {
         println!("Could not turn on lingering; `dine relay check` says what to do.");
@@ -461,7 +494,14 @@ pub fn disable(paths: &Paths) -> anyhow::Result<()> {
     let _ = systemctl(&["disable", "--now", CALLBACK_UNIT]);
     let _ = systemctl(&["disable", "--now", OLD_FRONT_UNIT]);
     let _ = systemctl(&["disable", "--now", UNIT]);
-    for f in [l.callback_unit(), l.old_front_unit(), l.unit(), l.dropin()] {
+    let _ = systemctl(&["disable", "--now", ACCESS_SOCKET]);
+    for f in [
+        l.callback_unit(),
+        l.old_front_unit(),
+        l.unit(),
+        l.dropin(),
+        l.access_socket(),
+    ] {
         match std::fs::remove_file(&f) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
@@ -606,6 +646,14 @@ pub async fn check(paths: &Paths) -> anyhow::Result<bool> {
             .is_some_and(|c| c.lines().any(|l| l.trim() == HTTPS_PUBLIC)),
         "relay on port 443",
         "iroh-relay's own HTTPS listens on [::]:443",
+        &enable,
+    );
+
+    let sock = systemctl(&["is-active", ACCESS_SOCKET]).unwrap_or_default();
+    r.line(
+        sock == "active",
+        ACCESS_SOCKET,
+        &format!("{sock} (systemd holds the port dined answers the relay on, so nobody else can)"),
         &enable,
     );
 

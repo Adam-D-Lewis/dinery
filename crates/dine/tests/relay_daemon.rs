@@ -232,3 +232,67 @@ async fn a_fleet_relay_must_be_an_https_url() {
         }
     }
 }
+
+/// The access check's port belongs to systemd (`dine-relay-access.socket`),
+/// not to dined: while dined restarts, another local user cannot take it
+/// and answer "yes" for everyone; the relay's check waits for the next
+/// dined, which answers it.
+#[tokio::test]
+async fn nobody_else_can_answer_the_relays_check_while_dined_restarts() {
+    let msb = common::TempDir::new("dine-fake-msb");
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-msb.sh");
+    let env = vec![
+        ("DINE_GUEST".into(), script.display().to_string()),
+        ("DINE_BACKEND".into(), "msb".into()),
+        ("DINE_MSB".into(), script.display().to_string()),
+        ("FAKE_MSB".into(), msb.display().to_string()),
+        ("MSB_HOME".into(), msb.display().to_string()),
+    ];
+    let d = common::Dine::start_activated_relay(env, common::fake::offline_fleet);
+    let addr = d.relay_access_addr();
+    let r = Relayed {
+        w: World::of(d, msb),
+        port: addr.port(),
+    };
+    let machine = r.w.d.machine().await;
+    assert!(r.admitted(&machine.id), "{}", r.w.d.log());
+
+    let mut r = r;
+    r.w.d.crash();
+    let squatter = std::net::TcpListener::bind(addr);
+    assert!(
+        squatter.is_err(),
+        "another process took {addr} while dined was down"
+    );
+    let stranger = SecretKey::generate().public().to_string();
+    let port = r.port;
+    let asked = std::thread::spawn(move || ask_on(port, &stranger));
+    r.w.d.come_back();
+    let (status, body) = asked.join().unwrap();
+    assert_eq!((status, body.as_str()), (403, "false"), "{}", r.w.d.log());
+    assert!(r.admitted(&machine.id), "the next dined answers");
+}
+
+/// The relay's check for `id` on `port`, as iroh-relay sends it: one
+/// connection, which waits as long as it takes to be answered.
+fn ask_on(port: u16, id: &str) -> (u16, String) {
+    let mut conn = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    conn.set_read_timeout(Some(Duration::from_secs(60)))
+        .unwrap();
+    conn.write_all(
+        format!(
+            "POST /relay-access HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\nx-iroh-endpoint-id: {id}\r\ncontent-length: 0\r\n\r\n"
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let mut out = String::new();
+    let _ = conn.read_to_string(&mut out);
+    let status = out
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let body = out.split_once("\r\n\r\n").map_or("", |(_, b)| b).to_owned();
+    (status, body)
+}

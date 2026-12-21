@@ -4,7 +4,10 @@
 //! the next dined instead of being refused.
 //!
 //! `LISTEN_FDNAMES` names each one: `api` is the Unix socket of the CLI and
-//! the app, `lan` the TCP port of `--lan-open`.
+//! the app, `lan` the TCP port of `--lan-open`, `relay-access` the loopback
+//! port where a relay's host answers the relay's access checks
+//! (`dine-relay-access.socket`): held by systemd, so no other local user
+//! can take it while dined restarts.
 
 use std::net::TcpListener;
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
@@ -18,6 +21,7 @@ const FIRST: i32 = 3;
 pub struct Passed {
     pub api: Option<UnixListener>,
     pub lan: Option<TcpListener>,
+    pub relay_access: Option<TcpListener>,
 }
 
 impl Passed {
@@ -29,6 +33,13 @@ impl Passed {
 
     pub fn lan(&self) -> std::io::Result<Option<TcpListener>> {
         self.lan.as_ref().map(|l| l.try_clone()).transpose()
+    }
+
+    pub fn relay_access(&self) -> std::io::Result<Option<TcpListener>> {
+        self.relay_access
+            .as_ref()
+            .map(|l| l.try_clone())
+            .transpose()
     }
 }
 
@@ -43,11 +54,16 @@ pub fn passed() -> &'static Passed {
             var("LISTEN_FDNAMES").as_deref(),
             std::process::id(),
         );
-        if p.api.is_some() || p.lan.is_some() {
+        if p.api.is_some() || p.lan.is_some() || p.relay_access.is_some() {
             tracing::info!(
-                "listening on sockets systemd passed: {}{}",
+                "listening on sockets systemd passed: {}{}{}",
                 if p.api.is_some() { "api " } else { "" },
-                if p.lan.is_some() { "lan" } else { "" }
+                if p.lan.is_some() { "lan " } else { "" },
+                if p.relay_access.is_some() {
+                    "relay-access"
+                } else {
+                    ""
+                }
             );
         }
         p
@@ -68,6 +84,9 @@ fn take(pid: Option<&str>, fds: Option<&str>, names: Option<&str>, me: u32) -> P
         match names.get(i as usize).copied() {
             Some("api") if p.api.is_none() => p.api = adopt(fd).map(UnixListener::from),
             Some("lan") if p.lan.is_none() => p.lan = adopt(fd).map(TcpListener::from),
+            Some("relay-access") if p.relay_access.is_none() => {
+                p.relay_access = adopt(fd).map(TcpListener::from)
+            }
             _ => {}
         }
     }

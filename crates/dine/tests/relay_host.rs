@@ -182,16 +182,42 @@ fn enable_installs_the_relay_as_a_user_service_beside_dined() {
         dropin.contains("Environment=DINE_RELAY_ACCESS=127.0.0.1:7436"),
         "{dropin}"
     );
+    // systemd holds the access check's port, so no other local user can
+    // take it while dined restarts, and passes it to dined by name.
+    let socket = h.read(&h.unit("dine-relay-access.socket"));
+    for want in [
+        "ListenStream=127.0.0.1:7436",
+        "FileDescriptorName=relay-access",
+        "Service=dined.service",
+    ] {
+        assert!(socket.contains(want), "{want} missing:\n{socket}");
+    }
+    for want in [
+        "Sockets=dine-relay-access.socket",
+        "Requires=dine-relay-access.socket",
+        "After=dine-relay-access.socket",
+    ] {
+        assert!(dropin.contains(want), "{want} missing:\n{dropin}");
+    }
+    assert!(
+        unit.contains("Requires=dine-relay-access.socket"),
+        "the relay never asks a port nobody holds:\n{unit}"
+    );
 
     let calls = h.calls();
     for want in [
         "--user daemon-reload",
+        "--user enable dine-relay-access.socket",
         "--user enable --now dine-relay.service",
         "--user restart dined.service",
         "enable-linger",
     ] {
         assert!(calls.contains(want), "{want} missing:\n{calls}");
     }
+    // dined restarts onto the socket (an older dined may hold the port
+    // itself until then) before the relay, which requires it, starts.
+    let at = |c: &str| calls.find(c).unwrap();
+    assert!(at("--user restart dined.service") < at("--user enable --now dine-relay.service"));
     assert!(said.contains("dine relay check"), "{said}");
     assert!(
         said.contains("dine relay set https://relay.example.com"),
@@ -240,6 +266,7 @@ fn disable_stops_the_relay_and_dined_stops_answering_for_it() {
         "{calls}"
     );
     assert!(!h.unit("dine-relay.service").exists());
+    assert!(!h.unit("dine-relay-access.socket").exists());
     assert!(!h.unit("dined.service.d/relay-access.conf").exists());
     assert!(
         calls.ends_with("rec.sh --user restart dined.service\n"),
