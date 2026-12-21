@@ -129,21 +129,7 @@ impl Backend for Sandboxes {
     }
 
     async fn connect(&self, t: &Target) -> Result<SandboxPort, String> {
-        let d = self.daemon()?;
-        // A paused sandbox starts again for it, and is not paused while it is open.
-        let held = d
-            .hold(&t.workspace, None)
-            .await
-            .map_err(|e| format!("{e:#}"))?;
-        let (slot, mut child) = d.open_tunnel(&t.workspace, t.port).await?;
-        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            return Err("the tunnel process has no pipes".into());
-        };
-        d.touch(&t.workspace);
-        Ok(Guarded {
-            io: tokio::io::join(stdout, stdin),
-            guard: (KillOnDrop(child), slot, held),
-        })
+        self.daemon()?.sandbox_port(&t.workspace, t.port).await
     }
 
     fn opened(&self, t: &Target, by: Option<&Issuer>) {
@@ -159,6 +145,27 @@ impl Backend for Sandboxes {
             "open",
             &format!("port {} by {who}", t.port),
         );
+    }
+}
+
+impl Daemon {
+    /// A new connection to `port` in sandbox `ws`, for a preview.
+    pub(super) async fn sandbox_port(
+        self: &Arc<Self>,
+        ws: &WorkspaceId,
+        port: u16,
+    ) -> Result<SandboxPort, String> {
+        // A paused sandbox starts again for it, and is not paused while it is open.
+        let held = self.hold(ws, None).await.map_err(|e| format!("{e:#}"))?;
+        let (slot, mut child) = self.open_tunnel(ws, port).await?;
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            return Err("the tunnel process has no pipes".into());
+        };
+        self.touch(ws);
+        Ok(Guarded {
+            io: tokio::io::join(stdout, stdin),
+            guard: (KillOnDrop(child), slot, held),
+        })
     }
 }
 

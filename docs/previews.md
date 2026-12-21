@@ -41,6 +41,8 @@ From the desktop app, the iPhone app or a phone browser, tapping a port opens it
 
 Each tap makes a one-time link that works once, within 2 minutes. The page then stays open for 12 hours.
 
+Every preview of one machine shares its address, and browsers share cookies across its ports, so dined reads each request before it reaches the sandbox: every request must carry this preview's cookie (not only a connection's first), no dine cookie of any preview reaches a sandbox or can be set by one, a request naming another host is refused, and a page of another port may only link to this one (anything else it sends, a WebSocket included, is refused). The pages' own cookies are still shared between the ports of one address; previews at their own HTTPS address (below) keep them apart.
+
 To use another address, such as a tailnet address, rerun the installer with it (it keeps the setting on upgrade):
 
 ```sh

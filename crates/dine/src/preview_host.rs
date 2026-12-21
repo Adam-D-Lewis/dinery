@@ -487,7 +487,7 @@ impl<B: Backend> Server<B> {
     }
 }
 
-type Out = UnsyncBoxBody<Bytes, Box<dyn std::error::Error + Send + Sync>>;
+pub(crate) type Out = UnsyncBoxBody<Bytes, Box<dyn std::error::Error + Send + Sync>>;
 type Pool = Arc<Mutex<HashMap<Upstream, SendRequest<Incoming>>>>;
 
 /// Where a connection's requests go on: a sandbox port here, or another
@@ -505,10 +505,10 @@ const MAX_CONNECTIONS: usize = 512;
 /// one, so dined never closes one the proxy is about to reuse.
 const HEAD_TIMEOUT: Duration = Duration::from_secs(120);
 /// How often an open WebSocket checks that its session still lets it in.
-const RECHECK: Duration = Duration::from_secs(60);
+pub(crate) const RECHECK: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// Hop-by-hop headers, never passed on (RFC 9110, section 7.6.1).
-const HOP: &[&str] = &[
+pub(crate) const HOP: &[&str] = &[
     "connection",
     "keep-alive",
     "te",
@@ -812,14 +812,14 @@ impl<B: Backend> Ctx<B> {
     }
 }
 
-fn is_websocket(h: &HeaderMap) -> bool {
+pub(crate) fn is_websocket(h: &HeaderMap) -> bool {
     h.get(header::UPGRADE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
 }
 
 /// An HTTP/1 client on the connection `io` makes.
-async fn handshake<Io: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+pub(crate) async fn handshake<Io: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     io: impl Future<Output = Result<Io, String>>,
 ) -> Result<SendRequest<Incoming>, String> {
     let io = tokio::time::timeout(CONNECT_TIMEOUT, io)
@@ -836,7 +836,7 @@ async fn handshake<Io: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
 
 /// Copies an upgraded connection's bytes both ways until either side
 /// closes or `until` is done.
-async fn splice(
+pub(crate) async fn splice(
     theirs: hyper::upgrade::OnUpgrade,
     ours: hyper::upgrade::OnUpgrade,
     until: impl Future<Output = ()>,
@@ -905,12 +905,12 @@ fn unanswered(t: &Target, e: String) -> Box<Response<Out>> {
     ))
 }
 
-fn empty() -> Out {
+pub(crate) fn empty() -> Out {
     Empty::new().map_err(|e| match e {}).boxed_unsync()
 }
 
 /// dine's own answer: a short page that is never cached or sent on.
-fn page(status: StatusCode, message: &str) -> Response<Out> {
+pub(crate) fn page(status: StatusCode, message: &str) -> Response<Out> {
     let body = format!(
         "<!doctype html><meta name=viewport content=\"width=device-width\"><title>dine</title><p style=\"font:16px system-ui;margin:2em\">{message}</p>"
     );

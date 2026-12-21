@@ -1,36 +1,43 @@
 //! Previews for phones on the same network as this machine, before a
 //! preview domain exists. A phone cannot run the preview service worker
 //! from a plain `http://` LAN address, so dined serves the preview itself:
-//! a listener on its private address relays raw bytes to the sandbox port.
+//! a listener on its private address passes requests on to the sandbox
+//! port.
 //!
-//! The gate in front of it reads only the browser's request head, never
-//! what the guest sends. A one-time link becomes an HttpOnly cookie, and a
-//! connection whose first request lacks that cookie gets nowhere.
+//! The gate reads every request the browser sends, never what the guest
+//! sends. A one-time link becomes an HttpOnly cookie, and each request,
+//! not only a connection's first, must carry it. Every preview of one
+//! address shares its cookies (cookies ignore ports) and is one site, so
+//! the gate takes every `dine_` cookie off before the sandbox, lets no
+//! sandbox set one, and lets a page of another port send nothing in but a
+//! navigation.
 
+use crate::preview_host::{HOP, Out, RECHECK, empty, handshake, is_websocket, page, splice};
+use http_body_util::BodyExt;
+use hyper::body::Incoming;
+use hyper::header::{self, HeaderMap, HeaderValue};
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::{TokioIo, TokioTimer};
 use iroh::PublicKey;
 use std::collections::HashMap;
-use std::io;
+use std::convert::Infallible;
+use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite};
 
 /// How long a link from the app stays usable.
 const LINK_TTL: Duration = Duration::from_secs(120);
 /// How long a browser stays let in after opening a link.
 const SESSION_TTL: Duration = Duration::from_secs(12 * 3600);
-/// The most of a request head the gate reads before giving up.
+/// The most of a request head the gate reads.
 const MAX_HEAD: usize = 8 * 1024;
-const LINK_PATH: &str = "/__dine/lan?t=";
-
-/// What the gate did with a connection.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Admit {
-    /// The browser may pass. These bytes, already read, go to the sandbox first.
-    Through(Vec<u8>),
-    /// The gate answered the browser itself; close the connection.
-    Answered,
-}
+/// How long a browser connection may take to send its next request head.
+const HEAD_TIMEOUT: Duration = Duration::from_secs(30);
+const LINK_PATH: &str = "/__dine/lan";
+/// Every gate's cookie starts with this (`dine_<random>`).
+const COOKIE_PREFIX: &str = "dine_";
 
 /// Who made a link: a device of the fleet, or a signed-in person.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -45,6 +52,8 @@ struct Entry {
 }
 
 pub struct LanGate {
+    /// The address browsers reach it at, `ip:port`: the only `Host` it answers.
+    host: String,
     cookie: String,
     links: Mutex<HashMap<String, Entry>>,
     sessions: Mutex<HashMap<String, Entry>>,
@@ -52,26 +61,27 @@ pub struct LanGate {
     session_ttl: Duration,
 }
 
-impl Default for LanGate {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl LanGate {
-    pub fn new() -> Self {
-        Self::with_ttls(LINK_TTL, SESSION_TTL)
+    /// The gate of the listener browsers reach at `host` (`ip:port`).
+    pub fn new(host: String) -> Self {
+        Self::with_ttls(host, LINK_TTL, SESSION_TTL)
     }
 
-    pub fn with_ttls(link_ttl: Duration, session_ttl: Duration) -> Self {
+    pub fn with_ttls(host: String, link_ttl: Duration, session_ttl: Duration) -> Self {
         LanGate {
+            host,
             // Cookies ignore ports, so each gate on this address needs its own name.
-            cookie: format!("dine_{}", random_hex(8)),
+            cookie: format!("{COOKIE_PREFIX}{}", random_hex(8)),
             links: Mutex::default(),
             sessions: Mutex::default(),
             link_ttl,
             session_ttl,
         }
+    }
+
+    /// The address it answers at, `ip:port`.
+    pub fn host(&self) -> &str {
+        &self.host
     }
 
     /// A new one-time token for the link `/__dine/lan?t=<token>`.
@@ -93,57 +103,278 @@ impl LanGate {
         self.sessions.lock().unwrap().retain(|_, e| keep(e));
     }
 
-    pub async fn admit(
-        &self,
-        conn: &mut (impl AsyncRead + AsyncWrite + Unpin),
-    ) -> io::Result<Admit> {
-        let Some(head) = read_head(conn).await? else {
-            reply(conn, "431 Request Header Fields Too Large", "", "").await?;
-            return Ok(Admit::Answered);
-        };
-        let text = String::from_utf8_lossy(&head);
-        let target = text.split_whitespace().nth(1).unwrap_or("");
-        if let Some(token) = target.strip_prefix(LINK_PATH) {
-            let Some(issuer) = take_live(&self.links, token) else {
-                return refuse(
-                    conn,
-                    "This preview link has expired or was already used. Open it again from dine.",
-                )
-                .await;
-            };
-            let session = random_hex(32);
-            let entry = Entry {
-                expires: Instant::now() + self.session_ttl,
-                issuer,
-            };
-            self.sessions.lock().unwrap().insert(session.clone(), entry);
-            let cookie = format!(
-                "set-cookie: {}={session}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}\r\nlocation: /\r\n",
-                self.cookie,
-                self.session_ttl.as_secs()
-            );
-            reply(conn, "302 Found", &cookie, "").await?;
-            return Ok(Admit::Answered);
-        }
-        if self.has_session(&text) {
-            return Ok(Admit::Through(head));
-        }
-        refuse(conn, "Open this preview from dine.").await
+    /// Serves one browser connection, passing each request it lets in to
+    /// the sandbox port on a connection `connect` makes (one kept for the
+    /// browser connection's requests, and one per WebSocket).
+    pub async fn serve<Io, F, Fut>(
+        self: Arc<Self>,
+        browser: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+        connect: F,
+    ) where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Io, String>> + Send + 'static,
+        Io: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let upstream: Arc<
+            tokio::sync::Mutex<Option<hyper::client::conn::http1::SendRequest<Incoming>>>,
+        > = Arc::default();
+        let connect = Arc::new(connect);
+        let svc = hyper::service::service_fn(move |req| {
+            let (gate, upstream, connect) = (self.clone(), upstream.clone(), connect.clone());
+            async move {
+                let r = match gate.check(&req) {
+                    Err(r) => r,
+                    Ok(session) => gate.forward(req, session, &upstream, &*connect).await,
+                };
+                Ok::<_, Infallible>(r)
+            }
+        });
+        let _ = hyper::server::conn::http1::Builder::new()
+            .timer(TokioTimer::new())
+            .header_read_timeout(HEAD_TIMEOUT)
+            .max_buf_size(MAX_HEAD)
+            .serve_connection(TokioIo::new(browser), svc)
+            .with_upgrades()
+            .await;
     }
 
-    fn has_session(&self, head: &str) -> bool {
-        let prefix = format!("{}=", self.cookie);
+    /// The session `req` may pass with, or dine's answer to it: a link
+    /// opened, or a refusal.
+    fn check(&self, req: &Request<Incoming>) -> Result<String, Response<Out>> {
+        let h = req.headers();
+        if h.get(header::HOST).and_then(|v| v.to_str().ok()) != Some(self.host.as_str()) {
+            return Err(page(
+                StatusCode::MISDIRECTED_REQUEST,
+                "This is a dine preview, opened only at its own address.",
+            ));
+        }
+        if req.uri().path() == LINK_PATH {
+            return Err(self.open(req.uri().query().unwrap_or("")));
+        }
+        let Some(session) = self.session(h) else {
+            return Err(page(StatusCode::FORBIDDEN, "Open this preview from dine."));
+        };
+        if !from_this_port(req.method(), h, &self.host) {
+            return Err(page(
+                StatusCode::FORBIDDEN,
+                "A page at another address asked for this preview.",
+            ));
+        }
+        Ok(session)
+    }
+
+    /// Opens a one-time link: a session cookie, then the preview's root.
+    fn open(&self, query: &str) -> Response<Out> {
+        let token = form_urlencoded::parse(query.as_bytes())
+            .find(|(k, _)| k == "t")
+            .map(|(_, v)| v.into_owned())
+            .unwrap_or_default();
+        let Some(issuer) = take_live(&self.links, &token) else {
+            return page(
+                StatusCode::FORBIDDEN,
+                "This preview link has expired or was already used. Open it again from dine.",
+            );
+        };
+        let session = random_hex(32);
+        let entry = Entry {
+            expires: Instant::now() + self.session_ttl,
+            issuer,
+        };
+        self.sessions.lock().unwrap().insert(session.clone(), entry);
+        let cookie = format!(
+            "{}={session}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}",
+            self.cookie,
+            self.session_ttl.as_secs()
+        );
+        let mut r = page(StatusCode::FOUND, "Opening the preview.");
+        let h = r.headers_mut();
+        h.insert(header::LOCATION, HeaderValue::from_static("/"));
+        h.insert(
+            header::SET_COOKIE,
+            HeaderValue::from_str(&cookie).expect("hex"),
+        );
+        r
+    }
+
+    /// The live session the request's cookie names.
+    fn session(&self, headers: &HeaderMap) -> Option<String> {
         let now = Instant::now();
         let sessions = self.sessions.lock().unwrap();
-        head.lines()
-            .take_while(|l| !l.is_empty())
-            .filter_map(|l| {
-                let (name, value) = l.split_once(':')?;
-                name.eq_ignore_ascii_case("cookie").then_some(value)
-            })
-            .flat_map(|v| v.split(';'))
-            .filter_map(|c| c.trim().strip_prefix(prefix.as_str()))
-            .any(|v| sessions.get(v).is_some_and(|e| e.expires > now))
+        cookies(headers)
+            .filter_map(|(n, v)| (n == self.cookie).then_some(v))
+            .find(|v| sessions.get(*v).is_some_and(|e| e.expires > now))
+            .map(str::to_owned)
+    }
+
+    fn live(&self, session: &str) -> bool {
+        let now = Instant::now();
+        self.sessions
+            .lock()
+            .unwrap()
+            .get(session)
+            .is_some_and(|e| e.expires > now)
+    }
+
+    async fn forward<Io, F, Fut>(
+        self: &Arc<Self>,
+        mut req: Request<Incoming>,
+        session: String,
+        upstream: &tokio::sync::Mutex<Option<hyper::client::conn::http1::SendRequest<Incoming>>>,
+        connect: &F,
+    ) -> Response<Out>
+    where
+        F: Fn() -> Fut,
+        Fut: Future<Output = Result<Io, String>>,
+        Io: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let gone = |e: String| {
+            page(
+                StatusCode::BAD_GATEWAY,
+                &format!("Nothing answered in the sandbox: {e}"),
+            )
+        };
+        let websocket = is_websocket(req.headers());
+        let browser_side = websocket.then(|| hyper::upgrade::on(&mut req));
+        let h = req.headers_mut();
+        for n in HOP {
+            h.remove(*n);
+        }
+        if websocket {
+            h.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
+            h.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+        }
+        strip_cookies(h);
+        // A WebSocket takes its connection for good, so it gets its own;
+        // the browser connection's other requests share one, in turn.
+        let mut kept = match websocket {
+            true => None,
+            false => Some(upstream.lock().await),
+        };
+        let pooled = kept.as_mut().and_then(|k| k.take());
+        let mut send = match pooled {
+            Some(mut s) => match s.ready().await {
+                Ok(()) => s,
+                Err(_) => match handshake(connect()).await {
+                    Ok(s) => s,
+                    Err(e) => return gone(e),
+                },
+            },
+            None => match handshake(connect()).await {
+                Ok(s) => s,
+                Err(e) => return gone(e),
+            },
+        };
+        if let Err(e) = send.ready().await {
+            return gone(e.to_string());
+        }
+        let answer = send.send_request(req);
+        if let Some(k) = kept.as_mut() {
+            **k = Some(send);
+        }
+        let mut resp = match answer.await {
+            Ok(r) => r,
+            Err(e) => return gone(e.to_string()),
+        };
+        drop(kept);
+        let sandbox_side = (resp.status() == StatusCode::SWITCHING_PROTOCOLS)
+            .then(|| hyper::upgrade::on(&mut resp));
+        let (mut parts, body) = resp.into_parts();
+        for n in HOP {
+            parts.headers.remove(*n);
+        }
+        strip_set_cookies(&mut parts.headers);
+        if let (Some(theirs), Some(ours)) = (sandbox_side, browser_side) {
+            let h = &mut parts.headers;
+            h.insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
+            h.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+            // Ends with its session: revoked or expired.
+            let gate = self.clone();
+            let ended = async move {
+                while gate.live(&session) {
+                    tokio::time::sleep(RECHECK).await;
+                }
+            };
+            tokio::spawn(splice(theirs, ours, ended));
+            return Response::from_parts(parts, empty());
+        }
+        Response::from_parts(parts, body.map_err(Into::into).boxed_unsync())
+    }
+}
+
+/// Whether a request comes from the browser itself or a page of this
+/// preview (`host`, `ip:port`). Every port of one address is one site, so
+/// the browser sends this preview's cookie on what another port's page
+/// asks for: that is refused, but for a navigation (a link). A WebSocket
+/// must come from a page of this preview. Without fetch metadata it comes
+/// from no browser page.
+pub fn from_this_port(method: &Method, headers: &HeaderMap, host: &str) -> bool {
+    let get = |n: &str| headers.get(n).and_then(|v| v.to_str().ok());
+    let this = format!("http://{host}");
+    let same_origin = || get("origin").is_some_and(|o| o == this);
+    if is_websocket(headers) {
+        return same_origin();
+    }
+    let navigation =
+        get("sec-fetch-mode") == Some("navigate") && matches!(*method, Method::GET | Method::HEAD);
+    match get("sec-fetch-site") {
+        None | Some("none" | "same-origin") => true,
+        _ => navigation,
+    }
+}
+
+/// Every `name=value` of the request's `Cookie` headers.
+fn cookies(headers: &HeaderMap) -> impl Iterator<Item = (&str, &str)> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|c| c.trim().split_once('='))
+}
+
+fn is_dines(name: &[u8]) -> bool {
+    name.len() >= COOKIE_PREFIX.len()
+        && name[..COOKIE_PREFIX.len()].eq_ignore_ascii_case(COOKIE_PREFIX.as_bytes())
+}
+
+/// Takes every gate's cookie off, keeping the page's own.
+fn strip_cookies(headers: &mut HeaderMap) {
+    let kept: Vec<Vec<u8>> = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .flat_map(|v| v.as_bytes().split(|b| *b == b';'))
+        .map(|c| c.trim_ascii())
+        .filter(|c| !c.is_empty())
+        .filter(|c| !is_dines(c.split(|b| *b == b'=').next().unwrap_or_default()))
+        .map(<[u8]>::to_vec)
+        .collect();
+    headers.remove(header::COOKIE);
+    if !kept.is_empty()
+        && let Ok(v) = HeaderValue::from_bytes(&kept.join(&b"; "[..]))
+    {
+        headers.insert(header::COOKIE, v);
+    }
+}
+
+/// Takes off any cookie the sandbox sets with a gate's name.
+fn strip_set_cookies(headers: &mut HeaderMap) {
+    let kept: Vec<HeaderValue> = headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter(|v| {
+            let b = v.as_bytes();
+            !is_dines(
+                b.split(|c| *c == b'=')
+                    .next()
+                    .unwrap_or_default()
+                    .trim_ascii(),
+            )
+        })
+        .cloned()
+        .collect();
+    headers.remove(header::SET_COOKIE);
+    for v in kept {
+        headers.append(header::SET_COOKIE, v);
     }
 }
 
@@ -186,56 +417,6 @@ fn take_live(map: &Mutex<HashMap<String, Entry>>, key: &str) -> Option<Option<Is
     let now = Instant::now();
     map.retain(|_, e| e.expires > now);
     map.remove(key).map(|e| e.issuer)
-}
-
-/// Reads up to the end of the request head; `None` if it is too long.
-async fn read_head(conn: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<Vec<u8>>> {
-    let mut buf = Vec::with_capacity(1024);
-    let mut chunk = [0u8; 2048];
-    loop {
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-            return Ok(Some(buf));
-        }
-        if buf.len() >= MAX_HEAD {
-            return Ok(None);
-        }
-        let n = conn
-            .read(&mut chunk[..(MAX_HEAD - buf.len()).min(2048)])
-            .await?;
-        if n == 0 {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        buf.extend_from_slice(&chunk[..n]);
-    }
-}
-
-async fn refuse(conn: &mut (impl AsyncWrite + Unpin), message: &str) -> io::Result<Admit> {
-    let body = format!(
-        "<!doctype html><meta name=viewport content=\"width=device-width\"><title>dine</title><p style=\"font:16px system-ui;margin:2em\">{message}</p>"
-    );
-    reply(
-        conn,
-        "403 Forbidden",
-        "content-type: text/html; charset=utf-8\r\n",
-        &body,
-    )
-    .await?;
-    Ok(Admit::Answered)
-}
-
-async fn reply(
-    conn: &mut (impl AsyncWrite + Unpin),
-    status: &str,
-    headers: &str,
-    body: &str,
-) -> io::Result<()> {
-    let head = format!(
-        "HTTP/1.1 {status}\r\n{headers}content-length: {}\r\ncache-control: no-store\r\nreferrer-policy: no-referrer\r\nconnection: close\r\n\r\n",
-        body.len()
-    );
-    conn.write_all(head.as_bytes()).await?;
-    conn.write_all(body.as_bytes()).await?;
-    conn.shutdown().await
 }
 
 pub(crate) fn random_hex(bytes: usize) -> String {

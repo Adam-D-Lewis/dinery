@@ -5,7 +5,7 @@
 use super::Daemon;
 use super::activity::Feed;
 use crate::client::Stream;
-use crate::lan::{Admit, LanGate};
+use crate::lan::LanGate;
 use crate::sandbox::{As, VmState};
 use crate::wire::write_frame;
 use dine_proto::term::{TermDecoder, TermFrame};
@@ -26,8 +26,6 @@ const ACTIVITY_EVERY: Duration = Duration::from_secs(2);
 const TUNNEL_IDLE: Duration = Duration::from_secs(300);
 /// Tunnels open at once across all sandboxes. Each one is an msb process.
 pub(super) const MAX_TUNNELS: usize = 256;
-/// How long a LAN browser may take to send its request head.
-const LAN_HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(super) struct LanListener {
     gate: Arc<LanGate>,
@@ -262,7 +260,7 @@ impl Daemon {
             None => {
                 let listener = TcpListener::bind((ip, 0)).await?;
                 let addr = listener.local_addr()?;
-                let gate = Arc::new(LanGate::new());
+                let gate = Arc::new(LanGate::new(addr.to_string()));
                 let task =
                     tokio::spawn(self.clone().serve_lan(listener, gate.clone(), key.clone()));
                 let mut lan = self.lan.lock().unwrap();
@@ -293,30 +291,17 @@ impl Daemon {
         let Ok(here) = listener.local_addr() else {
             return;
         };
-        while let Ok((mut tcp, from)) = listener.accept().await {
+        while let Ok((tcp, from)) = listener.accept().await {
             // Never the internet, even routed to this private address.
             if !crate::exposure::answers(here.ip(), from.ip()) {
                 continue;
             }
-            let (d, gate, workspace) = (self.clone(), gate.clone(), workspace.clone());
-            tokio::spawn(async move {
-                // A browser that never finishes its request head is dropped.
-                let admit = tokio::time::timeout(LAN_HEAD_TIMEOUT, gate.admit(&mut tcp)).await;
-                let Ok(Ok(Admit::Through(head))) = admit else {
-                    return;
-                };
-                // A paused sandbox starts again for it, and is not paused while it is open.
-                let Ok(_held) = d.hold(&workspace, None).await else {
-                    return;
-                };
-                let Ok((_slot, mut child)) = d.open_tunnel(&workspace, port).await else {
-                    return;
-                };
-                let stdin = child.stdin.as_mut().expect("piped");
-                if stdin.write_all(&head).await.is_ok() {
-                    pipe(tcp, child, ClientEof::HalfCloses, Some(TUNNEL_IDLE), |_| {}).await;
-                }
-            });
+            let (d, workspace) = (self.clone(), workspace.clone());
+            let connect = move || {
+                let (d, workspace) = (d.clone(), workspace.clone());
+                async move { d.sandbox_port(&workspace, port).await }
+            };
+            tokio::spawn(gate.clone().serve(tcp, connect));
         }
     }
 
