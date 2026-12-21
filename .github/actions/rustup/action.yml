@@ -1,5 +1,9 @@
 name: rustup
 description: Build tools, a checksummed rustup and the toolchain rust-toolchain.toml names, restored from the Actions cache when it holds that toolchain
+inputs:
+  cache:
+    description: "'false': download the toolchain, never restore or save it (release.yml: a cache a tag's own run saved is not trusted)"
+    default: 'true'
 runs:
   using: composite
   steps:
@@ -13,6 +17,7 @@ runs:
     # The toolchain with its components and targets (about 15 s to
     # download and unpack), keyed on the file that names them.
     - id: cache
+      if: inputs.cache == 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         # update-hashes: without it, rustup downloads the toolchain again.
@@ -43,7 +48,7 @@ runs:
         echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
     # Saved at once, not at the end of the job: a job that fails or times
     # out still leaves it for the next.
-    - if: steps.cache.outputs.cache-hit != 'true'
+    - if: inputs.cache == 'true' && steps.cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       continue-on-error: true
       with:

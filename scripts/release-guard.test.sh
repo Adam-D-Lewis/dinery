@@ -19,6 +19,8 @@ repos/o/r/environments/release)
 	[ "$FAKE_ENV" = 404 ] && { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
 	body=$FAKE_ENV ;;
 repos/o/r/environments/release/deployment-branch-policies*) body=$FAKE_POLICIES ;;
+repos/o/r/rulesets\?*) body=${FAKE_RULESETS-'[{"id":7,"target":"tag","enforcement":"active"}]'} ;;
+repos/o/r/rulesets/7) body=${FAKE_RULESET-'{"conditions":{"ref_name":{"include":["refs/tags/v*"]}},"rules":[{"type":"deletion"},{"type":"update"},{"type":"creation"}]}'} ;;
 *) echo "gh stand-in: unexpected $*" >&2; exit 2 ;;
 esac
 shift 2
@@ -64,3 +66,12 @@ no_reviewers='{"protection_rules":[{"type":"branch_policy"}],"deployment_branch_
 FAKE_ENV=$no_reviewers FAKE_POLICIES=$main_only KEY_OUTSIDE_ENVIRONMENT= run || { cat "$t/out"; fail "required reviewers are the owner's choice"; }
 grep -q "no required reviewers" "$t/out" || fail "does not mention that no one approves a signing"
 echo "ok: required reviewers are optional and mentioned when absent"
+
+for r in '{"conditions":{"ref_name":{"include":["refs/tags/v*"]}},"rules":[{"type":"deletion"}]}' \
+	'{"conditions":{"ref_name":{"include":["refs/tags/x*"]}},"rules":[{"type":"deletion"},{"type":"update"}]}'; do
+	FAKE_RULESET=$r FAKE_ENV=$locked FAKE_POLICIES=$main_only KEY_OUTSIDE_ENVIRONMENT= run && fail "passed with tag ruleset $r"
+	grep -q "tag ruleset" "$t/out" || { cat "$t/out"; fail "does not name the tag ruleset"; }
+done
+FAKE_RULESETS='[]' FAKE_ENV=$locked FAKE_POLICIES=$main_only KEY_OUTSIDE_ENVIRONMENT= run && fail "passed with no tag ruleset"
+FAKE_RULESETS='[{"id":7,"target":"tag","enforcement":"evaluate"}]' FAKE_ENV=$locked FAKE_POLICIES=$main_only KEY_OUTSIDE_ENVIRONMENT= run && fail "passed with a ruleset only evaluated"
+echo "ok: refuses unless an active tag ruleset keeps v* tags from moving or being deleted"

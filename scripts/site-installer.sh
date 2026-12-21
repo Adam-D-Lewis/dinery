@@ -6,10 +6,17 @@
 # release it fails too: the landing page's install command would otherwise
 # be a 404. Needs gh signed in (GH_TOKEN).
 #
+# SHA256SUMS must carry a signature (SHA256SUMS.sig, from release-sign.yml)
+# by a key in crates/dine/release-key.pem (DINE_INSTALLER_KEYS), so someone
+# who can only edit a release's files cannot serve their own installer. The
+# releases from before signing (LEGACY) are served without one.
+#
 #   scripts/site-installer.sh DEST      (DINE_INSTALLER_REPO, default aktech/dinery)
 set -euo pipefail
 dest=${1:?usage: scripts/site-installer.sh DEST}
 repo=${DINE_INSTALLER_REPO:-aktech/dinery}
+keys=${DINE_INSTALLER_KEYS:-$(cd "$(dirname "$0")/.." && pwd)/crates/dine/release-key.pem}
+LEGACY=" v0.2.0 v0.2.1 "
 
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
@@ -33,6 +40,17 @@ identical | behind) ;;
 esac
 
 gh release download "$tag" -R "$repo" -p install.sh -p SHA256SUMS -D "$t"
+if [[ $LEGACY != *" $tag "* ]]; then
+	gh release download "$tag" -R "$repo" -p SHA256SUMS.sig -D "$t" 2>/dev/null || true
+	base64 -d <"$t/SHA256SUMS.sig" >"$t/sig" 2>/dev/null || : >"$t/sig"
+	ok=
+	csplit -s -z -f "$t/key." "$keys" '/-----BEGIN PUBLIC KEY-----/' '{*}' 2>/dev/null || true
+	for k in "$t"/key.*; do
+		grep -q 'BEGIN PUBLIC KEY' "$k" || continue
+		openssl dgst -sha256 -verify "$k" -signature "$t/sig" "$t/SHA256SUMS" >/dev/null 2>&1 && ok=1
+	done
+	[ -n "$ok" ] || { echo "site-installer: $repo $tag: SHA256SUMS is not signed by a key in $keys" >&2; exit 1; }
+fi
 line=$(grep -E '^[0-9a-f]{64}  install\.sh$' "$t/SHA256SUMS" || true)
 [ -n "$line" ] || { echo "site-installer: $repo $tag: SHA256SUMS has no install.sh line" >&2; exit 1; }
 (cd "$t" && printf '%s\n' "$line" | sha256sum -c -) || { echo "site-installer: $repo $tag: install.sh does not match SHA256SUMS" >&2; exit 1; }

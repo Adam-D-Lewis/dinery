@@ -5,16 +5,14 @@ name: release
 # a tarball and an image), and the Mac app as a .dmg. docs/deploy.md says
 # how to release.
 #
-# Provenance: every crate of this repository (dine, dine-proto, dine-guest,
-# dine-web, dine-desktop) and the web app are compiled from the tag in this
-# run; no compiled first-party output comes from a cache. Third-party
-# crates may: the Mac jobs restore (never save) the ones the nightly macos
-# workflow compiled on main (.github/actions/cargo-deps removes this
-# repository's crates before it saves), and the Linux binaries and the wasm
-# client take them from sccache through a wrapper that compiles this
-# repository's crates directly. Other caches hold downloads only: the pinned
-# toolchain as rustup installed it, and npm packages, which npm checks
-# against package-lock.json.
+# Provenance: everything is compiled from the tag in this run, the
+# toolchain downloaded by rustup, with no Actions cache of compiled output
+# or of the toolchain. A cache is shared by every run of the same ref, and
+# a tag pushed on a side branch (deleted, then pushed again on main) runs
+# that branch's own workflow code first, which could leave a poisoned
+# cache for the real run: release-sign.yml would then sign what it built.
+# Only npm's download cache is used, which npm checks against
+# package-lock.json.
 on:
   push:
     tags: ["v*"]
@@ -33,7 +31,7 @@ jobs:
   web:
     runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
     # Not 2: the wasm client compiles from scratch (Provenance, above).
-    timeout-minutes: 10
+    timeout-minutes: 30
     outputs:
       serial: ${{ steps.serial.outputs.serial }}
     steps:
@@ -44,11 +42,8 @@ jobs:
           test "$version" = "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
           test "$version" = "$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/Cargo.toml | head -1)"
       - uses: ./.github/actions/rustup
-      # Third-party crates from sccache, as ci's and pages' web-pkg compiled
-      # them on main; dine-web and dine-proto bypass it.
-      - uses: ./.github/actions/sccache
         with:
-          dependencies-only: 'true'
+          cache: 'false'
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
@@ -114,15 +109,12 @@ jobs:
     runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
     # Not 2: dine and dine-guest compile from scratch (Provenance, above);
     # the dine crate alone takes minutes in a release build.
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/rustup
-      # Third-party crates from sccache, as ci's release-dine and guest jobs
-      # compiled them on main; this repository's crates bypass it.
-      - uses: ./.github/actions/sccache
         with:
-          dependencies-only: 'true'
+          cache: 'false'
       - name: Toolchain
         run: |
           need="musl-tools"
@@ -207,8 +199,8 @@ jobs:
     runs-on: macos-15
     # Not 2: the dine crate alone takes minutes in a release build, and on a
     # cache miss every dependency compiles too.
-    timeout-minutes: 60
-    # It restores caches saved on main, so its token reads only.
+    timeout-minutes: 90
+    # It needs to read the repository only.
     permissions:
       contents: read
     steps:
@@ -218,13 +210,7 @@ jobs:
       - uses: ./.github/actions/rustup-macos
         with:
           targets: aarch64-unknown-linux-musl
-      # Third-party crates only, as macos.yml's dine and guest jobs saved them.
-      - uses: ./.github/actions/cargo-deps
-        with:
-          name: macos-dine
-      - uses: ./.github/actions/cargo-deps
-        with:
-          name: macos-guest
+          cache: 'false'
       - name: Build
         env:
           DINE_BUILD_COMMIT: ${{ github.sha }}
@@ -256,9 +242,9 @@ jobs:
   macos-app:
     needs: web
     runs-on: macos-15
-    # Not 2: on a cache miss Tauri and its dependencies compile too.
-    timeout-minutes: 45
-    # It restores caches saved on main, so its token reads only.
+    # Not 2: Tauri and its dependencies compile from scratch.
+    timeout-minutes: 90
+    # It needs to read the repository only.
     permissions:
       contents: read
     steps:
@@ -270,12 +256,8 @@ jobs:
           name: dine-web-dist
           path: ${{ runner.temp }}/web-dist
       - uses: ./.github/actions/rustup-macos
-      # Third-party crates only, as macos.yml's app job saved them.
-      - uses: ./.github/actions/cargo-deps
         with:
-          name: macos-app
-          target-dir: target/desktop-macos/cargo
-          lockfile: desktop/Cargo.lock
+          cache: 'false'
       - name: Build the app
         env:
           DINE_WEB_DIST: ${{ runner.temp }}/web-dist
@@ -310,19 +292,8 @@ jobs:
           path: dist
       - name: Installer and checksums
         run: |
-          version=${GITHUB_REF_NAME#v}
-          cd dist
-          linux="dine-$version-x86_64-linux.tar.gz"
-          mac="dine-$version-aarch64-macos.tar.gz"
-          web="dine-web-$version.tar.gz"
-          dmg="dine-$version-arm64.dmg"
-          ls -l "$linux" "$mac" "$web" "$dmg"
-          sum=$(sha256sum "$linux" | cut -d' ' -f1)
-          mac_sum=$(sha256sum "$mac" | cut -d' ' -f1)
-          sed -e "s/@VERSION@/$version/g" -e "s/@DINE_SHA256@/$sum/" -e "s/@DINE_MACOS_SHA256@/$mac_sum/" ../scripts/install.sh.in > install.sh
-          if grep -n '@[A-Z0-9_]*@' install.sh; then echo "install.sh has an unfilled placeholder"; exit 1; fi
-          sha256sum "$linux" "$mac" "$web" "$dmg" install.sh > SHA256SUMS
-          cat SHA256SUMS
+          scripts/release-sums.sh "${GITHUB_REF_NAME#v}" dist
+          cat dist/SHA256SUMS
       # Provenance goes through Sigstore's public transparency log, which answers 500 at times
       # (three times on 2026-12-11). Three tries, minutes apart; the last one fails the job, so a
       # release is never published without its provenance.

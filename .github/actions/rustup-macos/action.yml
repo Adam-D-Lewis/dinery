@@ -4,6 +4,9 @@ inputs:
   targets:
     description: Extra rustup targets, space separated
     default: ""
+  cache:
+    description: "'false': download the toolchain, never restore or save it (release.yml: a cache a tag's own run saved is not trusted)"
+    default: 'true'
 runs:
   using: composite
   steps:
@@ -28,7 +31,8 @@ runs:
         echo "name=$channel-aarch64-apple-darwin" >> "$GITHUB_OUTPUT"
     # The toolchain with its components and targets, keyed on the file that
     # names them and the extra targets, instead of a download every run.
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    - if: inputs.cache == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         # update-hashes: without it, rustup downloads the toolchain again.
         path: |

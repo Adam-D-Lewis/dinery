@@ -83,10 +83,27 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" --jq '[.path, .event, .head_branch, .head_sha, .head_repository.full_name, .conclusion] | @tsv' > "$RUNNER_TEMP/run"
           printf '.github/workflows/release.yml\tpush\t%s\t%s\t%s\tsuccess\n' "$TAG" "$commit" "$GITHUB_REPOSITORY" | cmp -s - "$RUNNER_TEMP/run" ||
             { echo "::error::run $RUN is not a passed release.yml run of $TAG at $commit: $(cat "$RUNNER_TEMP/run")"; exit 1; }
+          # Never a tag that ran release.yml at another commit before: that run was another
+          # commit's workflow code under the same name, and could have left caches behind.
+          moved=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?branch=$TAG&event=push&per_page=100" \
+            --jq "[.workflow_runs[] | select(.head_sha != \"$commit\")] | length")
+          [ "$moved" = 0 ] || { echo "::error::$TAG ran release.yml at another commit before; it is not signed (tag it again under a new version)"; exit 1; }
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dine-x86_64-linux
+          path: dist
+          run-id: ${{ inputs.run }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dine-aarch64-macos
+          path: dist
+          run-id: ${{ inputs.run }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dine-macos-app
           path: dist
           run-id: ${{ inputs.run }}
           github-token: ${{ github.token }}
@@ -95,6 +112,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
           COMMIT: ${{ steps.check.outputs.commit }}
+          RUN: ${{ inputs.run }}
           DINE_RELEASE_SIGNING_KEY: ${{ secrets.DINE_RELEASE_SIGNING_KEY }}
         run: |
           set -euo pipefail
@@ -107,12 +125,20 @@ jobs:
             -f query='query($owner:String!,$name:String!,$oid:GitObjectID!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{history{totalCount}}}}}' \
             --jq '.data.repository.object.history.totalCount')
           [[ $serial =~ ^[0-9]+$ ]]
-          # The release must hold the very files the run built, or no machine could install it.
+          # The installer and checksums made again here, from main's script and the files the run
+          # built; the release must hold the very same, or it is not signed.
+          git show "$COMMIT:scripts/install.sh.in" > "$RUNNER_TEMP/install.sh.in"
+          INSTALL_SH_IN="$RUNNER_TEMP/install.sh.in" scripts/release-sums.sh "$version" dist
           mkdir "$RUNNER_TEMP/published"
-          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "$linux" -p "$web" -D "$RUNNER_TEMP/published"
-          for f in "$linux" "$web"; do
-            cmp -s "dist/$f" "$RUNNER_TEMP/published/$f" || { echo "::error::$f in release $TAG is not the file run built"; exit 1; }
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p "$linux" -p "$web" -p install.sh -p SHA256SUMS -D "$RUNNER_TEMP/published"
+          for f in "$linux" "$web" install.sh SHA256SUMS; do
+            cmp -s "dist/$f" "$RUNNER_TEMP/published/$f" || { echo "::error::$f in release $TAG is not what run $RUN built"; exit 1; }
           done
           scripts/release-manifest.sh stable "$COMMIT" "$serial" "$version" "dist/$linux" "dist/$web" > "$RUNNER_TEMP/dine-update.json"
-          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" "$RUNNER_TEMP/dine-update.json" --clobber
+          # SHA256SUMS, signed: the website serves install.sh only with this signature
+          # (scripts/site-installer.sh), and install.sh checks each tarball against it.
+          (umask 077 && printf '%s\n' "$DINE_RELEASE_SIGNING_KEY" > "$RUNNER_TEMP/key.pem")
+          openssl dgst -sha256 -sign "$RUNNER_TEMP/key.pem" dist/SHA256SUMS | base64 -w0 > "$RUNNER_TEMP/SHA256SUMS.sig"
+          rm -f "$RUNNER_TEMP/key.pem"
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" "$RUNNER_TEMP/dine-update.json" "$RUNNER_TEMP/SHA256SUMS.sig" --clobber
           echo "signed $TAG ($COMMIT, serial $serial)"

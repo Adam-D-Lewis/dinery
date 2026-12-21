@@ -11,7 +11,9 @@
 #    DINE_RELEASE_SIGNING_KEY secret through a pipe: it is never written to
 #    disk or printed. A repository-level DINE_RELEASE_SIGNING_KEY (any
 #    workflow on any branch can read one) is deleted.
-# 3. The public key is added to crates/dine/release-key.pem, committed and
+# 3. A tag ruleset "release tags": only admins create v* tags, and none is
+#    ever moved or deleted.
+# 4. The public key is added to crates/dine/release-key.pem, committed and
 #    pushed, so the next build trusts it.
 # Rotating: run it again. Keep the old public key in release-key.pem until
 # every machine runs a build that trusts the new one, then remove it.
@@ -27,6 +29,15 @@ for p in $(gh api "repos/$repo/environments/release/deployment-branch-policies?p
 done
 gh api "repos/$repo/environments/release/deployment-branch-policies?per_page=100" --jq '.branch_policies[].name' | grep -qx main ||
 	gh api -X POST "repos/$repo/environments/release/deployment-branch-policies" -f name=main -f type=branch >/dev/null
+
+# Release tags: only admins create them, and nobody moves or deletes one.
+if ! gh api "repos/$repo/rulesets?per_page=100" --jq '.[] | select(.target == "tag") | .name' | grep -qx 'release tags'; then
+	printf '%s' '{"name":"release tags","target":"tag","enforcement":"active",
+		"conditions":{"ref_name":{"include":["refs/tags/v*"],"exclude":[]}},
+		"bypass_actors":[{"actor_id":5,"actor_type":"RepositoryRole","bypass_mode":"always"}],
+		"rules":[{"type":"creation"},{"type":"deletion"},{"type":"update"},{"type":"non_fast_forward"}]}' |
+		gh api -X POST "repos/$repo/rulesets" --input - >/dev/null
+fi
 
 pub=$(mktemp)
 trap 'rm -f "$pub"' EXIT

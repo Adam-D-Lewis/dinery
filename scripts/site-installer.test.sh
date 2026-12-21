@@ -29,7 +29,16 @@ case "\$1 \$2" in
 esac
 SH
 chmod +x "$t/bin/gh"
-export PATH="$t/bin:$PATH" FAKE_LATEST=v0.2.0
+export PATH="$t/bin:$PATH" FAKE_LATEST=v0.3.0
+
+# The release key the site trusts, and another.
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$t/key.pem" 2>/dev/null
+openssl pkey -pubout -in "$t/key.pem" >"$t/pub.pem" 2>/dev/null
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$t/other.pem" 2>/dev/null
+export DINE_INSTALLER_KEYS=$t/pub.pem
+sign() { # [key]: signs the release's SHA256SUMS, as release-sign.yml does
+	openssl dgst -sha256 -sign "${1:-$t/key.pem}" "$t/release/SHA256SUMS" | base64 -w0 >"$t/release/SHA256SUMS.sig"
+}
 
 run() { # DEST: runs the script, output in $t/out
 	rm -rf "$1" && mkdir -p "$1"
@@ -37,7 +46,7 @@ run() { # DEST: runs the script, output in $t/out
 }
 
 printf '#!/bin/sh\nVERSION=0.2.0\n' >"$t/release/install.sh"
-(cd "$t/release" && printf 'x' >dine.tar.gz && sha256sum dine.tar.gz install.sh >SHA256SUMS)
+(cd "$t/release" && printf 'x' >dine.tar.gz && sha256sum dine.tar.gz install.sh >SHA256SUMS) && sign
 
 run "$t/site" || { cat "$t/out"; fail "a matching installer was refused"; }
 cmp -s "$t/release/install.sh" "$t/site/install.sh" || fail "the published installer is not the release's"
@@ -49,7 +58,7 @@ if run "$t/site"; then fail "an installer that does not match SHA256SUMS was pub
 grep -q "install.sh" "$t/out" || fail "the failure does not name install.sh"
 echo "ok: refuses an installer that does not match SHA256SUMS"
 
-(cd "$t/release" && sha256sum dine.tar.gz >SHA256SUMS)
+(cd "$t/release" && sha256sum dine.tar.gz >SHA256SUMS) && sign
 if run "$t/site"; then fail "published an installer SHA256SUMS does not list"; fi
 [ ! -e "$t/site/install.sh" ] || fail "an unlisted installer was left in the site"
 echo "ok: refuses when SHA256SUMS has no install.sh line"
@@ -64,7 +73,7 @@ if FAKE_LATEST=500 run "$t/site"; then fail "an API error passed"; fi
 echo "ok: an API error fails"
 
 # A release whose tag is not on main (pushed by anyone who can push a tag) is never served.
-(cd "$t/release" && printf '#!/bin/sh\nVERSION=0.2.0\n' >install.sh && sha256sum dine.tar.gz install.sh >SHA256SUMS)
+(cd "$t/release" && printf '#!/bin/sh\nVERSION=0.2.0\n' >install.sh && sha256sum dine.tar.gz install.sh >SHA256SUMS) && sign
 for status in diverged ahead; do
 	if FAKE_COMPARE=$status run "$t/site"; then fail "served the installer of a tag that is $status of main"; fi
 	[ ! -e "$t/site/install.sh" ] || fail "an off-main installer was left in the site"
@@ -73,4 +82,22 @@ done
 FAKE_COMPARE=identical run "$t/site" || { cat "$t/out"; fail "a tag at main's head was refused"; }
 echo "ok: serves only a release whose tag is on main"
 
+# SHA256SUMS must carry the release key's signature (release-sign.yml), so
+# a person who can only edit the release's files cannot serve their own.
+(cd "$t/release" && printf '#!/bin/sh\nVERSION=0.3.0\n' >install.sh && sha256sum dine.tar.gz install.sh >SHA256SUMS) && sign
+run "$t/site" || { cat "$t/out"; fail "a signed release was refused"; }
+rm "$t/release/SHA256SUMS.sig"
+if run "$t/site"; then fail "served a release whose SHA256SUMS is not signed"; fi
+grep -q "not signed" "$t/out" || { cat "$t/out"; fail "does not say it is not signed"; }
+sign "$t/other.pem"
+if run "$t/site"; then fail "served a release signed by another key"; fi
+sign
+printf '#!/bin/sh\necho planted\n' >"$t/release/install.sh"
+(cd "$t/release" && sha256sum dine.tar.gz install.sh >SHA256SUMS)
+if run "$t/site"; then fail "served an installer whose SHA256SUMS was changed after signing"; fi
+[ ! -e "$t/site/install.sh" ] || fail "left an unsigned installer in the site"
+# The two releases from before signing are the only ones served without it.
+rm -f "$t/release/SHA256SUMS.sig"
+FAKE_LATEST=v0.2.1 run "$t/site" || { cat "$t/out"; fail "the last release from before signing was refused"; }
+echo "ok: serves only an installer whose SHA256SUMS the release key signed"
 echo "site-installer tests passed"

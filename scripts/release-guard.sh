@@ -7,7 +7,8 @@
 #     KEY_OUTSIDE_ENVIRONMENT=${{ secrets.DINE_RELEASE_SIGNING_KEY }}, which
 #     must come out empty;
 #   - the `release` environment lets only the branch main deploy (custom
-#     deployment branch policies, exactly one: the branch `main`).
+#     deployment branch policies, exactly one: the branch `main`);
+#   - release tags (v*) can never be moved or deleted (a tag ruleset).
 # Prints why when it fails; never prints the key. Needs gh (GH_TOKEN with
 # actions: read) and GITHUB_REPOSITORY.
 set -euo pipefail
@@ -32,6 +33,21 @@ protected=$(printf '%s' "$env" | jq -r '.deployment_branch_policy.protected_bran
 policies=$(gh api "repos/$repo/environments/release/deployment-branch-policies?per_page=100" --jq '[.branch_policies[] | "\(.type // "branch"):\(.name)"] | sort | join(",")' 2>&1) || policies="unreadable: $policies"
 if [ "$custom" != true ] || [ "$protected" != false ] || [ "$policies" != "branch:main" ]; then
 	say "the release environment must let only main deploy (Deployment branches and tags: Selected, one rule: branch main); it has custom=$custom protected=$protected rules=[$policies]"
+	bad=1
+fi
+# A release tag can never be moved or deleted (an active tag ruleset on
+# refs/tags/v* with the deletion and update rules): a tag pushed on a side
+# branch, deleted and pushed again on main, would otherwise reach the signer
+# after its own workflow code ran under the same name.
+tag_rules=
+for id in $(gh api "repos/$repo/rulesets?per_page=100" --jq '.[] | select(.target == "tag" and .enforcement == "active") | .id' 2>/dev/null); do
+	[[ $id =~ ^[0-9]+$ ]] || continue
+	if gh api "repos/$repo/rulesets/$id" --jq '(.conditions.ref_name.include // []) as $inc | ([.rules[].type] | index("deletion") and index("update")) and ($inc | index("refs/tags/v*") or index("~ALL"))' 2>/dev/null | grep -qx true; then
+		tag_rules=1
+	fi
+done
+if [ -z "$tag_rules" ]; then
+	say "no active tag ruleset keeps refs/tags/v* from being moved or deleted (Settings, Rules, Rulesets: target tags, include refs/tags/v*, restrict updates and deletions)"
 	bad=1
 fi
 if ! printf '%s' "$env" | jq -e '.protection_rules[]? | select(.type == "required_reviewers")' >/dev/null; then
