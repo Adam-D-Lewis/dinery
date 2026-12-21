@@ -689,6 +689,11 @@ pub fn restore_args(p: &Policy, reach: &Reach) -> Vec<String> {
     }
     for c in crate::addrs::HOST_SERVICES
         .iter()
+        .chain(crate::addrs::NEVER)
+        // NAT64 is how an IPv6-only host reaches IPv4 sites; msb checks
+        // such an address as the IPv4 address it carries, which the rules
+        // here already cover.
+        .filter(|c| !c.starts_with("64:ff9b:"))
         .filter_map(|c| crate::addrs::Cidr::parse(c))
         .chain(reach.own.iter().copied())
     {
@@ -700,7 +705,7 @@ pub fn restore_args(p: &Policy, reach: &Reach) -> Vec<String> {
     reach
         .withheld
         .iter()
-        .for_each(|h| rule(format!("deny@{h}")));
+        .for_each(|h| rule(format!("deny@{}", msb_host(h))));
     // A private address is a LAN host: TCP 443 only.
     let https_only = |ip: &str, rule: &mut dyn FnMut(String)| {
         rule(format!("deny@{ip}:tcp:1-442"));

@@ -38,6 +38,8 @@ fn without_fixed(rules: &[String]) -> Vec<String> {
         .chain(
             dine::addrs::HOST_SERVICES
                 .iter()
+                .chain(dine::addrs::NEVER)
+                .filter(|c| !c.starts_with("64:ff9b:"))
                 .map(|c| format!("deny@{}", dine::addrs::Cidr::parse(c).unwrap().rule())),
         )
         .collect();
@@ -2299,6 +2301,15 @@ fn every_sandbox_is_denied_the_host_its_addresses_and_host_services_first() {
             "deny@[2001:db8:5::10]",
             "deny@[2001:db8:5::/64]",
             "deny@192.168.1.10",
+            // Found by the independent review: msb's "public" may hold
+            // these, and a name the sandbox allows may resolve to one.
+            "deny@0.0.0.0/8",
+            "deny@127.0.0.0/8",
+            "deny@100.64.0.0/10",
+            "deny@240.0.0.0/4",
+            "deny@[::/96]",
+            "deny@[::ffff:0.0.0.0/96]",
+            "deny@[2002::/16]",
         ] {
             let i = at(deny).unwrap_or_else(|| panic!("{deny} missing: {a:?}"));
             assert!(i < first_allow, "{deny} after an allow: {a:?}");
@@ -2358,4 +2369,16 @@ fn mounts_refuse_secrets_and_system_paths() {
     ] {
         assert_eq!(host_mount_refusal(Path::new(ok), &p), None, "{ok}");
     }
+}
+
+// Found by the independent review: a withheld LAN host given as an IPv6
+// address was written into msb's rule without brackets.
+#[test]
+fn every_address_in_a_rule_is_written_as_msb_reads_it() {
+    let reach = Reach {
+        withheld: s(&["fd00::7"]),
+        ..Default::default()
+    };
+    let a = restore_args(&Policy::default(), &reach);
+    assert!(a.contains(&"deny@[fd00::7]".to_string()), "{a:?}");
 }

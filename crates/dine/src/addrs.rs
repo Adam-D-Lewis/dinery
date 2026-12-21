@@ -102,11 +102,10 @@ pub const HOST_SERVICES: &[&str] = &[
     "fd20:ce::254/128",
 ];
 
-/// IPv4 ranges that are never a destination on the internet or the LAN:
-/// this network, shared address space (CGNAT, tailnets), loopback,
-/// link-local, protocol assignments, benchmarking (gVisor's own links),
-/// multicast and reserved.
-const NEVER_V4: &[&str] = &[
+/// Every range that is never a destination, both families: each sandbox
+/// is denied these before anything is allowed (msb's own "public" group
+/// holds some of them, and a name a sandbox may reach can resolve to one).
+pub const NEVER: &[&str] = &[
     "0.0.0.0/8",
     "100.64.0.0/10",
     "127.0.0.0/8",
@@ -115,12 +114,6 @@ const NEVER_V4: &[&str] = &[
     "198.18.0.0/15",
     "224.0.0.0/4",
     "240.0.0.0/4",
-];
-
-/// IPv6 ranges that are never one: unspecified, loopback and the forms
-/// that carry an IPv4 address (compatible, mapped, NAT64, 6to4), discard,
-/// link-local, site-local and multicast.
-const NEVER_V6: &[&str] = &[
     "::/96",
     "::ffff:0:0/96",
     "64:ff9b::/96",
@@ -154,11 +147,7 @@ pub enum Target {
 /// of a private network than [`WIDEST_PRIVATE`], or a range that mixes
 /// private and public addresses.
 pub fn allow_target(c: &Cidr) -> Result<Target, String> {
-    let never = match c.addr {
-        IpAddr::V4(_) => NEVER_V4,
-        IpAddr::V6(_) => NEVER_V6,
-    };
-    if let Some(n) = cidrs(never).iter().find(|n| n.overlaps(c)) {
+    if let Some(n) = cidrs(NEVER).iter().find(|n| n.overlaps(c)) {
         return Err(format!(
             "{} includes {}, which is never on the internet or your network (loopback, link-local, shared or reserved addresses)",
             c.rule(),
@@ -256,7 +245,7 @@ fn link_local(ip: IpAddr) -> bool {
 /// multicast or embedding IPv4.
 fn global_v6(v6: Ipv6Addr) -> bool {
     let c = Cidr::host(IpAddr::V6(v6));
-    !cidrs(NEVER_V6)
+    !cidrs(NEVER)
         .iter()
         .chain(cidrs(PRIVATE).iter())
         .any(|n| n.overlaps(&c))
