@@ -1497,7 +1497,11 @@ impl Daemon {
         }
         let lock = self.lock_for(id);
         let _held = lock.lock().await;
-        if let Err(e) = self.transcript_capture(id, true).await {
+        let last = match force {
+            true => self.transcript_capture_forced(id).await,
+            false => self.transcript_capture(id, true).await,
+        };
+        if let Err(e) = last {
             if !force {
                 anyhow::bail!(
                     "{id} was not deleted: its transcript could not be stored ({e:#}). \

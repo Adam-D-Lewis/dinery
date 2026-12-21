@@ -122,6 +122,9 @@ const MIGRATIONS: &[&str] = &[
         data BLOB NOT NULL,
         PRIMARY KEY (workspace, name, generation, at)
     ) STRICT;",
+    // 4: a transcript its owner deleted is kept as a mark with nothing in
+    // it, so its sandbox's later captures do not bring it back.
+    "ALTER TABLE transcripts ADD COLUMN erased INTEGER NOT NULL DEFAULT 0;",
 ];
 
 mod transcripts;

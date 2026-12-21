@@ -56,21 +56,23 @@ impl Db {
     ) -> Result<Vec<(String, u64)>> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        let have: Option<(String, Option<i64>)> = tx
+        let have: Option<(String, Option<i64>, i64)> = tx
             .query_row(
-                "SELECT machine, deleted_ms FROM transcripts WHERE workspace = ?1",
+                "SELECT machine, deleted_ms, erased FROM transcripts WHERE workspace = ?1",
                 [workspace],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
         let sealed = self.seal(meta, &format!("transcript/{workspace}"));
         match have {
-            Some((m, _)) if m != machine => {
+            Some((m, _, _)) if m != machine => {
                 return Err(invalid(format!(
                     "the transcript of {workspace} is kept for another machine"
                 )));
             }
-            Some((_, was_deleted)) => {
+            // Its owner deleted it: nothing more is kept of it.
+            Some((_, _, erased)) if erased != 0 => return Ok(Vec::new()),
+            Some((_, was_deleted, _)) => {
                 let deleted_ms = was_deleted.or(deleted.then_some(now_ms as i64));
                 tx.execute(
                     "UPDATE transcripts SET owner = ?2, meta = ?3, updated_ms = ?4, deleted_ms = ?5
@@ -94,6 +96,14 @@ impl Db {
                 )?;
             }
         }
+        // A new copy of a log that never got its last piece: a capture
+        // that failed. Each capture starts with this, so none piles up.
+        tx.execute(
+            "DELETE FROM transcript_pieces WHERE workspace = ?1 AND NOT EXISTS (
+                SELECT 1 FROM transcript_logs l WHERE l.workspace = transcript_pieces.workspace
+                AND l.name = transcript_pieces.name AND l.generation = transcript_pieces.generation)",
+            [workspace],
+        )?;
         let logs = logs_of(&tx, workspace)?;
         tx.commit()?;
         Ok(logs)
@@ -104,21 +114,23 @@ impl Db {
     pub fn transcript_piece(&self, w: TranscriptWrite) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        let machine: Option<String> = tx
+        let machine: Option<(String, i64)> = tx
             .query_row(
-                "SELECT machine FROM transcripts WHERE workspace = ?1",
+                "SELECT machine, erased FROM transcripts WHERE workspace = ?1",
                 [w.workspace],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
         match machine {
             None => return Err(invalid(format!("no transcript of {} is kept", w.workspace))),
-            Some(m) if m != w.machine => {
+            Some((m, _)) if m != w.machine => {
                 return Err(invalid(format!(
                     "the transcript of {} is kept for another machine",
                     w.workspace
                 )));
             }
+            // Its owner deleted it: what comes is dropped.
+            Some((_, erased)) if erased != 0 => return Ok(()),
             Some(_) => {}
         }
         let len = w.data.len() as u64;
@@ -137,8 +149,9 @@ impl Db {
             )
             .optional()?;
         let (gen_kept, size_kept) = kept.map_or((0, 0), |(g, s)| (g, s as u64));
+        // Every piece of its other logs counts, copies under way too.
         let others: i64 = tx.query_row(
-            "SELECT COALESCE(SUM(size), 0) FROM transcript_logs WHERE workspace = ?1 AND name != ?2",
+            "SELECT COALESCE(SUM(len), 0) FROM transcript_pieces WHERE workspace = ?1 AND name != ?2",
             [w.workspace, w.name],
             |r| r.get(0),
         )?;
@@ -231,7 +244,7 @@ impl Db {
         let conn = self.conn.lock().unwrap();
         let ids: Vec<String> = {
             let mut st =
-                conn.prepare("SELECT workspace FROM transcripts ORDER BY updated_ms DESC")?;
+                conn.prepare("SELECT workspace FROM transcripts WHERE erased = 0 ORDER BY updated_ms DESC, workspace DESC")?;
             st.query_map([], |r| r.get(0))?
                 .collect::<std::result::Result<_, _>>()?
         };
@@ -249,7 +262,7 @@ impl Db {
         let raw: Option<Raw> = conn
             .query_row(
                 "SELECT owner, machine, created_ms, updated_ms, deleted_ms, meta
-                 FROM transcripts WHERE workspace = ?1",
+                 FROM transcripts WHERE workspace = ?1 AND erased = 0",
                 [workspace],
                 |r| {
                     Ok((
@@ -323,10 +336,27 @@ impl Db {
         Ok(Some((out, size)))
     }
 
-    /// Deletes a transcript and its logs. Whether there was one.
+    /// Deletes a transcript's logs and what is known of it, keeping only
+    /// a mark that it was deleted (with its machine), so its sandbox's
+    /// later captures are dropped. Whether there was one.
     pub fn transcript_delete(&self, workspace: &str) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
-        Ok(conn.execute("DELETE FROM transcripts WHERE workspace = ?1", [workspace])? > 0)
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM transcript_pieces WHERE workspace = ?1",
+            [workspace],
+        )?;
+        tx.execute(
+            "DELETE FROM transcript_logs WHERE workspace = ?1",
+            [workspace],
+        )?;
+        let empty = self.seal(b"{}", &format!("transcript/{workspace}"));
+        let n = tx.execute(
+            "UPDATE transcripts SET erased = 1, meta = ?2, owner = NULL WHERE workspace = ?1 AND erased = 0",
+            params![workspace, empty],
+        )?;
+        tx.commit()?;
+        Ok(n > 0)
     }
 }
 

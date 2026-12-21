@@ -366,7 +366,7 @@ Credential values never leave the machine and never enter a sandbox; sandboxes g
 | `call_limits_set` | `limits: calls::Limits` | `ok` | shared | |
 | `call_connect` | `key` | `calls` | shared | |
 | `call_disconnect` | none | `ok` | shared | |
-| `transcript_list` | `query?` | `transcripts {transcripts}`: those the asker may see, newest first; with `query`, those holding each of its words | all | `dine transcript ls [TEXT]` |
+| `transcript_list` | `query?`, `before?: [updated_ms, workspace]` | `transcripts {transcripts, more?}`: those the asker may see, newest first, a page of at most 3 MiB; with `query`, those holding each of its words; `more`: ask again with `before` the last one's | all | `dine transcript ls [TEXT]` |
 | `transcript_get` | `workspace` | `transcript {transcript}` | all | |
 | `transcript_read` | `workspace`, `name`, `offset` | `transcript_bytes {data, size}`: up to 1 MiB (base64) of log `name` (`<agent>/chat.jsonl`, or `<agent>/<harness>/<file>`, the harness's own) | all | `dine transcript show WS`, `dine transcript export WS [--raw]` |
 | `transcript_delete` | `workspace` | `ok` | edit | `dine transcript rm WS` |

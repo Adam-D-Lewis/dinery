@@ -193,11 +193,18 @@ async fn a_turn_end_captures_the_conversation_and_only_what_is_new_after() {
         ),
     );
     turn(&w, &id).await;
-    let t = until_chat_has(&w, &id, "There are 12 tests.").await;
-    assert_eq!(
-        t.meta.agents[0].final_report.as_deref(),
-        Some("There are 12 tests.")
-    );
+    until_chat_has(&w, &id, "There are 12 tests.").await;
+    // The facts, the final report among them, are stored after the logs.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while get(&w, &id)
+        .await
+        .and_then(|t| t.meta.agents[0].final_report.clone())
+        .as_deref()
+        != Some("There are 12 tests.")
+    {
+        assert!(Instant::now() < deadline, "{:?}", get(&w, &id).await);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     let raw = read(&w, &id, &format!("0/claude/{}.jsonl", session_id(&w, &id))).await;
     assert_eq!(
         raw,
@@ -409,11 +416,18 @@ mod people {
         match on_worker(
             f,
             key,
-            as_user(who, role, Request::TranscriptList { query: None }),
+            as_user(
+                who,
+                role,
+                Request::TranscriptList {
+                    query: None,
+                    before: None,
+                },
+            ),
         )
         .await
         {
-            Response::Transcripts { transcripts } => transcripts
+            Response::Transcripts { transcripts, .. } => transcripts
                 .into_iter()
                 .map(|t| t.meta.workspace.to_string())
                 .collect(),
@@ -562,4 +576,151 @@ async fn a_dined_start_captures_workspaces_that_have_no_transcript_yet() {
     w.d.crash_and_restart();
     w.d.wait_started(&id).await;
     until_chat_has(&w, &id, "an old answer").await;
+}
+
+/// An agent that fills its log folder with more files than a capture
+/// reads makes the capture fail, never hang: `rm` says so, and `rm
+/// --force` deletes the sandbox at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flood_of_log_files_fails_a_capture_and_force_still_deletes() {
+    let (w, id) = up(vec![
+        ("DINE_TRANSCRIPT_MAX_LIST".into(), "65536".into()),
+        ("DINE_TRANSCRIPT_TIMEOUT_MS".into(), "20000".into()),
+    ])
+    .await;
+    let dir = session_file(&w, &id).parent().unwrap().to_owned();
+    let sid = session_id(&w, &id);
+    std::fs::create_dir_all(dir.join(&sid)).unwrap();
+    for i in 0..2000 {
+        std::fs::write(dir.join(&sid).join(format!("{i:0>150}.jsonl")), "").unwrap();
+    }
+    let t = Instant::now();
+    let out = w.d.run(&["rm", &id.workspace.to_string()], "");
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        t.elapsed() < Duration::from_secs(30),
+        "rm took {:?}",
+        t.elapsed()
+    );
+    let t = Instant::now();
+    let out = w.d.run(&["rm", "--force", &id.workspace.to_string()], "");
+    assert!(out.status.success(), "{out:?}\n{}", w.d.log());
+    assert!(
+        t.elapsed() < Duration::from_secs(30),
+        "rm --force took {:?}",
+        t.elapsed()
+    );
+    assert!(w.d.workspaces().await.is_empty());
+}
+
+/// A transcript its owner deleted stays deleted: the sandbox's next turn
+/// end does not bring it back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_transcript_is_not_captured_again() {
+    let (w, id) = up(Vec::new()).await;
+    append(
+        &w,
+        &id,
+        &line("user", serde_json::json!("my key is hunter2-long-secret")),
+    );
+    turn(&w, &id).await;
+    until_chat_has(&w, &id, "hunter2").await;
+    let r =
+        w.d.request(Request::TranscriptDelete {
+            workspace: id.workspace.clone(),
+        })
+        .await;
+    assert_eq!(r, Response::Ok);
+    append(
+        &w,
+        &id,
+        &line(
+            "assistant",
+            serde_json::json!([{"type": "text", "text": "later"}]),
+        ),
+    );
+    turn(&w, &id).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(get(&w, &id).await.is_none(), "it came back");
+    let out = w.d.run(&["rm", &id.workspace.to_string()], "");
+    assert!(out.status.success(), "{out:?}");
+    assert!(get(&w, &id).await.is_none(), "it came back");
+}
+
+/// Prompts and messages are scrubbed like the logs.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_said_of_a_workspace_is_scrubbed_too() {
+    let w = World::start();
+    w.add_credential();
+    let id = w.d.new_agent(&[
+        WIDGET,
+        "push with ghp_abcdefghijklmnopqrstuvwxyz0123",
+        "--agent",
+        "claude",
+        "--cred",
+        "anthropic",
+    ]);
+    w.wait_running(&id).await;
+    turn(&w, &id).await;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let t = loop {
+        if let Some(t) = get(&w, &id).await {
+            break t;
+        }
+        assert!(Instant::now() < deadline, "{}", w.d.log());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let json = serde_json::to_string(&t.meta).unwrap();
+    assert!(!json.contains("abcdefghijklmnopqrstuvwxyz0123"), "{json}");
+}
+
+/// A long list comes in pages that each fit a frame.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_comes_in_pages() {
+    let (w, a) = up(vec![("DINE_TRANSCRIPT_LIST_BYTES".into(), "200".into())]).await;
+    let b = w.d.new_agent(&[
+        WIDGET,
+        PROMPT,
+        "--agent",
+        "claude",
+        "--cred",
+        "anthropic",
+        "--memory",
+        "512M",
+    ]);
+    w.wait_running(&b).await;
+    for id in [&a, &b] {
+        append(&w, id, &line("user", serde_json::json!("count the tests")));
+        turn(&w, id).await;
+        until_chat_has(&w, id, "count the tests").await;
+    }
+    let mut seen = Vec::new();
+    let mut before = None;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match w
+            .d
+            .request(Request::TranscriptList {
+                query: None,
+                before,
+            })
+            .await
+        {
+            Response::Transcripts { transcripts, more } => {
+                seen.extend(transcripts.iter().map(|t| t.meta.workspace.clone()));
+                before = transcripts
+                    .last()
+                    .map(|t| (t.updated_ms, t.meta.workspace.clone()));
+                if !more {
+                    break;
+                }
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(Instant::now() < deadline);
+    }
+    seen.sort();
+    let mut want = vec![a.workspace.clone(), b.workspace.clone()];
+    want.sort();
+    assert_eq!(seen, want);
 }

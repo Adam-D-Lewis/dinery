@@ -2101,11 +2101,15 @@ pub enum Request {
         id: String,
     },
     /// The transcripts the asker may see, newest first; with `query`, those
-    /// holding each of its words (`transcripts::Transcript::matches`).
-    /// Answered by the control plane. Replies `Transcripts`.
+    /// holding each of its words (`transcripts::Transcript::matches`); with
+    /// `before`, those after that one (its `updated_ms` and workspace) in
+    /// that order. Answered by the control plane. Replies `Transcripts`, a
+    /// page that fits a frame.
     TranscriptList {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         query: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<(u64, WorkspaceId)>,
     },
     /// One workspace's transcript. Replies `Transcript`.
     TranscriptGet {
@@ -3257,8 +3261,11 @@ pub enum Response {
     Artifacts {
         artifacts: Vec<artifacts::Artifact>,
     },
+    /// A page of transcripts; `more`: ask again with `before` its last.
     Transcripts {
         transcripts: Vec<transcripts::Transcript>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        more: bool,
     },
     Transcript {
         transcript: transcripts::Transcript,

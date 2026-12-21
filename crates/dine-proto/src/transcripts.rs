@@ -178,13 +178,13 @@ pub struct Entry {
 
 /// Whether `name` is a log's name: `<agent>/chat.jsonl`, or
 /// `<agent>/<harness>/` then at most four more parts, each of letters,
-/// digits, `.`, `_`, `-`, not starting with `.`.
+/// digits, `.`, `_`, `-`, not starting with `.` or `-`.
 pub fn log_name(name: &str) -> bool {
     let parts: Vec<&str> = name.split('/').collect();
     let part = |p: &str| {
         !p.is_empty()
             && p.len() <= 200
-            && !p.starts_with('.')
+            && !p.starts_with(['.', '-'])
             && p.bytes()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
     };
@@ -231,13 +231,18 @@ pub fn markdown(t: &Transcript, chats: &[(u32, Vec<Entry>)]) -> String {
             "\n## Agent {}: {} ({})\n\n",
             a.index, a.title, a.harness
         ));
-        if let Some(p) = &a.prompt {
-            out.push_str(&format!("**Prompt**\n\n{p}\n\n"));
-        }
         let entries = chats
             .iter()
             .find(|(i, _)| *i == a.index)
             .map(|(_, e)| e.as_slice());
+        // The chat says the prompt itself when it holds the person's words.
+        let said = entries.is_some_and(|e| {
+            e.iter()
+                .any(|e| e.role == Role::User && e.kind == Kind::Text)
+        });
+        if let Some(p) = a.prompt.as_ref().filter(|_| !said) {
+            out.push_str(&format!("**Prompt**\n\n{p}\n\n"));
+        }
         match entries {
             Some(entries) => {
                 for e in entries {
@@ -336,6 +341,7 @@ mod tests {
             "0/claude/",
             "0/claude/a b",
             "0/chat.jsonl/x",
+            "0/pi/-n.jsonl",
         ] {
             assert!(!log_name(bad), "{bad}");
         }

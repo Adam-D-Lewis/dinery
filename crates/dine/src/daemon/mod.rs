@@ -1308,7 +1308,7 @@ impl Daemon {
             }
             Request::Start { workspace } => self.start(&workspace).await?,
             Request::Remove { workspace, force } => self.remove(&workspace, force).await?,
-            Request::TranscriptList { query } => self.transcript_list(p, query)?,
+            Request::TranscriptList { query, before } => self.transcript_list(p, query, before)?,
             Request::TranscriptGet { workspace } => self.transcript_get(p, &workspace)?,
             Request::TranscriptRead {
                 workspace,

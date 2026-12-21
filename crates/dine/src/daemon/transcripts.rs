@@ -24,7 +24,19 @@ use std::sync::{Arc, Mutex};
 /// final capture: each time it is read and sent whole.
 const CAPPED_EVERY_MS: u64 = 15 * 60_000;
 /// The most one capture reads out of a sandbox, all logs together.
-const MAX_READ: u64 = 1 << 30;
+const MAX_READ: u64 = proto::MAX_TRANSCRIPT + (16 << 20);
+/// The longest prompt, message or final report a transcript's metadata
+/// keeps; its log keeps all of it.
+const MAX_SAID: usize = 16 << 10;
+/// The most messages a transcript keeps of one agent, the newest.
+const MAX_MESSAGES: usize = 200;
+/// The largest metadata a worker may store for one workspace.
+const MAX_META: usize = 1 << 20;
+/// The control plane keeps at least this much disk free of transcripts.
+const DISK_FLOOR_MIB: u64 = 2048;
+/// How long a `rm --force` waits for a last capture before it deletes
+/// the sandbox anyway.
+const FORCED_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// `sh -c LIST sh <dir>`: every file under `dir` as `<size> <path>`, the
 /// path relative to `dir`. Symbolic links are not followed.
@@ -36,17 +48,19 @@ done
 
 /// `sh -c READ sh <dir> <path> <from> <len>...`: each range as
 /// `<from> <len> <path>\n` then its bytes, `len` cut to what the file holds.
+/// The range is copied first, so a file that changes meanwhile cannot make
+/// the header disagree with the bytes after it.
 const READ: &str = r#"cd "$1" 2>/dev/null || exit 1
 shift
+t=$(mktemp) || exit 1
+trap 'rm -f "$t"' EXIT
 while [ $# -ge 3 ]; do
   f=$1 from=$2 len=$3
   shift 3
   [ -f "$f" ] && [ ! -L "$f" ] || continue
-  n=$(wc -c <"$f" | tr -d ' ')
-  [ "$from" -le "$n" ] || from=$n
-  [ $((from + len)) -le "$n" ] || len=$((n - from))
-  printf '%s %s %s\n' "$from" "$len" "$f"
-  tail -c +$((from + 1)) "$f" | head -c "$len"
+  tail -c +$((from + 1)) -- "./$f" | head -c "$len" >"$t"
+  printf '%s %s %s\n' "$from" "$(wc -c <"$t" | tr -d ' ')" "$f"
+  cat "$t"
 done
 "#;
 
@@ -74,6 +88,9 @@ pub(super) struct Captures {
     again: Mutex<std::collections::HashSet<WorkspaceId>>,
     /// The final report of each agent, as last made.
     reports: Mutex<HashMap<(WorkspaceId, u32), String>>,
+    /// One machine reads one sandbox's logs at a time: each read may hold
+    /// a transcript's worth of bytes in memory.
+    reading: tokio::sync::Mutex<()>,
 }
 
 impl Captures {
@@ -91,6 +108,55 @@ fn env_u64(name: &str) -> Option<u64> {
 /// The most one log keeps (`DINE_TRANSCRIPT_MAX_LOG` for tests).
 fn max_log() -> u64 {
     env_u64("DINE_TRANSCRIPT_MAX_LOG").unwrap_or(proto::MAX_LOG)
+}
+
+/// The most a listing of one agent's log folder may print
+/// (`DINE_TRANSCRIPT_MAX_LIST` for tests).
+fn max_list() -> u64 {
+    env_u64("DINE_TRANSCRIPT_MAX_LIST").unwrap_or(16 << 20)
+}
+
+/// How long one capture may take (`DINE_TRANSCRIPT_TIMEOUT_MS` for tests).
+fn capture_timeout() -> std::time::Duration {
+    std::time::Duration::from_millis(env_u64("DINE_TRANSCRIPT_TIMEOUT_MS").unwrap_or(10 * 60_000))
+}
+
+/// The most bytes of transcripts one list reply carries
+/// (`DINE_TRANSCRIPT_LIST_BYTES` for tests), well inside a frame.
+fn list_bytes() -> usize {
+    env_u64("DINE_TRANSCRIPT_LIST_BYTES").map_or(3 << 20, |n| n as usize)
+}
+
+/// `s` scrubbed of secrets (`work_pack::scrub`) and cut to `max` bytes.
+fn clean(s: &str, known: &[Vec<u8>], max: usize) -> String {
+    let mut b = s.as_bytes().to_vec();
+    crate::work_pack::scrub(&mut b, known);
+    let mut s = String::from_utf8_lossy(&b).into_owned();
+    if s.len() > max {
+        let mut i = max;
+        while !s.is_char_boundary(i) {
+            i -= 1;
+        }
+        s.truncate(i);
+        s.push_str("...");
+    }
+    s
+}
+
+/// A repository's address with no user, password, query or fragment.
+fn repo_address(url: &str) -> Option<String> {
+    let u = crate::work_pack::plain_url(url)?;
+    let u = u.split(['?', '#']).next().unwrap_or_default().to_owned();
+    // `user@host:path`, as scp writes it.
+    Some(match u.contains("://") {
+        true => u,
+        false => u.rsplit_once('@').map_or(u.clone(), |(_, h)| h.to_owned()),
+    })
+}
+
+/// The most one transcript's logs keep (`DINE_TRANSCRIPT_MAX` for tests).
+fn max_transcript() -> u64 {
+    env_u64("DINE_TRANSCRIPT_MAX").unwrap_or(proto::MAX_TRANSCRIPT)
 }
 
 fn head_size() -> u64 {
@@ -140,8 +206,12 @@ async fn exec_bytes(
     let mut stdout = child.stdout.take().expect("piped");
     let mut out = Vec::new();
     (&mut stdout).take(max + 1).read_to_end(&mut out).await?;
+    // Over the limit, it is stopped: it would wait for its output to be read.
+    if out.len() as u64 > max {
+        let _ = child.kill().await;
+        anyhow::bail!("the sandbox's logs are over {max} bytes");
+    }
     let status = child.wait().await?;
-    anyhow::ensure!(out.len() as u64 <= max, "the logs are over {max} bytes");
     anyhow::ensure!(status.success(), "the sandbox did not answer");
     Ok(out)
 }
@@ -208,6 +278,30 @@ impl Daemon {
         id: &WorkspaceId,
         deleted: bool,
     ) -> anyhow::Result<()> {
+        self.transcript_capture_within(id, deleted, capture_timeout())
+            .await
+    }
+
+    /// A last capture before a forced delete: waited for only briefly.
+    pub(super) async fn transcript_capture_forced(&self, id: &WorkspaceId) -> anyhow::Result<()> {
+        self.transcript_capture_within(id, true, FORCED_WAIT).await
+    }
+
+    /// `transcript_capture`, given up after `wait`; a capture still under
+    /// way is stopped then.
+    async fn transcript_capture_within(
+        &self,
+        id: &WorkspaceId,
+        deleted: bool,
+        wait: std::time::Duration,
+    ) -> anyhow::Result<()> {
+        match tokio::time::timeout(wait, self.capture_serially(id, deleted)).await {
+            Ok(r) => r,
+            Err(_) => anyhow::bail!("the capture took longer than {} s", wait.as_secs()),
+        }
+    }
+
+    async fn capture_serially(&self, id: &WorkspaceId, deleted: bool) -> anyhow::Result<()> {
         let turn = self
             .captures
             .turns
@@ -248,7 +342,7 @@ impl Daemon {
             false => crate::sandbox::VmState::Missing,
         };
         if started && vm != crate::sandbox::VmState::Missing {
-            self.capture_logs(&w, &kept, deleted).await?;
+            meta.not_kept = self.capture_logs(&w, &kept, deleted).await?;
         }
         let reports = self.captures.reports.lock().unwrap().clone();
         for a in &mut meta.agents {
@@ -258,8 +352,15 @@ impl Daemon {
         Ok(())
     }
 
-    /// What is known of `w` for its transcript.
+    /// What is known of `w` for its transcript, scrubbed of secrets.
     fn transcript_meta(&self, w: &Workspace) -> Meta {
+        let known: Vec<Vec<u8>> = self
+            .held_credentials(w)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| c.value.into_bytes())
+            .collect();
+        let said = |s: &str| clean(s, &known, MAX_SAID);
         let branches = self
             .branches
             .lock()
@@ -279,7 +380,7 @@ impl Daemon {
             .collect();
         Meta {
             workspace: w.id.clone(),
-            name: w.name.clone(),
+            name: said(&w.name),
             owner: w.owner().map(str::to_owned),
             machine: self.identity.public().to_string(),
             machine_name: self.name(),
@@ -290,11 +391,11 @@ impl Daemon {
                     name: p.name.clone(),
                     repo: match &p.source {
                         dine_proto::ProjectSource::Git { url, .. } => {
-                            crate::work_pack::plain_url(url)
+                            repo_address(url).map(|u| said(&u))
                         }
                         dine_proto::ProjectSource::Empty { .. } => None,
                     },
-                    branch: branches.get(&p.name).cloned(),
+                    branch: branches.get(&p.name).map(|b| said(b)),
                 })
                 .collect(),
             credentials: w.policy.credentials.clone(),
@@ -309,11 +410,18 @@ impl Daemon {
                         dine_proto::Harness::Preset { id } => id.clone(),
                         dine_proto::Harness::Command { .. } => "command".into(),
                     },
-                    title: super::notify::title_of(w, a),
-                    prompt: a.prompt.clone(),
+                    title: said(&super::notify::title_of(w, a)),
+                    prompt: a.prompt.as_deref().map(said),
                     started_by: a.started_by.clone(),
                     session_id: a.session_id.clone(),
-                    messages: a.inbox.clone(),
+                    messages: a
+                        .inbox
+                        .iter()
+                        .map(|m| dine_proto::AgentMessage {
+                            text: said(&m.text),
+                            ..m.clone()
+                        })
+                        .collect(),
                     final_report: None,
                     no_log: LogKind::of(&a.harness).is_none(),
                 })
@@ -329,7 +437,21 @@ impl Daemon {
         w: &Workspace,
         kept: &BTreeMap<String, u64>,
         last: bool,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Vec<String>> {
+        let _reading = self.captures.reading.lock().await;
+        // What the transcript holds, log by log, to keep it in its limit:
+        // a log that would take it over is left out and named.
+        let mut sizes = kept.clone();
+        let mut not_kept = Vec::new();
+        let fits = |sizes: &BTreeMap<String, u64>, name: &str, size: u64| {
+            sizes
+                .iter()
+                .filter(|(n, _)| *n != name)
+                .map(|(_, s)| s)
+                .sum::<u64>()
+                + size
+                <= max_transcript()
+        };
         let msb = self.msb_for(w)?;
         let name = w.id.sandbox_name();
         let known: Vec<Vec<u8>> = self
@@ -354,7 +476,7 @@ impl Daemon {
             };
             let folder = format!("{GUEST_HOME}/{}", kind.folder(&a.cwd)?);
             let listed =
-                exec_bytes(&msb, &name, &["sh", "-c", LIST, "sh", &folder], 16 << 20).await?;
+                exec_bytes(&msb, &name, &["sh", "-c", LIST, "sh", &folder], max_list()).await?;
             let mut files: Vec<Plan> = parse_list(&listed)
                 .into_iter()
                 .filter(|(_, p)| kind.takes(p, &a.session_id))
@@ -488,6 +610,12 @@ impl Daemon {
             })
             .await?;
             let append = p.append_from.clone();
+            let after = append.as_ref().map_or(0, |s| s.stored) + clean.len() as u64;
+            if !fits(&sizes, &p.name, after) {
+                not_kept.push(format!("{}: over the transcript's limit", p.name));
+                continue;
+            }
+            sizes.insert(p.name.clone(), after);
             let stored = match &append {
                 Some(s) => {
                     self.transcript_send(&w.id, &p.name, s.stored, &clean, false)
@@ -524,10 +652,19 @@ impl Daemon {
                     .reports
                     .lock()
                     .unwrap()
-                    .insert((w.id.clone(), agent), r);
+                    .insert((w.id.clone(), agent), clean(&r, &[], MAX_SAID));
             }
             let key = (w.id.clone(), chat_name.clone());
             let prev = self.captures.sent.lock().unwrap().get(&key).cloned();
+            let after = match (append, &prev) {
+                (true, Some(s)) => s.stored + chat.len() as u64,
+                _ => (chat.len() as u64).min(max_log()),
+            };
+            if !fits(&sizes, &chat_name, after) {
+                not_kept.push(format!("{chat_name}: over the transcript's limit"));
+                continue;
+            }
+            sizes.insert(chat_name.clone(), after);
             let stored = match (append, prev) {
                 (true, Some(s)) if s.stored + chat.len() as u64 <= max_log() => {
                     self.transcript_send(&w.id, &chat_name, s.stored, &chat, false)
@@ -551,7 +688,7 @@ impl Daemon {
                 },
             );
         }
-        Ok(())
+        Ok(not_kept)
     }
 
     /// Stores `meta` on the control plane (this machine's own database
@@ -649,16 +786,40 @@ impl Daemon {
         deleted: bool,
         machine: &str,
     ) -> anyhow::Result<Vec<Log>> {
-        let meta: Meta = serde_json::from_str(json)?;
+        anyhow::ensure!(
+            json.len() <= MAX_META,
+            "a transcript's facts over {MAX_META} bytes"
+        );
+        let mut meta: Meta = serde_json::from_str(json)?;
         anyhow::ensure!(
             &meta.workspace == id,
             "the transcript names another workspace"
         );
-        let logs = self.transcripts_db()?.transcript_put(
+        // A worker keeps only an agent's latest messages: those it no
+        // longer holds stay as last stored.
+        let db = self.transcripts_db()?;
+        if let Some(old) = db.transcript(&id.to_string())?
+            && let Ok(old) = serde_json::from_slice::<Meta>(&old.meta)
+        {
+            for a in &mut meta.agents {
+                let Some(o) = old.agents.iter().find(|o| o.index == a.index) else {
+                    continue;
+                };
+                let have: std::collections::BTreeSet<u64> =
+                    a.messages.iter().map(|m| m.id).collect();
+                a.messages
+                    .extend(o.messages.iter().filter(|m| !have.contains(&m.id)).cloned());
+                a.messages.sort_by_key(|m| m.id);
+                let drop = a.messages.len().saturating_sub(MAX_MESSAGES);
+                a.messages.drain(..drop);
+            }
+        }
+        let json = serde_json::to_vec(&meta)?;
+        let logs = db.transcript_put(
             &id.to_string(),
             meta.owner.as_deref(),
             machine,
-            json.as_bytes(),
+            &json,
             deleted,
             super::now_ms(),
         )?;
@@ -687,6 +848,14 @@ impl Daemon {
         };
         anyhow::ensure!(proto::log_name(&name), "{name:?} is not a log's name");
         let data = BASE64.decode(data.0.as_bytes())?;
+        let floor = env_u64("DINE_TRANSCRIPT_DISK_FLOOR_MIB").unwrap_or(DISK_FLOOR_MIB);
+        if let Some((_, free)) = crate::disk::space(&self.data_dir)
+            && free < floor
+        {
+            anyhow::bail!(
+                "the transcript store is full: the control plane has {free} MiB of disk free and keeps {floor} MiB"
+            );
+        }
         anyhow::ensure!(
             data.len() <= proto::PIECE,
             "a piece over {} bytes",
@@ -702,7 +871,7 @@ impl Daemon {
                 replace,
                 last,
                 max_log: max_log(),
-                max_transcript: proto::MAX_TRANSCRIPT,
+                max_transcript: max_transcript(),
                 max_total: env_u64("DINE_TRANSCRIPT_TOTAL").unwrap_or(proto::DEFAULT_TOTAL),
             })?;
         Ok(Response::Ok)
@@ -739,6 +908,7 @@ impl Daemon {
         &self,
         p: &Principal,
         query: Option<String>,
+        before: Option<(u64, WorkspaceId)>,
     ) -> anyhow::Result<Response> {
         let query = query.unwrap_or_default();
         anyhow::ensure!(
@@ -747,17 +917,32 @@ impl Daemon {
             proto::MAX_QUERY
         );
         let users = self.profile().users;
-        let mut transcripts = Vec::new();
+        let (mut transcripts, mut bytes, mut more) = (Vec::new(), 0, false);
         for row in self.transcripts_db()?.transcripts()? {
+            // Newest first, by time then workspace: past the last one sent.
+            let at = (row.updated_ms, row.workspace.clone());
+            if before
+                .as_ref()
+                .is_some_and(|(u, w)| at >= (*u, w.to_string()))
+            {
+                continue;
+            }
             if !p.sees_owner(&users, row.owner.as_deref()) {
                 continue;
             }
             let t = self.transcript_of(row)?;
-            if t.matches(&query) {
-                transcripts.push(t);
+            if !t.matches(&query) {
+                continue;
             }
+            let size = serde_json::to_vec(&t)?.len();
+            if !transcripts.is_empty() && bytes + size > list_bytes() {
+                more = true;
+                break;
+            }
+            bytes += size;
+            transcripts.push(t);
         }
-        Ok(Response::Transcripts { transcripts })
+        Ok(Response::Transcripts { transcripts, more })
     }
 
     pub(super) fn transcript_get(
@@ -868,5 +1053,30 @@ impl Daemon {
             tracing::warn!("stopping {id} again after its transcript: {e:#}");
         }
         r.map(|()| true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::repo_address;
+
+    #[test]
+    fn a_repository_s_address_keeps_no_user_query_or_fragment() {
+        for (url, want) in [
+            (
+                "https://alice:pw@github.com/example/widget.git",
+                "https://github.com/example/widget.git",
+            ),
+            (
+                "https://gitlab.example.com/g/r?private_token=x#top",
+                "https://gitlab.example.com/g/r",
+            ),
+            (
+                "git@github.com:example/widget.git",
+                "github.com:example/widget.git",
+            ),
+        ] {
+            assert_eq!(repo_address(url).as_deref(), Some(want), "{url}");
+        }
     }
 }

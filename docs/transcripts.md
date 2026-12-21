@@ -31,11 +31,11 @@ At the end of this guide you read what an agent was asked, what it did and what 
 
 - The list searches titles, repositories, machines, prompts, messages and final reports. `dine transcript ls flaky test` does the same.
 - On a transcript's page, **Download .md** saves the conversation as Markdown, **Download log** the harness's raw log. On the command line: `dine transcript export WS -o chat.md`, or `--raw` for the log.
-- `dine transcript rm WS` (or Delete on its page) deletes a transcript for good. The sandbox, if it still exists, is not touched.
+- `dine transcript rm WS` (or Delete on its page) deletes a transcript for good. The sandbox, if it still exists, is not touched, and its later turns are not copied again.
 
 ## When a delete is refused
 
-`dine rm` deletes nothing when the last copy cannot be stored: the control plane cannot be reached, the sandbox does not answer, or the transcript store is full. It says why. `dine rm --force WS` deletes the sandbox anyway; what earlier turn ends stored stays. In the app the agent's menu then offers **Delete without transcript**.
+`dine rm` deletes nothing when the last copy cannot be stored: the control plane cannot be reached, the sandbox does not answer, or the transcript store is full. It says why. `dine rm --force WS` waits at most 15 seconds for a last copy, then deletes the sandbox anyway; what earlier turn ends stored stays. In the app the agent's menu then offers **Delete without transcript**.
 
 ## Secrets
 
@@ -44,7 +44,8 @@ Real credential values never enter a sandbox, so a log holds only placeholders. 
 ## Limits
 
 - One log keeps at most 64 MiB: past that its first 4 MiB and its last 60 MiB, with a line saying how much was left out.
-- One transcript keeps at most 256 MiB; all transcripts together 20 GiB.
+- One transcript keeps at most 256 MiB (a log past that is left out and named on its page); all transcripts together 20 GiB.
+- Prompts, messages and final reports are scrubbed too, and kept up to 16 KiB each in the list; the log keeps all of it.
 - Only the workspace's owner reads its transcript, as only they see the workspace ([users](users.md)).
 
 ## Related

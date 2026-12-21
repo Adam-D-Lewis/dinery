@@ -112,11 +112,28 @@ pub async fn run(paths: &Paths, cmd: TranscriptCmd) -> anyhow::Result<()> {
     match cmd {
         TranscriptCmd::Ls { text } => {
             let query = (!text.is_empty()).then(|| text.join(" "));
-            let Response::Transcripts { transcripts } =
-                ask(paths, Request::TranscriptList { query }).await?
-            else {
-                anyhow::bail!("unexpected reply");
-            };
+            // Page after page, until the last.
+            let (mut transcripts, mut before) = (Vec::new(), None);
+            loop {
+                let req = Request::TranscriptList {
+                    query: query.clone(),
+                    before: before.take(),
+                };
+                let Response::Transcripts {
+                    transcripts: page,
+                    more,
+                } = ask(paths, req).await?
+                else {
+                    anyhow::bail!("unexpected reply");
+                };
+                before = page
+                    .last()
+                    .map(|t: &Transcript| (t.updated_ms, t.meta.workspace.clone()));
+                transcripts.extend(page);
+                if !more || before.is_none() {
+                    break;
+                }
+            }
             if transcripts.is_empty() {
                 println!("no transcripts");
             }

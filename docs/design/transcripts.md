@@ -10,7 +10,7 @@ An agent's conversation lives only inside its sandbox: Claude Code's session fil
 
 One transcript per workspace, kept on the control plane, made of:
 
-- **Metadata** (`dine_proto::transcripts::Meta`): workspace id and name, its owner (email, or none: the fleet's own), the machine that ran it (id and name), its projects (name, plain repository URL with no user or password, last branch), the names of the credentials it held (never values), its agents (index, harness, title, first prompt, who started it, session id), the messages the owner sent through dine (`dine send`: text, when sent, delivered and read), its artifacts (id and title, they stay on the machine that holds them), first and last capture times, and when it was deleted.
+- **Metadata** (`dine_proto::transcripts::Meta`, scrubbed like the logs): workspace id and name, its owner (email, or none: the fleet's own), the machine that ran it (id and name), its projects (name, plain repository URL with no user or password, last branch), the names of the credentials it held (never values), its agents (index, harness, title, first prompt, who started it, session id), the messages the owner sent through dine (`dine send`: text, when sent, delivered and read), its artifacts (id and title, they stay on the machine that holds them), first and last capture times, and when it was deleted.
 - **Per agent, the harness's own log**, scrubbed (below), byte for byte otherwise:
   - Claude Code: `~/.claude/projects/<project dir>/<session>.jsonl`, the agent's own session (dined knows its id), plus its subagents' files under `<session>/`.
   - Codex: every `~/.codex/sessions/**/rollout-*.jsonl` whose `session_meta` names the agent's working folder.
@@ -43,15 +43,20 @@ No compression: the database is the store, and no new dependency is added for it
 | Limit | Value | When reached |
 | --- | --- | --- |
 | One log | 64 MiB scrubbed | The first 4 MiB and the last 60 MiB of whole lines are kept, with a line saying how much was left out between them. A log over the limit is captured at most every 15 minutes and at the final capture, not at every turn end. |
-| One transcript | 256 MiB | Further logs of that workspace are left out and listed in the metadata as not kept. |
-| All transcripts | 20 GiB (`dine transcript limit`) | Captures are refused with an error naming the limit; `rm` then refuses unless `--force`; the owners get one notice. Never silently dropped. |
+| One transcript | 256 MiB, copies under way included | Further logs of that workspace are left out and listed in the metadata as not kept (`Meta::not_kept`); the capture still succeeds. A copy that never got its last piece is dropped at the start of the next capture. |
+| One capture | 10 minutes; a listing of one agent's log folder at most 16 MiB; at most 272 MiB read | It fails with an error and stops what runs in the sandbox for it. `rm --force` waits 15 seconds for its last capture, then deletes anyway. One machine reads one sandbox's logs at a time. |
+| A prompt, message or final report in the metadata | 16 KiB each, 200 messages per agent | Cut; the log keeps all of it. |
+| One list reply | 3 MiB | The list comes in pages (`before`, `more`). |
+| All transcripts | 20 GiB | Captures are refused with an error naming the limit; `rm` then refuses unless `--force`. Never silently dropped. |
 | Free disk on the control plane | 2 GiB | Same as the total limit. |
 | A line parsed as JSON | 8 MiB (`work_pack::MAX_LINE`) | Scrubbed as text instead. |
 | A piece on the wire | 1 MiB | Frames stay well under the 4 MiB limit. |
 
 ### Retention
 
-Kept forever by default. `dine transcript keep DAYS` (or `forever`), in the fleet's settings, deletes transcripts of deleted workspaces that many days after the deletion, checked hourly on the control plane. Transcripts of workspaces that still exist are never deleted by retention. The owner can delete one at any time (`dine transcript rm`, or Delete in the app); deleting a transcript does not touch the sandbox.
+Kept forever. The owner deletes one with `dine transcript rm`, or Delete in the app; that does not touch the sandbox. A deleted transcript leaves a mark with nothing in it (`transcripts.erased`), so the sandbox's later captures are dropped and it does not come back.
+
+Not built yet: an owner-set retention (`dine transcript keep DAYS`), a setting for the 20 GiB total, and a notice to the owners when the store is full; the error names the limit meanwhile.
 
 ## Secrets
 
@@ -61,7 +66,9 @@ Kept forever by default. `dine transcript keep DAYS` (or `forever`), in the flee
 
 ## Who can read it
 
-Exactly who could see the workspace: `Principal::sees_owner` on the transcript's recorded owner. The owner at the machine and the fleet's devices see all; a signed-in person sees only their own (a person with the owner role also those that belong to no one person), whatever their role, viewers included (they read only). Members and owners may delete their own. Requests (`TranscriptList`, `TranscriptGet`, `TranscriptRead`, `TranscriptDelete`) are answered on the control plane (`for_control_plane`): a worker passes them on with who asked, and the control plane checks again. Workers write only through `CpTranscriptPut` and `CpTranscriptLog`, accepted from fleet machines only.
+Exactly who could see the workspace: `Principal::sees_owner` on the transcript's recorded owner. The owner at the machine and the fleet's devices see all; a signed-in person sees only their own (a person with the owner role also those that belong to no one person), whatever their role, viewers included (they read only). Members and owners may delete their own. Requests (`TranscriptList`, `TranscriptGet`, `TranscriptRead`, `TranscriptDelete`) are answered on the control plane (`for_control_plane`): a worker passes them on with who asked, and the control plane checks again. Workers write only through `CpTranscriptPut` and `CpTranscriptLog`, accepted from fleet machines only, and only for transcripts that machine stored first (a deleted transcript keeps that binding).
+
+**Known limits.** A compromised worker can ask the control plane in the name of whoever it says asked, as for every other passed-on request ([security model](../security-model.md#known-limits)): it can read and delete every transcript it names. It can also store a transcript for a workspace id no machine has stored yet. An agent controls its own log, so it can write lines that read as the owner's words or as dine's notes; the reader shows what the harness's log says.
 
 Log names are checked on the worker and again on the control plane (`transcripts::log_name`): `<agent index>/<file>` where the file is a fixed name or a session file name of letters, digits, `.`, `_`, `-`, at most four folders deep, never `..` or starting with `.`. The worker reads logs with fixed scripts at fixed folders under the agent's home and never follows a path from the sandbox outside them (`find -type f`, no symlinks followed).
 
