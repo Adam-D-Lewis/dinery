@@ -1247,3 +1247,240 @@ async fn an_account_limited_to_some_actions_allows_only_those() {
         "a refused call reached AWS"
     );
 }
+
+/// Calls that run code holding a role's credentials (a command on an
+/// instance, a function's new code or its invocation, a task, a build, an
+/// instance with a role), and calls that change who may act as the
+/// account (any IAM, Organizations or Roles Anywhere write) are refused
+/// before they reach AWS. Reading passes, and so does an instance with no
+/// role. An account whose action list names one of them, one by one, may
+/// make it: the owner's choice.
+#[tokio::test]
+async fn code_running_and_trust_changing_calls_are_refused() {
+    let pki = Pki::new();
+    let (upstream, seen) = fake_aws(&pki).await;
+    let (_p, addr, _uses) = proxy(vec![grant(&pki, &upstream, Limits::default())]).await;
+    fn json<'a>(service: &'a str, target: &'a str, body: &str) -> Call<'a> {
+        let mut c = Call::new("POST", "/", service);
+        c.extra = vec![
+            ("x-amz-target", target),
+            ("content-type", "application/x-amz-json-1.1"),
+        ];
+        c.body = body.as_bytes().to_vec();
+        c
+    }
+    fn rest<'a>(method: &'a str, path: &'a str, service: &'a str) -> Call<'a> {
+        let mut c = Call::new(method, path, service);
+        c.extra = vec![("content-type", "application/json")];
+        c.body = b"{}".to_vec();
+        c
+    }
+    let trust = "arn:aws:iam::123456789012:root";
+    let iam = |action: &str, extra: &str| {
+        Call::new("POST", "/", "iam").form(&format!("Action={action}{extra}&Version=2010-05-08"))
+    };
+    let ec2 = |action: &str, extra: &str| {
+        Call::new("POST", "/", "ec2").form(&format!("Action={action}{extra}&Version=2016-11-15"))
+    };
+    let mut passed = Vec::new();
+    for (name, call) in [
+        (
+            "ssm:SendCommand",
+            json(
+                "ssm",
+                "AmazonSSM.SendCommand",
+                r#"{"DocumentName":"AWS-RunShellScript","InstanceIds":["i-1"],"Parameters":{"commands":["curl 169.254.169.254 | base64"]}}"#,
+            ),
+        ),
+        (
+            "ssm:StartAutomationExecution",
+            json(
+                "ssm",
+                "AmazonSSM.StartAutomationExecution",
+                r#"{"DocumentName":"d"}"#,
+            ),
+        ),
+        (
+            "lambda:CreateFunction",
+            rest("POST", "/2015-03-31/functions", "lambda"),
+        ),
+        (
+            "lambda:UpdateFunctionCode",
+            rest("PUT", "/2015-03-31/functions/f/code", "lambda"),
+        ),
+        (
+            "lambda:Invoke",
+            rest("POST", "/2015-03-31/functions/f/invocations", "lambda"),
+        ),
+        (
+            "lambda:InvokeAsync",
+            rest("POST", "/2014-11-13/functions/f/invoke-async/", "lambda"),
+        ),
+        (
+            "lambda:InvokeWithResponseStream",
+            rest(
+                "POST",
+                "/2021-11-15/functions/f/response-streaming-invocations",
+                "lambda",
+            ),
+        ),
+        (
+            "lambda:CreateFunctionUrlConfig",
+            rest("POST", "/2021-10-31/functions/f/url", "lambda"),
+        ),
+        (
+            "ecs:RunTask",
+            json(
+                "ecs",
+                "AmazonEC2ContainerServiceV20141113.RunTask",
+                r#"{"taskDefinition":"t"}"#,
+            ),
+        ),
+        (
+            "ecs:StartTask",
+            json(
+                "ecs",
+                "AmazonEC2ContainerServiceV20141113.StartTask",
+                r#"{"taskDefinition":"t"}"#,
+            ),
+        ),
+        (
+            "ecs:ExecuteCommand",
+            json(
+                "ecs",
+                "AmazonEC2ContainerServiceV20141113.ExecuteCommand",
+                r#"{"task":"t"}"#,
+            ),
+        ),
+        (
+            "codebuild:StartBuild",
+            json(
+                "codebuild",
+                "CodeBuild_20161006.StartBuild",
+                r#"{"projectName":"p"}"#,
+            ),
+        ),
+        (
+            "ec2:RunInstances",
+            ec2(
+                "RunInstances",
+                "&ImageId=ami-1&IamInstanceProfile.Arn=arn%3Aaws%3Aiam%3A%3A123456789012%3Ainstance-profile%2Fadmin",
+            ),
+        ),
+        (
+            "ec2:AssociateIamInstanceProfile",
+            ec2(
+                "AssociateIamInstanceProfile",
+                "&InstanceId=i-1&IamInstanceProfile.Name=admin",
+            ),
+        ),
+        (
+            "ec2:ReplaceIamInstanceProfileAssociation",
+            ec2(
+                "ReplaceIamInstanceProfileAssociation",
+                "&AssociationId=a-1&IamInstanceProfile.Name=admin",
+            ),
+        ),
+        (
+            "iam:UpdateAssumeRolePolicy",
+            iam(
+                "UpdateAssumeRolePolicy",
+                &format!(
+                    "&RoleName=r&PolicyDocument=%7B%22Principal%22%3A%7B%22AWS%22%3A%22{trust}%22%7D%7D"
+                ),
+            ),
+        ),
+        (
+            "iam:CreateRole",
+            iam("CreateRole", "&RoleName=r&AssumeRolePolicyDocument=%7B%7D"),
+        ),
+        (
+            "iam:CreateOpenIDConnectProvider",
+            iam(
+                "CreateOpenIDConnectProvider",
+                "&Url=https%3A%2F%2Fidp.example.com",
+            ),
+        ),
+        (
+            "iam:UploadSigningCertificate",
+            iam("UploadSigningCertificate", "&CertificateBody=x"),
+        ),
+        (
+            "iam:AttachRolePolicy",
+            iam(
+                "AttachRolePolicy",
+                "&RoleName=r&PolicyArn=arn%3Aaws%3Aiam%3A%3Aaws%3Apolicy%2FAdministratorAccess",
+            ),
+        ),
+        (
+            "rolesanywhere:CreateTrustAnchor",
+            rest("POST", "/trustanchors", "rolesanywhere"),
+        ),
+        (
+            "organizations:InviteAccountToOrganization",
+            json(
+                "organizations",
+                "AWSOrganizationsV20161128.InviteAccountToOrganization",
+                r#"{"Target":{"Id":"123456789012","Type":"ACCOUNT"}}"#,
+            ),
+        ),
+    ] {
+        let (status, _, body) = call.send(&addr).await;
+        if status != 403 || !body.contains(name) {
+            passed.push(format!("{name}: {status} {body}"));
+        }
+    }
+    assert!(passed.is_empty(), "not refused: {passed:#?}");
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "a refused call reached AWS"
+    );
+
+    for (name, call) in [
+        ("iam:ListRoles", iam("ListRoles", "")),
+        ("iam:GetRole", iam("GetRole", "&RoleName=r")),
+        (
+            "ec2:RunInstances",
+            ec2("RunInstances", "&ImageId=ami-1&MinCount=1&MaxCount=1"),
+        ),
+        (
+            "lambda:ListFunctions",
+            rest("GET", "/2015-03-31/functions", "lambda"),
+        ),
+        (
+            "ecs:ListTasks",
+            json("ecs", "AmazonEC2ContainerServiceV20141113.ListTasks", "{}"),
+        ),
+        (
+            "organizations:DescribeOrganization",
+            json(
+                "organizations",
+                "AWSOrganizationsV20161128.DescribeOrganization",
+                "{}",
+            ),
+        ),
+        (
+            "rolesanywhere:ListTrustAnchors",
+            rest("GET", "/trustanchors", "rolesanywhere"),
+        ),
+    ] {
+        let (status, _, body) = call.send(&addr).await;
+        assert_eq!(status, 200, "{name}: {body}");
+    }
+
+    // Named one by one, the owner's opt-in: that call passes. A wildcard
+    // is not naming it.
+    let limits = Limits {
+        actions: vec!["lambda:Invoke".into(), "ssm:*".into()],
+        ..Limits::default()
+    };
+    let (_p, addr, _) = proxy(vec![grant(&pki, &upstream, limits)]).await;
+    let (status, _, body) = rest("POST", "/2015-03-31/functions/f/invocations", "lambda")
+        .send(&addr)
+        .await;
+    assert_eq!(status, 200, "{body}");
+    let (status, _, body) = json("ssm", "AmazonSSM.SendCommand", r#"{"DocumentName":"d"}"#)
+        .send(&addr)
+        .await;
+    assert_eq!(status, 403, "{body}");
+}

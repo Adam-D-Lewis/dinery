@@ -13,7 +13,13 @@
 //! signature), event streams, and calls whose answer is a credential
 //! (STS other than GetCallerIdentity and friends, IAM access keys and
 //! passwords, Secrets Manager values, registry tokens, S3 Express
-//! sessions). Unsigned trailer uploads
+//! sessions). Refused too, unless the account's action list names the
+//! call itself (`runs_code_or_changes_trust`): calls that run code holding
+//! a role (an SSM command, a Lambda function's code or invocation, an ECS
+//! task, a build, a CloudFormation stack, an instance with a role), whose
+//! output could carry that role's keys out encoded past any masking, and
+//! every IAM, Organizations and Roles Anywhere write, which could let an
+//! outside account act as this one. Unsigned trailer uploads
 //! (`STREAMING-UNSIGNED-PAYLOAD-TRAILER`) work: only the headers are
 //! signed.
 //!
@@ -404,6 +410,143 @@ fn hands_back_credentials(
         .iter()
         .find(|a| denied.iter().any(|d| d.eq_ignore_ascii_case(a)))
         .and_then(|a| why(a))
+}
+
+/// What Lambda call a REST request is, from its method and path (each
+/// segment decoded, as Lambda reads it): the calls that make, change or run
+/// a function's code, and the common reads.
+fn lambda_action(method: &Method, path: &str) -> Option<&'static str> {
+    let segs: Vec<String> = path
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(|s| String::from_utf8_lossy(&sigv4::decode(s)).to_ascii_lowercase())
+        .collect();
+    let segs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    let m = method.as_str();
+    Some(match (m, segs.as_slice()) {
+        ("GET", [_, "functions"]) => "ListFunctions",
+        ("POST", [_, "functions"]) => "CreateFunction",
+        ("GET", [_, "functions", _]) => "GetFunction",
+        ("DELETE", [_, "functions", _]) => "DeleteFunction",
+        ("PUT", [_, "functions", _, "code"]) => "UpdateFunctionCode",
+        ("GET", [_, "functions", _, "configuration"]) => "GetFunctionConfiguration",
+        ("PUT", [_, "functions", _, "configuration"]) => "UpdateFunctionConfiguration",
+        ("POST", [_, "functions", _, "invocations"]) => "Invoke",
+        ("POST", [_, "functions", _, "invoke-async"]) => "InvokeAsync",
+        ("POST", [_, "functions", _, "response-streaming-invocations"]) => {
+            "InvokeWithResponseStream"
+        }
+        ("GET", [_, "functions", _, "url"]) => "GetFunctionUrlConfig",
+        ("POST", [_, "functions", _, "url"]) => "CreateFunctionUrlConfig",
+        ("PUT", [_, "functions", _, "url"]) => "UpdateFunctionUrlConfig",
+        ("POST", [_, "functions", _, "policy"]) => "AddPermission",
+        _ => return None,
+    })
+}
+
+/// What IAM Roles Anywhere call a REST request is, for the ones that
+/// change who may act as the account.
+fn rolesanywhere_action(method: &Method, path: &str) -> Option<&'static str> {
+    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    Some(match (method.as_str(), segs.as_slice()) {
+        ("GET", ["trustanchors"]) => "ListTrustAnchors",
+        ("POST", ["trustanchors"]) => "CreateTrustAnchor",
+        ("GET", ["profiles"]) => "ListProfiles",
+        ("POST", ["profiles"]) => "CreateProfile",
+        ("POST", ["crls"]) => "ImportCrl",
+        _ => return None,
+    })
+}
+
+/// Why call `action` of `service` would run code that holds a role's
+/// credentials, whose output (a command's, a function's answer, a build's
+/// log) can carry them out encoded past any masking, or change who may act
+/// as the account, if it would. `params` are the names of the query's and
+/// form body's parameters (EC2's). Every IAM, Organizations and Roles
+/// Anywhere write is such a call.
+fn runs_code_or_changes_trust(
+    service: &str,
+    action: &str,
+    method: &Method,
+    params: &[String],
+) -> Option<String> {
+    let a = action.to_ascii_lowercase();
+    let is = |names: &[&str]| names.iter().any(|n| n.eq_ignore_ascii_case(action));
+    let param = |p: &str| params.iter().any(|n| n.to_ascii_lowercase().contains(p));
+    let reads = |prefixes: &[&str]| prefixes.iter().any(|p| a.starts_with(p));
+    let runs = match service {
+        "ssm" => is(&[
+            "SendCommand",
+            "StartAutomationExecution",
+            "StartSession",
+            "StartChangeRequestExecution",
+            "CreateAssociation",
+            "CreateAssociationBatch",
+            "UpdateAssociation",
+            "StartAssociationsOnce",
+            "RegisterTaskWithMaintenanceWindow",
+            "UpdateMaintenanceWindowTask",
+        ]),
+        "lambda" => is(&[
+            "CreateFunction",
+            "UpdateFunctionCode",
+            "UpdateFunctionConfiguration",
+            "Invoke",
+            "InvokeAsync",
+            "InvokeWithResponseStream",
+            "CreateFunctionUrlConfig",
+            "UpdateFunctionUrlConfig",
+            "AddPermission",
+        ]),
+        "ecs" => is(&[
+            "RunTask",
+            "StartTask",
+            "ExecuteCommand",
+            "CreateService",
+            "UpdateService",
+        ]),
+        "codebuild" => is(&[
+            "StartBuild",
+            "StartBuildBatch",
+            "RetryBuild",
+            "RetryBuildBatch",
+            "CreateProject",
+            "UpdateProject",
+        ]),
+        "cloudformation" => is(&[
+            "CreateStack",
+            "UpdateStack",
+            "CreateChangeSet",
+            "ExecuteChangeSet",
+            "CreateStackSet",
+            "UpdateStackSet",
+            "CreateStackInstances",
+        ]),
+        // An instance with a role: named, or in a launch template that
+        // may name one; a role given to one; new user data on one.
+        "ec2" => {
+            is(&[
+                "AssociateIamInstanceProfile",
+                "ReplaceIamInstanceProfileAssociation",
+            ]) || param("iaminstanceprofile")
+                || (is(&["RunInstances"]) && param("launchtemplate"))
+                || (is(&["ModifyInstanceAttribute"]) && param("userdata"))
+        }
+        "iam" => !reads(&["get", "list", "generate", "simulate"]),
+        "organizations" => !reads(&["describe", "list"]),
+        "rolesanywhere" => *method != Method::GET && *method != Method::HEAD,
+        _ => false,
+    };
+    runs.then(|| {
+        let name = match action {
+            "" => format!("{service}:{method}"),
+            a => format!("{service}:{a}"),
+        };
+        format!(
+            "{name} runs code holding the account's role or changes who may act as the account; \
+             dine refuses it unless the account's action list names {name} itself"
+        )
+    })
 }
 
 /// What S3 call a path-style request is, roughly, for the audit log.
@@ -987,10 +1130,17 @@ fn vet(
             actions.join(", ")
         )));
     }
-    used.action = match actions.first() {
-        Some(a) => a.clone(),
-        None if s3 => s3_action(&parts.method, &path, &query, &parts.headers),
-        None => used.action.clone(),
+    // REST calls name their action in the method and path.
+    let rest = match service.as_str() {
+        "lambda" => lambda_action(&parts.method, &path),
+        "rolesanywhere" => rolesanywhere_action(&parts.method, &path),
+        _ => None,
+    };
+    used.action = match (actions.first(), rest) {
+        (Some(a), _) => a.clone(),
+        (None, Some(r)) => r.to_owned(),
+        (None, None) if s3 => s3_action(&parts.method, &path, &query, &parts.headers),
+        (None, None) => used.action.clone(),
     };
     used.resource = path.trim_start_matches('/').to_owned();
     if !s3 && path == "/" {
@@ -1013,7 +1163,7 @@ fn vet(
     if !l.actions.is_empty() {
         let named = match actions.first() {
             Some(a) => a.clone(),
-            None if s3 => used.action.clone(),
+            None if s3 || rest.is_some() => used.action.clone(),
             None => String::new(),
         };
         let full = format!("{service}:{named}");
@@ -1043,6 +1193,32 @@ fn vet(
         };
     if let Some(why) = hands_back_credentials(&service, &actions, &path, decrypts) {
         return Err(denied(format!("dine: {why}")));
+    }
+    // What the action is called, and the parameters EC2 reads.
+    let action = match (actions.first(), rest) {
+        (Some(a), _) => a.as_str(),
+        (None, Some(r)) => r,
+        (None, None) => "",
+    };
+    let mut names: Vec<String> = form_urlencoded::parse(query.as_bytes())
+        .map(|(k, _)| k.into_owned())
+        .collect();
+    if let ReadBody::Whole(b) = &body
+        && !s3
+    {
+        names.extend(form_urlencoded::parse(b).map(|(k, _)| k.into_owned()));
+    }
+    if let Some(why) = runs_code_or_changes_trust(&service, action, &parts.method, &names) {
+        // The owner's opt-in: the account's action list names this one
+        // call itself, not by a wildcard.
+        let full = format!("{service}:{action}");
+        let named = !action.is_empty()
+            && l.actions
+                .iter()
+                .any(|p| !p.contains('*') && p.eq_ignore_ascii_case(&full));
+        if !named {
+            return Err(denied(format!("dine: {why}")));
+        }
     }
     let target = target(&service, region).map_err(|e| {
         refuse(
@@ -1677,7 +1853,7 @@ pub mod sigv4 {
         out
     }
 
-    fn decode(s: &str) -> Vec<u8> {
+    pub(crate) fn decode(s: &str) -> Vec<u8> {
         let b = s.as_bytes();
         let mut out = Vec::with_capacity(b.len());
         let mut i = 0;
