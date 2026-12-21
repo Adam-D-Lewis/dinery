@@ -257,6 +257,17 @@ const HOME_SECRETS: &[&str] = &[
     ".claude",
     ".codex",
     ".gemini",
+    ".minikube",
+    ".oci",
+    ".m2",
+    ".gradle",
+    ".gem",
+    ".vault-token",
+    ".boto",
+    ".s3cfg",
+    "Library",
+    "snap",
+    ".var/app",
 ];
 
 /// The host's system paths.
@@ -281,19 +292,27 @@ impl Protected {
 }
 
 /// Why host folder `real` (canonical) may not be mounted, if it may not.
+/// On a Mac, whose disks ignore case, paths are compared ignoring case.
 pub fn host_mount_refusal(real: &std::path::Path, p: &Protected) -> Option<String> {
-    if let Some(s) = p
-        .secrets
-        .iter()
-        .find(|s| real.starts_with(s) || s.starts_with(real))
-    {
+    let fold = |p: &std::path::Path| -> std::path::PathBuf {
+        match cfg!(target_os = "macos") {
+            true => p.to_string_lossy().to_lowercase().into(),
+            false => p.to_path_buf(),
+        }
+    };
+    let real_f = fold(real);
+    let real = real_f.as_path();
+    if let Some(s) = p.secrets.iter().find(|s| {
+        let s = fold(s);
+        real.starts_with(&s) || s.starts_with(real)
+    }) {
         return Some(format!(
             "{} is never mounted: it is, holds or sits inside {}, where dine or your tools keep secrets",
             real.display(),
             s.display()
         ));
     }
-    if let Some(s) = p.system.iter().find(|s| real.starts_with(s)) {
+    if let Some(s) = p.system.iter().find(|s| real.starts_with(fold(s))) {
         return Some(format!(
             "{} is never mounted: it is part of the host's system ({})",
             real.display(),
