@@ -1331,3 +1331,15 @@
 		margin-left: 0;
 	}
 }
+
+/* An agent's state in a message reads in full ink, as in the agents table. */
+.agent-chip .ag-state {
+	color: var(--ink);
+}
+
+@media (max-width: 760px) {
+	/* A second row of the head lines up with the orchestrator's name, past its tile. */
+	.chat-orch-controls {
+		margin-left: 40px;
+	}
+}

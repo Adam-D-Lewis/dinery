@@ -805,7 +805,7 @@ function Start({ dine, cp, onStarted }: { dine: Dine; cp: MachineInfo; onStarted
 							</span>
 							<span class="choice-text">
 								<strong>No stored account</strong>
-								<span>Signs in in its terminal</span>
+								<span>Sign in at its terminal</span>
 							</span>
 							<span class="choice-check" aria-hidden="true">
 								<Icon.check size={14} />
