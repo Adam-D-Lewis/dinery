@@ -562,3 +562,25 @@ fn checkpoint_store_keeps_its_quota() {
         .expect_err("more than one ref");
     assert!(format!("{e:#}").contains("one checkpoint"), "{e:#}");
 }
+
+// Found by the independent review of ISO-F4: a guest could name its
+// checkpoint so it sorted first for good (the latest one, kept when
+// others go). A checkpoint must be named by a time no later than now.
+#[test]
+fn a_checkpoint_named_in_the_future_is_refused() {
+    let d = project();
+    let Saved::New(_) = save(&d, "9999999999999") else {
+        panic!()
+    };
+    let ws: WorkspaceId = "abcd1238".parse().unwrap();
+    let store = Store::new(tmp("future"));
+    let r = "refs/dine/checkpoints/9999999999999";
+    let bundle = script(checkpoint::BUNDLE, &[d.to_str().unwrap(), r, "-"], None);
+    let f = store.scratch(&ws, "in").unwrap();
+    std::fs::write(&f, &bundle).unwrap();
+    let e = store
+        .take(&ws, "proj", &f)
+        .expect_err("a stamp in the future");
+    assert!(format!("{e:#}").contains("one checkpoint"), "{e:#}");
+    assert!(store.latest(&ws, "proj").is_none());
+}

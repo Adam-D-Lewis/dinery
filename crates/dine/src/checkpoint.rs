@@ -261,9 +261,18 @@ impl Store {
                 refs.len()
             );
         };
+        // Named by the time dined took it (13 digits of Unix ms), never
+        // later than now: a guest cannot make its own checkpoint the
+        // latest for good.
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
         anyhow::ensure!(
             one.strip_prefix(REFS)
-                .is_some_and(|r| r.starts_with('/') && !r[1..].contains('/')),
+                .and_then(|r| r.strip_prefix('/'))
+                .filter(|s| s.len() == 13 && s.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|s| s.parse::<u64>().ok())
+                .is_some_and(|t| t <= now_ms + 60_000),
             "a checkpoint bundle must carry one checkpoint, not {one}"
         );
         let spec = format!("{one}:{one}");
