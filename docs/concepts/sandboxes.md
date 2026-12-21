@@ -6,7 +6,7 @@ description: "Each agent works inside a small virtual machine of its own, which 
 
 # Sandboxes
 
-A sandbox is where agents work: a small virtual machine (a microVM) with its own Linux kernel, its own disk and its own network rules. dinery makes one when you start an agent on a repository (`dine new`, or **New agent** in the app), clones the repository into it under `/workspace`, and starts the agent there. The repository is cloned inside the sandbox, so `git` never runs on your machine against files an agent wrote.
+A sandbox is where agents work: a small virtual machine (a microVM) with its own Linux kernel, its own disk and its own network rules. dinery makes one when you start an agent on a repository (`dine new`, or **New agent** in the app), clones the repository into it under `/workspace`, and starts the agent there. The repository is cloned inside the sandbox, so `git` never runs on your machine in a working tree an agent wrote (dinery's own copies of checkpoints are bare repositories it checks: see [recovery](../recovery.md)).
 
 ## What a sandbox can and cannot reach
 

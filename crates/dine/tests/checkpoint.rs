@@ -7,9 +7,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 fn tmp(name: &str) -> PathBuf {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let d = std::env::temp_dir().join(format!(
-        "dine-ckpt-{}-{name}-{}",
+        "dine-ckpt-{}-{name}-{}-{}",
         std::process::id(),
+        N.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -341,4 +343,222 @@ fn session_files_go_out_and_back() {
     );
     let empty = tmp("home3");
     assert!(script(checkpoint::HOME_STATE, &[empty.to_str().unwrap()], None).is_empty());
+}
+
+// ISO-F1: the guest's own git config cannot make a checkpoint run its
+// commands: clean filters, a process filter and fsmonitor are switched
+// off for the save, so a filter that never returns does not hang it, and
+// the checkpoint holds the files as they are.
+#[test]
+fn a_checkpoint_runs_none_of_the_projects_git_commands() {
+    let d = project();
+    let marker = d.join("ran");
+    let hang = format!("touch {}; sleep 600", marker.display());
+    git(&d, &["config", "filter.h.clean", &hang]);
+    git(&d, &["config", "filter.h.smudge", &hang]);
+    git(&d, &["config", "filter.h.required", "true"]);
+    git(&d, &["config", "filter.p.process", &hang]);
+    git(&d, &["config", "core.fsmonitor", &hang]);
+    std::fs::write(d.join(".gitattributes"), "*.txt filter=h\n*.md filter=p\n").unwrap();
+    std::fs::write(d.join("notes.md"), "plain\n").unwrap();
+    let started = std::time::Instant::now();
+    let mut c = Command::new("timeout")
+        .args(["30", "sh", "-c", checkpoint::SAVE, "sh"])
+        .arg(&d)
+        .arg("0000000000001")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let status = c.wait().unwrap();
+    let mut out = String::new();
+    std::io::Read::read_to_string(&mut c.stdout.take().unwrap(), &mut out).unwrap();
+    assert!(
+        status.success() && started.elapsed().as_secs() < 25,
+        "the save hung or failed: {status:?} {out}"
+    );
+    assert!(!marker.exists(), "a command of the project's config ran");
+    let Saved::New(commit) = checkpoint::parse_save(&out) else {
+        panic!("{out}")
+    };
+    assert_eq!(git(&d, &["show", &format!("{commit}:a.txt")]), "one\ntwo\n");
+    assert_eq!(git(&d, &["show", &format!("{commit}:notes.md")]), "plain\n");
+}
+
+/// Takes the project's checkpoint `stamp` (a ref already in it) into
+/// `store` as dined does: bundled in the guest, fetched on the host.
+fn take_ref(store: &Store, ws: &WorkspaceId, d: &Path, stamp: &str) {
+    let r = format!("refs/dine/checkpoints/{stamp}");
+    let bundle = script(checkpoint::BUNDLE, &[d.to_str().unwrap(), &r, "-"], None);
+    let f = store.scratch(ws, "in").unwrap();
+    std::fs::write(&f, &bundle).unwrap();
+    store.take(ws, "proj", &f).unwrap();
+}
+
+// ISO-F3: a checkpoint is a few KB that names one big blob many times. The
+// files download never unpacks it on the host and stops at its budget.
+#[test]
+fn files_archive_stops_at_its_budget() {
+    let d = project();
+    let zeros = d.join("zeros");
+    std::fs::write(&zeros, vec![0u8; 10 << 20]).unwrap();
+    let blob = git(&d, &["hash-object", "-w", zeros.to_str().unwrap()]);
+    std::fs::remove_file(&zeros).unwrap();
+    let listing: String = (0..300)
+        .map(|i| format!("100644 blob {}\tz{i}\n", blob.trim()))
+        .collect();
+    let mut mk = Command::new("git")
+        .arg("-C")
+        .arg(&d)
+        .arg("mktree")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    mk.stdin
+        .take()
+        .unwrap()
+        .write_all(listing.as_bytes())
+        .unwrap();
+    let tree = String::from_utf8(mk.wait_with_output().unwrap().stdout).unwrap();
+    let commit = git(&d, &["commit-tree", tree.trim(), "-m", "dine checkpoint"]);
+    git(
+        &d,
+        &[
+            "update-ref",
+            "refs/dine/checkpoints/1700000000001",
+            commit.trim(),
+        ],
+    );
+    let ws: WorkspaceId = "abcd1235".parse().unwrap();
+    let store = Store::new(tmp("bomb"));
+    take_ref(&store, &ws, &d, "1700000000001");
+    let out = store.download(&ws);
+    let started = std::time::Instant::now();
+    let r = store.archive_within(&ws, &["proj".into()], &out, 64 << 20);
+    let e = r.expect_err("past its budget");
+    assert!(format!("{e:#}").contains("more than"), "{e:#}");
+    assert!(started.elapsed().as_secs() < 30);
+    assert!(!out.exists(), "nothing handed out");
+    // Nothing was unpacked under the store.
+    let du = Command::new("du")
+        .arg("-sk")
+        .arg(store.dir(&ws))
+        .output()
+        .unwrap();
+    let kb: u64 = String::from_utf8(du.stdout)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(kb < 32 * 1024, "{kb} KB on disk");
+}
+
+// ISO-F5: the guest's .gitattributes do not steer host git: `export-subst`
+// is not expanded and `export-ignore` hides nothing from the download.
+#[test]
+fn files_download_ignores_guest_attributes() {
+    let d = project();
+    std::fs::write(
+        d.join(".gitattributes"),
+        "v.txt export-subst\nsecret.txt export-ignore\n",
+    )
+    .unwrap();
+    std::fs::write(d.join("v.txt"), "$Format:%H$\n").unwrap();
+    std::fs::write(d.join("secret.txt"), "kept\n").unwrap();
+    let Saved::New(_) = save(&d, "1700000000003") else {
+        panic!()
+    };
+    let ws: WorkspaceId = "abcd1236".parse().unwrap();
+    let store = Store::new(tmp("attrs"));
+    take_ref(&store, &ws, &d, "1700000000003");
+    let out = store.download(&ws);
+    store.archive(&ws, &["proj".into()], &out).unwrap();
+    let x = tmp("attrs-out");
+    let ok = Command::new("tar")
+        .arg("-xzf")
+        .arg(&out)
+        .arg("-C")
+        .arg(&x)
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    assert_eq!(
+        std::fs::read_to_string(x.join("proj/v.txt")).unwrap(),
+        "$Format:%H$\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(x.join("proj/secret.txt")).unwrap(),
+        "kept\n"
+    );
+}
+
+// ISO-F4: the host's copy of a sandbox's checkpoints has a quota. A guest
+// that writes fresh data each turn cannot grow it past the quota: older
+// checkpoints are dropped and their objects pruned first, and what still
+// does not fit is refused. A bundle carrying more than the one checkpoint
+// taken is refused.
+#[test]
+fn checkpoint_store_keeps_its_quota() {
+    let d = project();
+    let ws: WorkspaceId = "abcd1237".parse().unwrap();
+    let store = Store::new(tmp("quota"));
+    let quota = 6 << 20;
+    let mut refused = 0;
+    for i in 0..8 {
+        let mut noise = vec![0u8; 2 << 20];
+        use std::io::Read;
+        std::fs::File::open("/dev/urandom")
+            .unwrap()
+            .read_exact(&mut noise)
+            .unwrap();
+        std::fs::write(d.join("noise.bin"), noise).unwrap();
+        let stamp = format!("17000000000{:02}", 10 + i);
+        let Saved::New(_) = save(&d, &stamp) else {
+            panic!()
+        };
+        let r = format!("refs/dine/checkpoints/{stamp}");
+        let bundle = script(checkpoint::BUNDLE, &[d.to_str().unwrap(), &r, "-"], None);
+        let f = store.scratch(&ws, "in").unwrap();
+        std::fs::write(&f, &bundle).unwrap();
+        if let Err(e) = store.take_within(&ws, "proj", &f, quota) {
+            assert!(format!("{e:#}").contains("quota"), "{e:#}");
+            refused += 1;
+        }
+        let _ = std::fs::remove_file(&f);
+        let du = Command::new("du")
+            .arg("-sb")
+            .arg(store.dir(&ws))
+            .output()
+            .unwrap();
+        let used: u64 = String::from_utf8(du.stdout)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(used <= quota, "turn {i}: the store holds {used} bytes");
+    }
+    assert!(refused > 0, "never held to its quota");
+    assert!(
+        store.latest(&ws, "proj").is_some(),
+        "the latest that fit is kept"
+    );
+
+    // A bundle with every ref of the guest's, not just the one taken.
+    let all = script(
+        "cd \"$1\" && exec git bundle create -q - --all",
+        &[d.to_str().unwrap()],
+        None,
+    );
+    let f = store.scratch(&ws, "in").unwrap();
+    std::fs::write(&f, &all).unwrap();
+    let e = store
+        .take_within(&ws, "proj", &f, 1 << 30)
+        .expect_err("more than one ref");
+    assert!(format!("{e:#}").contains("one checkpoint"), "{e:#}");
 }

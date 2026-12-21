@@ -137,12 +137,16 @@ pub fn biggest(roots: &[PathBuf], budget: Budget) -> Vec<DirUse> {
 /// What the files under `dir` take on disk, in MiB, never following a
 /// link or leaving its filesystem: a sandbox's own folder.
 pub fn used_mib(dir: &Path, budget: Budget) -> Option<u64> {
+    used_bytes(dir, budget).map(|b| b / MIB)
+}
+
+/// `used_mib`, in bytes.
+pub fn used_bytes(dir: &Path, budget: Budget) -> Option<u64> {
     use std::os::unix::fs::MetadataExt;
     let dev = std::fs::symlink_metadata(dir).ok()?.dev();
     let mut left = budget.entries;
     let deadline = Instant::now() + budget.time;
-    let bytes = walk(dir, dev, &mut left, deadline, &mut Default::default());
-    Some(bytes / MIB)
+    Some(walk(dir, dev, &mut left, deadline, &mut Default::default()))
 }
 
 fn walk(
