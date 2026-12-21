@@ -13,6 +13,7 @@ export const CRED_PRESETS: Record<string, { env: string; hosts: string[]; header
 	gemini: { env: "GEMINI_API_KEY", hosts: ["generativelanguage.googleapis.com"], headers: ["x-goog-api-key"], label: "Google AI (Gemini) API key" },
 	grafana: { env: "GRAFANA_CLOUD_API_KEY", hosts: ["grafana.com", "*.grafana.net"], headers: ["Authorization"], label: "Grafana Cloud token" },
 	huggingface: { env: "HF_TOKEN", hosts: ["huggingface.co", "*.huggingface.co"], headers: ["Authorization"], label: "Hugging Face token" },
+	fireworks: { env: "FIREWORKS_API_KEY", hosts: ["api.fireworks.ai"], headers: ["Authorization"], label: "Fireworks API key" },
 	openrouter: { env: "OPENROUTER_API_KEY", hosts: ["openrouter.ai"], headers: ["Authorization"], label: "OpenRouter API key" },
 	cloudflare: { env: "CLOUDFLARE_API_TOKEN", hosts: ["api.cloudflare.com"], headers: ["Authorization"], label: "Cloudflare API token" },
 };

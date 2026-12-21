@@ -14,6 +14,7 @@ pub fn request_for(cmd: &Cmd) -> Option<Request> {
         Cmd::Ls { .. } => Request::List,
         Cmd::Fleet => Request::Fleet,
         Cmd::Presets => Request::Presets,
+        Cmd::Models { .. } => Request::Models,
         Cmd::Messages { agent } => Request::Messages {
             agent: agent.clone(),
         },

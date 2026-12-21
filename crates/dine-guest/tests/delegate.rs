@@ -81,6 +81,7 @@ fn agent(id: &str, status: AgentStatus, since: u64) -> AgentInfo {
         unpushed: None,
         unpushed_at: None,
         cut_short: None,
+        model: None,
     }
 }
 

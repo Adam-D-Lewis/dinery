@@ -141,6 +141,7 @@ cases! {
     cursor: "cursor";
     grafana: "grafana";
     huggingface: "huggingface";
+    fireworks: "fireworks";
     openrouter: "openrouter";
     cloudflare: "cloudflare";
     google_access_refresh_and_client_secret: "google";

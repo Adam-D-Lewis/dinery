@@ -15,6 +15,7 @@ mod cli_json;
 mod cli_kube;
 mod cli_mail;
 mod cli_messages;
+mod cli_models;
 mod cli_policy;
 mod cli_profile;
 mod cli_pull;
@@ -102,9 +103,10 @@ enum Cmd {
         /// Repository URLs (https://...; URL#BRANCH clones that branch). The
         /// last argument is the prompt when it is not a URL.
         args: Vec<String>,
-        /// A preset id (claude, codex, see `dine presets`), or any command line.
-        #[arg(long, short)]
-        agent: String,
+        /// A preset id (claude, codex, see `dine presets`), or any command
+        /// line. Default with --model: the agent that runs that model.
+        #[arg(long, short, required_unless_present = "model")]
+        agent: Option<String>,
         /// Print the agent id and return instead of attaching.
         #[arg(long)]
         no_attach: bool,
@@ -127,8 +129,9 @@ enum Cmd {
         browser_profiles: Vec<String>,
         #[command(flatten)]
         bare: cli_policy::BareArgs,
-        /// The model it starts on: provider/model for Pi, the model name
-        /// for Claude Code or Codex. Default: the agent's own.
+        /// The model it starts on, provider/model (see `dine models`); its
+        /// provider's credential is given too. A bare name goes to the
+        /// agent as it is. Default: the agent's own.
         #[arg(long)]
         model: Option<String>,
         /// Added to its system prompt.
@@ -174,6 +177,12 @@ enum Cmd {
     Attach { agent: AgentId },
     /// Stop one agent; its sandbox and other agents keep running.
     Kill { agent: AgentId },
+    /// Change a running agent's model in place: it restarts on its own
+    /// conversation with the new one (docs/design/models.md).
+    Model {
+        #[command(subcommand)]
+        cmd: cli_models::ModelCmd,
+    },
     /// Send an agent a message. It is kept on the machine until the agent
     /// is ready (not working, its sandbox running), also across dined
     /// restarts, then typed in. Prints when it is delivered and read.
@@ -377,6 +386,9 @@ enum Cmd {
     Fleet,
     /// List the agents `--agent` starts by id, and whether each is ready.
     Presets,
+    /// The models agents can start on, by provider, with the credential each
+    /// needs: all providers, or one provider's models (or models matching).
+    Models { filter: Option<String> },
     /// Remove a client or machine from the fleet for good.
     Revoke { id: String },
     /// The relay every machine and device of the fleet uses: dine relay
@@ -1028,6 +1040,18 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 (false, false) => Some(credentials),
             };
             let (projects, prompt) = split_new_args(args);
+            let agent = match (agent, &tune.model) {
+                (Some(a), _) => a,
+                (None, Some(m)) => {
+                    let h = cli_models::harness_for(connect().await?, m).await?;
+                    eprintln!(
+                        "{m} runs in {}",
+                        dine::presets::find(&h).map_or(h.as_str(), |p| p.name)
+                    );
+                    h
+                }
+                (None, None) => unreachable!("clap requires --agent without --model"),
+            };
             let spec = AgentSpec {
                 harness: Harness::from_cli(&agent),
                 prompt,
@@ -1111,6 +1135,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Cmd::Api { request } => return cli_api::run(&paths, request).await,
         Cmd::Screen { agent, lines } => cli_messages::screen(&paths, agent, lines).await?,
         Cmd::Interrupt { agent } => cli_messages::interrupt(&paths, agent).await?,
+        Cmd::Model { cmd } => cli_models::model(connect().await?, cmd).await?,
         Cmd::Kill { agent } => ok(connect()
             .await?
             .request(&Request::StopAgent { agent })
@@ -1357,6 +1382,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
             other => ok(other)?,
         },
+        Cmd::Models { filter } => cli_models::list(connect().await?, filter).await?,
         Cmd::Presets => match connect().await?.request(&Request::Presets).await? {
             Response::Presets { presets } => {
                 println!("{:<12} {:<20} {:<10} STATUS", "ID", "NAME", "INSTALL");

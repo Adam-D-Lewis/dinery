@@ -138,6 +138,7 @@ mod lan_users;
 mod machine;
 mod machine_daemon;
 mod messages;
+mod models;
 mod net_new;
 mod net_relays;
 mod new_rules;

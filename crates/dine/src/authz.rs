@@ -173,6 +173,7 @@ fn role_allows(role: Role, r: &Request) -> bool {
                 | MachineSettingsGet
                 | UpdateStatus
                 | Presets
+                | Models
                 | WebConfig
                 | PushKey
                 | ScheduleList
@@ -204,6 +205,7 @@ pub fn named_workspace(r: &Request) -> Option<&WorkspaceId> {
         Attach { agent }
         | Screen { agent, .. }
         | StopAgent { agent }
+        | SetModel { agent, .. }
         | RemoveAgent { agent }
         | SendMessage { agent, .. }
         | Interrupt { agent }
@@ -440,6 +442,9 @@ pub fn authorize(p: &Principal, r: &Request, now: u64) -> bool {
             | Start { .. }
             | Remove { .. }
             | StopAgent { .. }
+            // Restarts the agent on its own session; a grant it brings is
+            // checked as `UpdatePolicy`'s.
+            | SetModel { .. }
             | RemoveAgent { .. }
             // Like typing into its terminal, but kept until it is ready.
             | SendMessage { .. }
@@ -518,6 +523,7 @@ pub fn authorize(p: &Principal, r: &Request, now: u64) -> bool {
             | Browser { .. }
             | Prepare
             | Presets
+            | Models
             | WebConfig
             | ScheduleList
             | ScheduleSave { .. }

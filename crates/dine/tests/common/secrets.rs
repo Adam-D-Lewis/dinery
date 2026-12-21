@@ -24,6 +24,7 @@ pub const CASES: &[&str] = &[
     "cursor",
     "grafana",
     "huggingface",
+    "fireworks",
     "openrouter",
     "cloudflare",
     "google",
@@ -75,6 +76,7 @@ pub fn case(name: &str) -> (Credential, Vec<String>) {
         "cursor" => "key_",
         "grafana" => "glc_",
         "huggingface" => "hf_",
+        "fireworks" => "fw_",
         "openrouter" => "sk-or-v1-",
         _ => "",
     };

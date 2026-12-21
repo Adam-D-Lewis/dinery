@@ -23,6 +23,7 @@ fn agent(status: AgentStatus) -> AgentInfo {
         unpushed: None,
         unpushed_at: None,
         cut_short: None,
+        model: None,
     }
 }
 

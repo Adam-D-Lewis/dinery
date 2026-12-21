@@ -171,6 +171,22 @@
 			}
 		},
 		{
+			"cli": ["fireworks"],
+			"form": {
+				"kind": "fireworks",
+				"name": "fireworks",
+				"value": "tok-14"
+			},
+			"request": {
+				"op": "cred_add",
+				"name": "fireworks",
+				"env": "FIREWORKS_API_KEY",
+				"hosts": ["api.fireworks.ai"],
+				"value": "tok-14",
+				"headers": ["Authorization"]
+			}
+		},
+		{
 			"cli": ["openrouter"],
 			"form": {
 				"kind": "openrouter",

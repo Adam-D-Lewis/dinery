@@ -20,6 +20,7 @@ pub mod frame;
 pub mod github_usage;
 pub mod health;
 pub mod kube;
+pub mod models;
 pub mod mux;
 pub mod netaudit;
 pub mod notify;
@@ -466,6 +467,10 @@ pub struct AgentInfo {
     /// sends `prompt`. dine types nothing into it on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cut_short: Option<CutShort>,
+    /// The model it runs on when one was chosen (`provider/model`, or the
+    /// agent's own name for it). None: the agent's own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// A turn that ended before the agent was done, and what the owner may
@@ -1948,6 +1953,10 @@ pub enum Request {
     Prepare,
     /// The agent presets this machine can start.
     Presets,
+    /// The fleet's model catalogue as this machine sees it
+    /// (docs/design/models.md): every provider, its models, the harnesses
+    /// that run them and the asker's credentials that fit.
+    Models,
     /// Every schedule of the fleet that is not deleted, with its recent runs.
     ScheduleList,
     /// Creates a schedule, or edits the one with that id. The machine that
@@ -1976,6 +1985,17 @@ pub enum Request {
     SetDelegate {
         workspace: WorkspaceId,
         delegate: u8,
+    },
+    /// Moves an agent to another model, keeping its conversation: it
+    /// restarts on its session with the new model (docs/design/models.md).
+    /// When the model's provider needs a credential the sandbox does not
+    /// hold, it is refused naming it, unless `grant` names that credential:
+    /// then it is granted too, and the sandbox restarts to take it.
+    SetModel {
+        agent: AgentId,
+        model: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grant: Option<String>,
     },
     FromSandbox {
         caller: delegate::Caller,
@@ -3184,6 +3204,12 @@ pub enum Response {
     },
     Presets {
         presets: Vec<PresetInfo>,
+    },
+    Models {
+        providers: Vec<models::ProviderInfo>,
+        /// The fleet's default model for Pi, `provider/model`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default_model: Option<String>,
     },
     ResizePlan {
         plan: ResizePlan,

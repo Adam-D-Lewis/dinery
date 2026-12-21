@@ -81,6 +81,7 @@ fn tuned(
         let Some(f) = model_flag else {
             anyhow::bail!("this agent cannot be given a model; only Claude Code, Codex and Pi can");
         };
+        let m = crate::models::launch_model(h.preset_id(), m);
         flags.extend([f.to_owned(), m.to_owned()]);
     }
     let prompt = match (t.instructions, system_flag) {

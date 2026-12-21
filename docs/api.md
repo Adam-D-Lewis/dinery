@@ -129,7 +129,7 @@ Nested types not listed here (schedules, agent definitions, voice, calls, notifi
 
 - **owner**: everything LanOpen may send. Editing who may sign in (`profile_update` with `set_user` or `remove_user`) is for this role only.
 - **member**: everything LanOpen may send except what is shared by everyone: `revoke`, `rename_machine`, `machine_settings_set`, the OAuth clients and GitHub App (`connector_client_set`, `connector_client_rename`, `connector_client_remove`, `github_app_begin`, `github_installed`), Connect AWS (`aws_connect_begin`, `aws_connect_status`, `aws_template_set`), calling settings (`call_limits_set`, `call_connect`, `call_disconnect`), mail (`smtp_set`, `smtp_test`), `voice_set`, updates (`update_set`, `update_pause`, `update_now`) and `conflict_dismiss`. In `profile_update` a member may only send the changes about themselves: `set_identity`, `remove_identity`, `set_github`, `set_terminal`, `put_files`, `put_blobs`, `remove_file`, `learn`, `set_plugins`, `share`, `unshare`, `in_shared`.
-- **viewer**: reads only. Allowed: `list`, `watch`, `messages`, `fleet`, `me`, `voice_get`, `voice_voices`, `voice_preview`, `voice_prefs_set`, `avatar`, `user_avatar`, `changes`, `diff`, `profile_get`, `profile_blob`, `cred_list`, `ssh_use_list`, `connector_list`, `chrome_profile_list`, `machine_settings_get`, `update_status`, `presets`, `web_config`, `push_key`, `schedule_list`, `agent_def_list`, `vitals`, `notify_get`, `notify_set`, `inbox`, `inbox_read`, `artifact_list`, `artifact_get`, `artifact_read`, `call_list`, `conflict_list`, `control_plane_status`. Not `attach` or `screen`: a viewer cannot see a terminal.
+- **viewer**: reads only. Allowed: `list`, `watch`, `messages`, `fleet`, `me`, `voice_get`, `voice_voices`, `voice_preview`, `voice_prefs_set`, `avatar`, `user_avatar`, `changes`, `diff`, `profile_get`, `profile_blob`, `cred_list`, `ssh_use_list`, `connector_list`, `chrome_profile_list`, `machine_settings_get`, `update_status`, `presets`, `models`, `web_config`, `push_key`, `schedule_list`, `agent_def_list`, `vitals`, `notify_get`, `notify_set`, `inbox`, `inbox_read`, `artifact_list`, `artifact_get`, `artifact_read`, `call_list`, `conflict_list`, `control_plane_status`. Not `attach` or `screen`: a viewer cannot see a terminal.
 
 ### Member scope
 
@@ -223,11 +223,13 @@ Fields: `name: type`. `?` marks a field that may be left out (it has a default o
 | `changes` | `workspace` | `changes {projects}` | all | |
 | `diff` | `workspace`, `project`, `path` | `diff {text}` | all | |
 | `set_delegate` | `workspace`, `delegate: u8` | `ok` | edit | `dine delegate WS LEVEL` |
+| `set_model` | `agent`, `model`, `grant?` | `ok` | edit | `dine model set AGENT MODEL [--grant CRED]` |
 | `resize_plan` | `workspace`, `resize: Resize` | `resize_plan {plan}` | edit | `dine set WS --dry-run` |
 | `resize` | `workspace`, `resize: Resize` | `resize_plan {plan}` | edit | `dine set WS --cpus --memory --disk` |
 | `update_policy` | `workspace`, `change: PolicyChange`. Signed. | `ok` | edit; a `mount` change: local | `dine net ...`, `dine cred grant/revoke`, `dine mount`, `dine unmount` |
 | `prepare` | none | `ok` (when the base image is built) | edit | `dine setup` |
 | `presets` | none | `presets {presets}` | all | `dine presets` |
+| `models` | none | `models {providers, default_model}` | all | `dine models [FILTER]` |
 | `propose` | `text`, `catalog: ProposeCatalog` | `proposal {action, model}` | edit | |
 
 `screen` returns the agent's status and the last `lines` lines of its terminal as plain text (at most 2000 lines and 256 KiB). It types nothing. It does not start a paused sandbox, and a stopped sandbox gives an empty `text`.
@@ -819,7 +821,7 @@ echo '{"op":"list"}' | dine api
 dine api '{"op":"watch","usage":true}'     # one JSON line per event until stopped
 ```
 
-The commands that list or show take `--json` and print the same answer as JSON: `ls` (`list`), `fleet`, `presets`, `messages`, `screen`, `logs` (`failure_log`), `audit` (`sandbox_audit`), `audit net` (`net_audit`), `audit verify` (`net_verify`), `cred ls` (`cred_list`, which also holds the SSH keys, clusters, cloud accounts and databases those commands list), `schedule ls`, `workflows ls|show` (`agent_def_list`), `browser profile ls`, `connect client ls` (`connector_list`), `mail show` (`notify_get`), `profile show` (`profile_get`) and `machine show` (`machine_settings_get`).
+The commands that list or show take `--json` and print the same answer as JSON: `ls` (`list`), `fleet`, `presets`, `models`, `messages`, `screen`, `logs` (`failure_log`), `audit` (`sandbox_audit`), `audit net` (`net_audit`), `audit verify` (`net_verify`), `cred ls` (`cred_list`, which also holds the SSH keys, clusters, cloud accounts and databases those commands list), `schedule ls`, `workflows ls|show` (`agent_def_list`), `browser profile ls`, `connect client ls` (`connector_list`), `mail show` (`notify_get`), `profile show` (`profile_get`) and `machine show` (`machine_settings_get`).
 
 `attach`, `tunnel` and `voice_stream` switch the stream to frames of their own and are refused here: use `dine attach` and `dine open`.
 

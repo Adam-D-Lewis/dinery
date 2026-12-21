@@ -404,6 +404,15 @@ pub const CREDENTIALS: &[CredentialPreset] = &[
         headers: &["Authorization"],
         login: None,
     },
+    // Fireworks' OpenAI-compatible and Anthropic-compatible APIs both take
+    // `Authorization: Bearer` (checked against api.fireworks.ai/inference).
+    CredentialPreset {
+        name: "fireworks",
+        env: "FIREWORKS_API_KEY",
+        hosts: &["api.fireworks.ai"],
+        headers: &["Authorization"],
+        login: None,
+    },
     CredentialPreset {
         name: "openrouter",
         env: "OPENROUTER_API_KEY",

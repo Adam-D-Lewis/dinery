@@ -38,6 +38,7 @@ mod lifecycle;
 mod memory;
 mod messages;
 mod migrate;
+mod models;
 mod netaudit;
 pub mod notify;
 mod oauth;
@@ -1336,27 +1337,13 @@ impl Daemon {
             Request::StopAgent { agent } => self.stop_agent(&agent).await?,
             Request::RemoveAgent { agent } => self.remove_agent(&agent).await?,
             Request::UpdatePolicy { workspace, change } => {
-                if let dine_proto::PolicyChange::Grant { credential } = &change {
-                    let scope = self.scope_of(p);
-                    if !scope.sees(credential) {
-                        anyhow::bail!("no credential named {credential}");
-                    }
-                    // Refused here, before its proof is kept or the sandbox restarts.
-                    let w = self.require(&workspace)?;
-                    self.may_lend(w.owner(), credential, &scope.shown(credential))
-                        .map_err(anyhow::Error::msg)?;
-                }
-                // On a worker, a new grant comes with its asker's proof.
-                if matches!(change, dine_proto::PolicyChange::Grant { .. })
-                    && !self.is_control_plane()
-                {
-                    let proof = grants::current_proof()
-                        .ok_or_else(|| anyhow::anyhow!(grants::NEEDS_DEVICE))?;
-                    self.require(&workspace)?;
-                    self.update(&workspace, |w| w.proofs.push(proof));
-                }
-                self.update_policy(&workspace, &change, p).await?
+                self.update_policy_as(p, &workspace, change).await?
             }
+            Request::SetModel {
+                agent,
+                model,
+                grant,
+            } => self.set_model(p, &agent, &model, grant).await?,
             Request::GrantPreview {
                 workspace,
                 port,
@@ -1407,6 +1394,7 @@ impl Daemon {
             Request::Presets => Response::Presets {
                 presets: crate::presets::infos(),
             },
+            Request::Models => self.models(p).await?,
             Request::PushSubscribe {
                 endpoint,
                 p256dh,
@@ -2078,6 +2066,37 @@ fn machine_name_from(env: Option<String>, host: Option<String>) -> String {
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "machine".into())
+}
+
+impl Daemon {
+    /// `UpdatePolicy` as `p` asks it: a grant is checked against what `p`
+    /// may lend, and on a worker comes with `p`'s proof. `SetModel` grants
+    /// a model's credential through here too.
+    pub(super) async fn update_policy_as(
+        self: &Arc<Self>,
+        p: &Principal,
+        workspace: &WorkspaceId,
+        change: dine_proto::PolicyChange,
+    ) -> anyhow::Result<Response> {
+        if let dine_proto::PolicyChange::Grant { credential } = &change {
+            let scope = self.scope_of(p);
+            if !scope.sees(credential) {
+                anyhow::bail!("no credential named {credential}");
+            }
+            // Refused here, before its proof is kept or the sandbox restarts.
+            let w = self.require(workspace)?;
+            self.may_lend(w.owner(), credential, &scope.shown(credential))
+                .map_err(anyhow::Error::msg)?;
+        }
+        // On a worker, a new grant comes with its asker's proof.
+        if matches!(change, dine_proto::PolicyChange::Grant { .. }) && !self.is_control_plane() {
+            let proof =
+                grants::current_proof().ok_or_else(|| anyhow::anyhow!(grants::NEEDS_DEVICE))?;
+            self.require(workspace)?;
+            self.update(workspace, |w| w.proofs.push(proof));
+        }
+        self.update_policy(workspace, &change, p).await
+    }
 }
 
 #[cfg(test)]

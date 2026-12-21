@@ -66,6 +66,7 @@ pub mod machine;
 pub mod memory;
 pub mod messages;
 pub mod model;
+pub mod models;
 pub mod net;
 pub mod netlog;
 pub mod notify;

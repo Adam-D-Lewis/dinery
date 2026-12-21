@@ -550,6 +550,8 @@ exec)
 		if [ "$1" = sh ]; then
 			case "${3:-}" in 'f="$HOME/$1"'*)
 				f=$fs/home/dine/$5
+				# Read back, as dined reads a file it adds to (Pi's models.json).
+				case "$3" in *'|| cat "$f"'*) [ ! -e "$f" ] || cat "$f"; exit 0 ;; esac
 				# Kept when present, unless dined writes it on every start.
 				case "$3" in *'exec cat >/dev/null'*) [ -e "$f" ] && { cat >/dev/null; exit 0; } ;; esac
 				mkdir -p "${f%/*}" && cat >"$f" || exit 1

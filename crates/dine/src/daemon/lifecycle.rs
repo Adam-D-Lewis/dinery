@@ -294,6 +294,20 @@ impl Daemon {
                 d.granted
             }
         };
+        // A model of a provider the catalogue knows: a harness that runs
+        // it, and the provider's credential, chosen or the only one held.
+        if let Some(m) = model.as_deref() {
+            let cat = crate::models::catalogue(self.machine_settings().pi_models.as_deref(), &[]);
+            if let Some(p) = crate::models::find(&cat, m) {
+                if let Some(h) = spec.harness.preset_id() {
+                    crate::models::check_harness(p, h, m)?;
+                }
+                if let Some(c) = crate::models::credential_for(p, m, &credentials, &mine)? {
+                    notes.push(format!("{m} uses credential {c}."));
+                    credentials.push(c);
+                }
+            }
+        }
         if unproved && !credentials.is_empty() {
             notes.push(format!(
                 "Started without your default credentials ({}): {}.",
@@ -868,6 +882,9 @@ impl Daemon {
                 &facts,
             )
             .await?;
+            if p.id == "pi" {
+                merge_pi_models(msb, w).await?;
+            }
         }
         let mut argv: Vec<String> = ["dine-guest", "session", "run", &id, "--"]
             .iter()
@@ -1119,6 +1136,54 @@ impl Daemon {
         }
         self.start_monitors(id);
         Ok(Response::Ok)
+    }
+
+    /// Puts `agent` on `model` and starts it again on its own session, so
+    /// it keeps its conversation (`Request::SetModel`). A sandbox that is
+    /// not running keeps the model for its next start.
+    pub(super) async fn relaunch_on_model(
+        self: &Arc<Self>,
+        agent: &dine_proto::AgentId,
+        model: &str,
+    ) -> anyhow::Result<()> {
+        let id = &agent.workspace;
+        let lock = self.lock_for(id);
+        let _held = lock.lock().await;
+        self.require(id)?
+            .agents
+            .iter()
+            .find(|a| a.index == agent.index)
+            .ok_or_else(|| anyhow::anyhow!("{id} has no agent {agent}"))?;
+        self.update(id, |w| {
+            if let Some(a) = w.agents.iter_mut().find(|a| a.index == agent.index) {
+                a.model = Some(model.to_owned());
+            }
+        });
+        let w = self.require(id)?;
+        if w.state != SandboxState::Running {
+            return Ok(());
+        }
+        let msb = self.msb_for(&w)?;
+        let a = w
+            .agents
+            .iter()
+            .find(|a| a.index == agent.index)
+            .cloned()
+            .expect("found above");
+        if !a.stopped && !matches!(a.status, AgentStatus::Exited { .. }) {
+            self.end_agent(&msb, agent).await?;
+        }
+        clear_session(&msb, &id.sandbox_name(), &agent.to_string()).await?;
+        let started = super::now_ms();
+        self.start_agent(&msb, &w, &a, a.launched).await?;
+        self.update(id, |w| {
+            if let Some(b) = w.agents.iter_mut().find(|b| b.index == a.index) {
+                b.stopped = false;
+                b.started_again(started);
+            }
+        });
+        self.start_monitors(id);
+        Ok(())
     }
 
     /// Starts a sandbox and resumes each agent's last session. Rebuilds it
@@ -1962,6 +2027,38 @@ async fn write_files(
             who,
             &["sh", "-c", &script, "sh", f.path],
             contents.as_bytes(),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Adds to the sandbox's Pi models.json the providers its Pi agents' models
+/// need (`models::pi_models_merge`), keeping everything already there.
+async fn merge_pi_models(msb: &Backend, w: &Workspace) -> anyhow::Result<()> {
+    let models: Vec<&str> = w
+        .agents
+        .iter()
+        .filter(|a| a.harness.preset_id() == Some("pi"))
+        .filter_map(|a| a.model.as_deref())
+        .collect();
+    if models.is_empty() {
+        return Ok(());
+    }
+    let name = w.id.sandbox_name();
+    let path = ".pi/agent/models.json";
+    let read = r#"f="$HOME/$1"; [ ! -e "$f" ] || cat "$f""#;
+    let now = msb
+        .exec(&name, As::Agent, &["sh", "-c", read, "sh", path])
+        .await?;
+    let now = Some(now.as_str()).filter(|t| !t.trim().is_empty());
+    if let Some(new) = crate::models::pi_models_merge(now, &models) {
+        let write = r#"f="$HOME/$1"; mkdir -p "${f%/*}" && cat > "$f.dine" && mv "$f.dine" "$f""#;
+        msb.exec_input(
+            &name,
+            As::Agent,
+            &["sh", "-c", write, "sh", path],
+            new.as_bytes(),
         )
         .await?;
     }

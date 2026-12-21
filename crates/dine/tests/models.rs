@@ -1,0 +1,341 @@
+//! Choosing a model (docs/design/models.md) against a real dined with a
+//! stand-in msb: `dine new --model provider/model` picks the harness, grants
+//! the provider's credential, writes the provider's config, and refuses what
+//! could not work before anything is made.
+
+use crate::common;
+use common::fake::World;
+use dine_proto::{AgentId, Harness, Request, Response};
+use std::io::Write;
+use std::process::{Command, Output, Stdio};
+
+const ULTRAFAST: &str = "fireworks/accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast";
+
+fn world() -> World {
+    World::start_with(vec![("DINE_SANDBOX_MEMORY".into(), "512M".into())])
+}
+
+/// Stores credential `name` from preset `preset`, with a placeholder value.
+fn add_cred(w: &World, name: &str, preset: &str) {
+    let mut c = Command::new(common::BIN)
+        .args(["cred", "add", name, "--preset", preset])
+        .env("DINE_HOME", &w.d.home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    c.stdin
+        .take()
+        .unwrap()
+        .write_all(b"placeholder-test-value\n")
+        .unwrap();
+    let out = c.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// `dine args...`, whether it worked or not.
+fn run(w: &World, args: &[&str]) -> Output {
+    Command::new(common::BIN)
+        .args(args)
+        .env("DINE_HOME", &w.d.home)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+fn new_ok(w: &World, args: &[&str]) -> (AgentId, String) {
+    let mut full = vec!["new"];
+    full.extend_from_slice(args);
+    full.push("--no-attach");
+    let out = run(w, &full);
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stderr),
+        w.d.log()
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let id = stdout.lines().last().unwrap().trim().parse().unwrap();
+    let said = format!("{stdout}{}", String::from_utf8_lossy(&out.stderr));
+    (id, said)
+}
+
+fn home_file(w: &World, id: &AgentId, path: &str) -> Option<String> {
+    std::fs::read_to_string(w.guest(id).join("home/dine").join(path)).ok()
+}
+
+/// No sandbox was made: msb was never asked to create or restore one.
+fn nothing_made(w: &World) {
+    let calls = std::fs::read_to_string(w.msb.join("calls")).unwrap_or_default();
+    assert!(
+        !calls
+            .lines()
+            .any(|l| l.starts_with("restore") || l.starts_with("create")),
+        "{calls}"
+    );
+}
+
+#[tokio::test]
+async fn a_fireworks_model_alone_starts_pi_with_the_fireworks_credential() {
+    let w = world();
+    add_cred(&w, "fireworks", "fireworks");
+    let (id, said) = new_ok(&w, &["say pong", "--model", ULTRAFAST]);
+    assert!(said.contains("uses credential fireworks"), "{said}");
+    w.wait_running(&id).await;
+
+    let (ws, a) = w.d.agent(&id).await;
+    assert_eq!(a.harness, Harness::Preset { id: "pi".into() });
+    assert!(ws.policy.credentials.contains(&"fireworks".to_string()));
+    let launch = w.launches().join("\n");
+    assert!(launch.contains(&format!("--model {ULTRAFAST}")), "{launch}");
+
+    // Pi reaches Fireworks with the Bearer key dine swaps in.
+    let models: serde_json::Value =
+        serde_json::from_str(&home_file(&w, &id, ".pi/agent/models.json").unwrap()).unwrap();
+    let entry = models["providers"]["fireworks"]["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == "accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast")
+        .unwrap()
+        .clone();
+    assert_eq!(entry["api"], "openai-completions");
+    assert_eq!(entry["baseUrl"], "https://api.fireworks.ai/inference/v1");
+}
+
+#[tokio::test]
+async fn a_model_without_its_credential_is_refused_before_anything_starts() {
+    let w = world();
+    let out = run(
+        &w,
+        &["new", "say pong", "--model", ULTRAFAST, "--no-attach"],
+    );
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("needs a stored credential for Fireworks (FIREWORKS_API_KEY)")
+            && err.contains("dine cred add fireworks --preset fireworks"),
+        "{err}"
+    );
+    nothing_made(&w);
+}
+
+#[tokio::test]
+async fn a_harness_that_cannot_run_the_model_is_refused_naming_one_that_can() {
+    let w = world();
+    add_cred(&w, "fireworks", "fireworks");
+    let out = run(
+        &w,
+        &[
+            "new",
+            "say pong",
+            "--agent",
+            "claude",
+            "--model",
+            ULTRAFAST,
+            "--no-attach",
+        ],
+    );
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("Claude Code cannot run Fireworks models") && err.contains("Pi can"),
+        "{err}"
+    );
+    nothing_made(&w);
+}
+
+/// The app's New agent form sends this request; it is checked the same way.
+#[tokio::test]
+async fn the_apps_request_with_a_model_gets_the_same_checks_and_grant() {
+    let w = world();
+    let req = |harness: Harness| Request::New {
+        projects: vec![],
+        agent: dine_proto::AgentSpec {
+            harness,
+            prompt: Some("say pong".into()),
+        },
+        credentials: None,
+        files: vec![],
+        network: None,
+        delegate: 0,
+        browser_profiles: vec![],
+        bare: None,
+        tune: dine_proto::StartTune {
+            model: Some(ULTRAFAST.into()),
+            ..Default::default()
+        },
+    };
+    match w.d.request(req(Harness::Preset { id: "pi".into() })).await {
+        Response::Error { message } => assert!(message.contains("FIREWORKS_API_KEY"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    add_cred(&w, "fireworks", "fireworks");
+    let agent = match w.d.request(req(Harness::Preset { id: "pi".into() })).await {
+        Response::Created { agent, .. } => agent,
+        other => panic!("{other:?}\n{}", w.d.log()),
+    };
+    w.wait_running(&agent).await;
+    let (ws, _) = w.d.agent(&agent).await;
+    assert!(ws.policy.credentials.contains(&"fireworks".to_string()));
+}
+
+#[test]
+fn dine_models_lists_each_provider_with_its_credential() {
+    let w = world();
+    add_cred(&w, "fireworks", "fireworks");
+    let out = run(&w, &["models", "fireworks"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains(ULTRAFAST), "{text}");
+    assert!(text.contains("credential fireworks"), "{text}");
+    let all = String::from_utf8(run(&w, &["models"]).stdout).unwrap();
+    assert!(
+        all.contains("OpenAI") && all.contains("no credential"),
+        "{all}"
+    );
+}
+
+/// A running Pi agent on Anthropic, holding the `anthropic` credential.
+async fn pi_on_anthropic(w: &World) -> AgentId {
+    add_cred(w, "anthropic", "anthropic");
+    let (id, _) = new_ok(w, &["hello", "--agent", "pi", "--cred", "anthropic"]);
+    w.wait_running(&id).await;
+    id
+}
+
+fn launches_of(w: &World, id: &AgentId) -> Vec<String> {
+    w.launches()
+        .into_iter()
+        .filter(|l| l.starts_with(&format!("launch {id} ")))
+        .collect()
+}
+
+/// Waits until `id` has been launched `n` times.
+fn wait_launches(w: &World, id: &AgentId, n: usize) -> Vec<String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let l = launches_of(w, id);
+        if l.len() >= n {
+            return l;
+        }
+        assert!(std::time::Instant::now() < deadline, "{l:?}\n{}", w.d.log());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+#[tokio::test]
+async fn a_running_pi_agent_moves_to_another_model_keeping_its_conversation() {
+    let w = world();
+    let id = pi_on_anthropic(&w).await;
+    add_cred(&w, "fireworks", "fireworks");
+    let out = run(
+        &w,
+        &[
+            "model",
+            "set",
+            &id.to_string(),
+            ULTRAFAST,
+            "--grant",
+            "fireworks",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let said =
+        String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("grants credential fireworks"), "{said}");
+
+    let l = wait_launches(&w, &id, 2);
+    let last = l.last().unwrap();
+    assert!(
+        last.contains("--continue") && last.contains(&format!("--model {ULTRAFAST}")),
+        "{last}"
+    );
+    w.wait_running(&id).await;
+    let (ws, a) = w.d.agent(&id).await;
+    assert_eq!(a.model.as_deref(), Some(ULTRAFAST));
+    assert!(ws.policy.credentials.contains(&"fireworks".to_string()));
+    let models = home_file(&w, &id, ".pi/agent/models.json").unwrap();
+    assert!(models.contains("api.fireworks.ai/inference/v1"), "{models}");
+}
+
+#[tokio::test]
+async fn a_switch_needing_a_credential_the_sandbox_lacks_names_it_and_changes_nothing() {
+    let w = world();
+    let id = pi_on_anthropic(&w).await;
+    add_cred(&w, "fireworks", "fireworks");
+    let out = run(&w, &["model", "set", &id.to_string(), ULTRAFAST]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("needs credential fireworks") && err.contains("--grant fireworks"),
+        "{err}"
+    );
+    let (ws, a) = w.d.agent(&id).await;
+    assert_eq!(a.model, None);
+    assert_eq!(ws.policy.credentials, ["anthropic"]);
+    assert_eq!(launches_of(&w, &id).len(), 1);
+}
+
+#[tokio::test]
+async fn a_switch_within_what_the_sandbox_holds_restarts_only_that_agent() {
+    let w = world();
+    let id = pi_on_anthropic(&w).await;
+    let out = run(
+        &w,
+        &[
+            "model",
+            "set",
+            &id.to_string(),
+            "anthropic/claude-sonnet-5-5",
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let l = wait_launches(&w, &id, 2);
+    assert!(
+        l.last()
+            .unwrap()
+            .contains("--continue --model anthropic/claude-sonnet-5-5"),
+        "{l:?}"
+    );
+    // The sandbox did not restart for it.
+    let restarts = w
+        .events()
+        .iter()
+        .filter(|e| e.starts_with("restore "))
+        .count();
+    assert!(restarts <= 1, "{:?}", w.events());
+}
+
+#[tokio::test]
+async fn a_model_the_agents_harness_cannot_run_is_refused_with_the_way_to_it() {
+    let w = world();
+    add_cred(&w, "anthropic", "anthropic");
+    add_cred(&w, "fireworks", "fireworks");
+    let (id, _) = new_ok(&w, &["hello", "--agent", "claude", "--cred", "anthropic"]);
+    w.wait_running(&id).await;
+    let out = run(&w, &["model", "set", &id.to_string(), ULTRAFAST]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("Claude Code cannot run Fireworks models") && err.contains("Pi can"),
+        "{err}"
+    );
+}

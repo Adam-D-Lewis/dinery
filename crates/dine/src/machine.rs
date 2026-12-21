@@ -170,13 +170,7 @@ pub fn pi_model_host(pi_models: Option<&str>, model: &str) -> Option<String> {
         .get(provider)?
         .get("baseUrl")?
         .as_str()?;
-    let rest = url.split_once("://")?.1;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let host = match authority.strip_prefix('[') {
-        Some(v6) => v6.split(']').next()?,
-        None => authority.rsplit_once(':').map_or(authority, |(h, _)| h),
-    };
-    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+    crate::models::url_host(url)
 }
 
 /// This machine's operating system, read once: `/etc/os-release` (else

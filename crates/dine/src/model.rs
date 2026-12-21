@@ -443,6 +443,7 @@ impl Workspace {
                         AgentStatus::Idle | AgentStatus::NeedsInput => a.turns.cut_short.clone(),
                         _ => None,
                     },
+                    model: a.model.clone(),
                 })
                 .collect(),
             ports,
