@@ -18,17 +18,34 @@ def get(url):
         return json.load(r)
 
 
+CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
+NPM = "https://registry.npmjs.org/"
+
+
+class Unchecked(Exception):
+    """A locked package from somewhere whose publish date this cannot check."""
+
+
 def packages(lock, text=None):
     if text is None:
         text = open(lock, "rb").read().decode()
     if lock.endswith("Cargo.lock"):
         for p in tomllib.loads(text).get("package", []):
-            if p.get("source", "").startswith("registry+"):
-                yield "crates", p["name"], p["version"]
+            source = p.get("source")
+            if source is None:
+                continue  # this workspace's own crates
+            if source != CRATES_IO:
+                raise Unchecked(f"{p['name']}@{p['version']} comes from {source}, not crates.io")
+            yield "crates", p["name"], p["version"]
     else:
         for path, p in json.loads(text).get("packages", {}).items():
-            if path and "version" in p:
-                yield "npm", path.split("node_modules/")[-1], p["version"]
+            if not path or "version" not in p or p.get("link"):
+                continue
+            resolved = p.get("resolved", "")
+            if not resolved.startswith(NPM):
+                raise Unchecked(f"{path} resolves to {resolved or 'nothing'}, not the npm registry")
+            # An alias (node_modules/x holding package y) is checked as y.
+            yield "npm", p.get("name") or path.split("node_modules/")[-1], p["version"]
 
 
 def at_revision(lock, rev):
@@ -58,14 +75,22 @@ def main():
         del args[i : i + 2]
     lock, days = args[0], int(args[1]) if len(args) > 1 else 7
     os.makedirs(os.path.dirname(CACHE), exist_ok=True)
-    cache = json.load(open(CACHE)) if os.path.exists(CACHE) else {}
+    # In CI the cache is not read: a change could commit one with made-up dates.
+    cache = json.load(open(CACHE)) if os.path.exists(CACHE) and not os.environ.get("CI") else {}
     now, young = datetime.now(timezone.utc), []
     try:
-        todo = set(packages(lock))
+        try:
+            todo = set(packages(lock))
+        except Unchecked as e:
+            print("UNCHECKED:", e)
+            sys.exit(1)
         if base:
             old = at_revision(lock, base)
             if old is not None:
-                todo -= set(packages(lock, old))
+                try:
+                    todo -= set(packages(lock, old))
+                except Unchecked:
+                    pass
         for eco, name, version in sorted(todo):
             age = (now - published(eco, name, version, cache)).days
             if age < days:

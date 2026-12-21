@@ -36,6 +36,7 @@ jobs:
       rust: ${{ steps.paths.outputs.rust }}
       web: ${{ steps.paths.outputs.web }}
       deps: ${{ steps.paths.outputs.deps }}
+      locks: ${{ steps.paths.outputs.locks }}
       quickstart: ${{ steps.paths.outputs.quickstart }}
       serial: ${{ steps.serial.outputs.serial }}
     env:
@@ -48,7 +49,7 @@ jobs:
           HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          all() { printf 'rust=true\nweb=true\ndeps=true\nquickstart=true\n' >> "$GITHUB_OUTPUT"; echo "$1"; exit 0; }
+          all() { printf 'rust=true\nweb=true\ndeps=true\nlocks=true\nquickstart=true\n' >> "$GITHUB_OUTPUT"; echo "$1"; exit 0; }
           # On main, compare with the newest commit whose run passed, not the
           # previous push: a run a newer push cancelled tested nothing.
           if [ "${{ github.event_name }}" = push ]; then
@@ -64,7 +65,7 @@ jobs:
             python3 -I -c 'import json, sys; [print(f["filename"]) for f in json.load(sys.stdin).get("files", [])]') ||
             all "compare failed: running everything"
           [ "$(printf '%s\n' "$files" | grep -c .)" -lt 300 ] || all "300 or more files: running everything"
-          rust=false web=false deps=false quickstart=false
+          rust=false web=false deps=false locks=false quickstart=false
           while read -r f; do
             [ -n "$f" ] || continue
             # What docs/quickstart.md's check (quickstart.yml) follows or runs.
@@ -77,6 +78,10 @@ jobs:
             case "$f" in
               Cargo.lock|*Cargo.toml|rust-toolchain.toml|.cargo/*) deps=true ;;
             esac
+            # Every lockfile and manifest, for the dependency age check.
+            case "$f" in
+              *Cargo.lock|*Cargo.toml|*package.json|*package-lock.json) locks=true ;;
+            esac
             case "$f" in
               docs/*|*.md) ;;
               # The Rust tests read these web files too.
@@ -86,8 +91,8 @@ jobs:
               *) rust=true ;;
             esac
           done <<< "$files"
-          echo "rust=$rust web=$web deps=$deps quickstart=$quickstart"
-          printf 'rust=%s\nweb=%s\ndeps=%s\nquickstart=%s\n' "$rust" "$web" "$deps" "$quickstart" >> "$GITHUB_OUTPUT"
+          echo "rust=$rust web=$web deps=$deps locks=$locks quickstart=$quickstart"
+          printf 'rust=%s\nweb=%s\ndeps=%s\nlocks=%s\nquickstart=%s\n' "$rust" "$web" "$deps" "$locks" "$quickstart" >> "$GITHUB_OUTPUT"
       - name: Serial
         id: serial
         if: github.event_name == 'push'
@@ -148,10 +153,20 @@ jobs:
           # has no glib 0.20 release; dine's desktop code never iterates a GVariant string array.
           (cd desktop && cargo audit --deny yanked --deny unsound --ignore RUSTSEC-2024-0429)
           (cd crates/dine-net && cargo audit --deny yanked --deny unsound)
+
+  # What a change adds to any lockfile is at least a week old.
+  lock-age:
+    needs: changes
+    if: needs.changes.outputs.locks == 'true'
+    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # A crate or npm package a change adds, published under a week ago, is not
       # taken yet: a compromised release is most often caught and yanked within days.
       - name: Dependencies a change adds are a week old
-        if: ${{ !cancelled() && needs.changes.outputs.deps == 'true' }}
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: |
@@ -495,6 +510,8 @@ jobs:
         run: python3 -I plugins/python/dine_plugin_test.py
       - name: CI job times tests
         run: python3 -I scripts/ci/job_times_test.py
+      - name: Lockfile age check tests
+        run: python3 -I scripts/lock_age_test.py
       - name: Signing key reach (workflows), release guard and tag ancestry tests
         run: |
           python3 -I scripts/ci/signing_jobs_test.py

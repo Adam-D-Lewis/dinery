@@ -14,9 +14,14 @@ want=$(printf '.github/workflows/e2e-fresh.yml\tmain\t%s\t%s' "$repo" "$repo")
 
 while read -r run; do
 	[[ $run =~ ^[0-9]+$ ]] || continue
-	got=$(gh api "repos/$repo/actions/runs/$run" --jq '[.path, .head_branch, .head_repository.full_name, .repository.full_name, .event] | @tsv') || continue
+	got=$(gh api "repos/$repo/actions/runs/$run" --jq '[.path, .head_branch, .head_repository.full_name, .repository.full_name, .event, .head_sha] | @tsv') || continue
+	sha=${got##*$'\t'}
+	got=${got%$'\t'*}
 	event=${got##*$'\t'}
-	if [ "${got%$'\t'*}" = "$want" ] && { [ "$event" = schedule ] || [ "$event" = workflow_dispatch ]; }; then
+	[[ $sha =~ ^[0-9a-f]{40}$ ]] || continue
+	if [ "${got%$'\t'*}" = "$want" ] && { [ "$event" = schedule ] || [ "$event" = workflow_dispatch ]; } &&
+		# A tag named main would pass the name: the commit itself must be main's.
+		[[ $(gh api "repos/$repo/compare/main...$sha" --jq .status 2>/dev/null) =~ ^(identical|behind)$ ]]; then
 		echo "$run"
 		exit 0
 	fi
