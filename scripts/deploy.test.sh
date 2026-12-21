@@ -194,4 +194,41 @@ grep -q "not signed" "$t/pull2" || fail "changed manifest not explained"
 publish "$c2" 4
 pull 2>&1 | grep -q "up to date" || fail "web-pull installed an older build"
 cmp -s "$t/build/dist/index.html" "$t/pullroot/index.html" && fail "web-pull replaced the app with an older build"
+
+# web-pull.sh through the API path, with a stand-in curl that records its
+# command line: the token reaches curl, but never on its command line, which
+# any local user can read in /proc while curl runs.
+mkdir -p "$t/curlbin" "$t/pullroot2"
+cat >"$t/curlbin/curl" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$FAKE_CURL_LOG.argv"
+out= url= cfg=
+while [ $# -gt 0 ]; do
+	case $1 in
+	-o) out=$2; shift 2 ;;
+	-H | --proto) [ "${2#@}" != "$2" ] && cat "${2#@}" >>"$FAKE_CURL_LOG.headers"; shift 2 ;;
+	-K | --config) [ "$2" = - ] && cat >>"$FAKE_CURL_LOG.headers" || cat "$2" >>"$FAKE_CURL_LOG.headers"; shift 2 ;;
+	https://*) url=$1; shift ;;
+	*) shift ;;
+	esac
+done
+case $url in
+*/releases/tags/edge) printf '{"assets":[{"name":"dine-update.json","url":"https://api.github.com/a/dine-update.json"},{"name":"%s","url":"https://api.github.com/a/%s"}]}' "$FAKE_WEB" "$FAKE_WEB" >"$out" ;;
+https://api.github.com/a/*) cp "$FAKE_REL/${url##*/}" "$out" ;;
+*) exit 22 ;;
+esac
+SH
+chmod +x "$t/curlbin/curl"
+printf 'CANARY-token-SUPPLY\n' >"$t/token"
+chmod 600 "$t/token"
+c3=$(printf 'c%.0s' {1..40})
+echo third >"$t/build/dist/index.html"
+publish "$c3" 9
+PATH="$t/curlbin:$PATH" FAKE_CURL_LOG="$t/curl" FAKE_REL="$t/rel" FAKE_WEB="dine-web-$c3.tar.gz" \
+	DINE_DEPLOY_WEB="$t/pullroot2" DINE_PULL_TOKEN_FILE="$t/token" DINE_PULL_KEYS="$t/release-key.pem" \
+	DINE_PULL_STATE="$t/pull-state2" "$root/scripts/web-pull.sh" >"$t/pull3" 2>&1 || { cat "$t/pull3"; fail "web-pull through the API failed"; }
+cmp "$t/build/dist/index.html" "$t/pullroot2/index.html" || fail "web-pull through the API did not install"
+grep -q CANARY "$t/curl.argv" && fail "the token is on curl's command line"
+grep -q "Authorization: Bearer CANARY-token-SUPPLY" "$t/curl.headers" || fail "the token never reached curl"
+echo "ok: web-pull keeps the token off curl's command line"
 echo "deploy tests passed"

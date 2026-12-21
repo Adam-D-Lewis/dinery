@@ -31,11 +31,14 @@ done
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+# The token goes to curl in a header file only this account reads, never on
+# its command line, which every local user can read in /proc.
+auth=()
+if [ -n "${DINE_PULL_TOKEN_FILE:-}" ]; then
+	(umask 077 && printf 'Authorization: Bearer %s\n' "$(tr -d '\r\n' <"$DINE_PULL_TOKEN_FILE")" >"$work/auth")
+	auth=(-H "@$work/auth")
+fi
 api() { # path accept out
-	local auth=()
-	if [ -n "${DINE_PULL_TOKEN_FILE:-}" ]; then
-		auth=(-H "Authorization: Bearer $(cat "$DINE_PULL_TOKEN_FILE")")
-	fi
 	curl -fsSL --proto '=https' --tlsv1.2 "${auth[@]}" -H "Accept: $2" -H "X-GitHub-Api-Version: 2022-11-28" -o "$3" "$1"
 }
 fetch() { # asset-name out
