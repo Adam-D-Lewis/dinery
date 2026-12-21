@@ -150,20 +150,28 @@ async fn dine_open_forwards_a_local_port_to_the_sandbox() {
     tokio::io::AsyncBufReadExt::read_line(&mut out, &mut line)
         .await
         .unwrap();
-    let addr = line
-        .split("http://")
-        .nth(1)
-        .unwrap()
-        .split('/')
-        .next()
-        .unwrap()
+    let rest = line.split("http://").nth(1).unwrap();
+    let (addr, link) = rest.split_at(rest.find('/').unwrap());
+    let link = link.split_whitespace().next().unwrap();
+    let ask = |path: &str, cookie: &str| {
+        let head = format!("GET {path} HTTP/1.0\r\nHost: {addr}\r\n{cookie}\r\n");
+        async move {
+            let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+            tcp.write_all(head.as_bytes()).await.unwrap();
+            let mut body = String::new();
+            tcp.read_to_string(&mut body).await.unwrap();
+            body
+        }
+    };
+    // The one-time link sets the cookie the page then needs.
+    let opened = ask(link, "").await;
+    let cookie = opened
+        .lines()
+        .find_map(|l| l.strip_prefix("set-cookie: "))
+        .and_then(|c| c.split(';').next())
+        .unwrap_or_else(|| panic!("{opened}"))
         .to_owned();
-    let mut tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
-    tcp.write_all(b"GET / HTTP/1.0\r\nHost: localhost\r\n\r\n")
-        .await
-        .unwrap();
-    let mut body = String::new();
-    tcp.read_to_string(&mut body).await.unwrap();
+    let body = ask("/", &format!("Cookie: {cookie}\r\n")).await;
     assert!(body.contains("preview-works"), "{body}");
 }
 

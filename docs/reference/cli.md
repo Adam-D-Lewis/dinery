@@ -136,7 +136,7 @@ dine new https://github.com/octocat/Hello-World --agent claude "explain this rep
 | `dine set WS` | Resize: `--cpus N`, `--memory SIZE` (steps of 128M), `--disk SIZE` (only grows), `--dry-run`. Says first whether it applies live or restarts the sandbox. [resize.md](../resize.md) |
 | `dine vitals WS` | CPU and memory over time, with starts, stops, resizes and out-of-memory kills. `--range 1h|24h|7d|30d|all`. |
 | `dine logs WS` | The full log of the sandbox's last failure: the error, the command dinery ran, how it ended, what it printed and the end of the sandbox's own logs. |
-| `dine open WS [PORT]` | Open a port served in the sandbox in this computer's browser. Defaults to the only listening port. `--no-browser` prints the URL instead. [previews.md](../previews.md) |
+| `dine open WS [PORT]` | Open a port served in the sandbox in this computer's browser. Defaults to the only listening port. `--no-browser` prints the URL instead: a one-time link, which leaves a cookie in the browser that opens it; nothing else gets in. [previews.md](../previews.md) |
 | `dine project add WS SOURCE` | Clone a repository (`https://...`) into a running sandbox, or make an empty project named `SOURCE`. |
 | `dine project rm WS NAME` | Delete a project's directory from a running sandbox. |
 | `dine mount WS HOST_DIR GUEST_PATH` | Mount a host directory into the sandbox. `--ro` makes it read-only. Restarts the sandbox. |

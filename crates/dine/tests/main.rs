@@ -153,6 +153,7 @@ mod notify_smtp;
 mod notify_watch;
 mod oauth;
 mod oci;
+mod open;
 mod orchestrate;
 mod orchestrator_reach;
 mod osc;

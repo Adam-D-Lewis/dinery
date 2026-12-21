@@ -2,7 +2,7 @@
 //! preview domain exists. A phone cannot run the preview service worker
 //! from a plain `http://` LAN address, so dined serves the preview itself:
 //! a listener on its private address passes requests on to the sandbox
-//! port.
+//! port. `dine open` puts the same gate in front of its 127.0.0.1 port.
 //!
 //! The gate reads every request the browser sends, never what the guest
 //! sends. A one-time link becomes an HttpOnly cookie, and each request,

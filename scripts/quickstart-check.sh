@@ -125,7 +125,12 @@ opened() {
 until_ok 60 opened || die "dine open printed no address: $(cat "${TMPDIR:-/tmp}/quickstart-open.log")"
 url=$(sed -n 's/.* is at \([^ ]*\).*/\1/p' "${TMPDIR:-/tmp}/quickstart-open.log" | head -1)
 echo "preview at $url"
-served() { curl -fsS "$url" | grep -q 'Directory listing'; }
+# The address is a one-time link: opened once, it leaves a cookie the
+# page needs from then on, as in a browser.
+jar="${TMPDIR:-/tmp}/quickstart-open.cookies"
+curl -fsS -o /dev/null -c "$jar" "$url" || die "the preview link $url did not open"
+base="${url%%/__dine/*}/"
+served() { curl -fsS -b "$jar" "$base" | grep -q 'Directory listing'; }
 until_ok 120 served || die "the preview at $url does not show the sandbox's server"
 
 step "7. Use it from your phone"
