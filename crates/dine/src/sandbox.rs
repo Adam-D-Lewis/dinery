@@ -387,15 +387,21 @@ impl Backend {
         self.disk_dir().join("sandboxes").join(name)
     }
 
+    /// Where microsandbox keeps its VMs: `MSB_HOME`, by default
+    /// `~/.microsandbox`.
+    pub fn msb_home() -> PathBuf {
+        std::env::var_os("MSB_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/".into()))
+                    .join(".microsandbox")
+            })
+    }
+
     /// Where sandbox disks live, for the free space a disk can grow into.
     pub fn disk_dir(&self) -> PathBuf {
         match self {
-            Backend::Msb(_) => std::env::var_os("MSB_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| {
-                    PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/".into()))
-                        .join(".microsandbox")
-                }),
+            Backend::Msb(_) => Backend::msb_home(),
             Backend::Gvisor(g) => g.store().to_path_buf(),
             // Nothing of a Sprite is on this machine.
             Backend::Sprite(_) => PathBuf::from("/nonexistent/dine-sprites"),

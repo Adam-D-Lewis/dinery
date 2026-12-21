@@ -97,22 +97,28 @@ pub struct Gvisor {
     net_plan: Option<Arc<crate::gvisor_net::NetPlan>>,
 }
 
+/// Where gVisor sandboxes are kept: `DINE_GVISOR_DIR`, by default
+/// `$XDG_DATA_HOME/dine-gvisor`.
+pub fn store_dir() -> PathBuf {
+    std::env::var_os("DINE_GVISOR_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::var_os("XDG_DATA_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/root".into()))
+                        .join(".local/share")
+                })
+                .join("dine-gvisor")
+        })
+}
+
 impl Gvisor {
     /// `DINE_RUNSC` names the runsc binary and `DINE_GVISOR_DIR` the store,
     /// by default `$XDG_DATA_HOME/dine-gvisor`. The store is shared by every
     /// dined on the machine, like microsandbox's.
     pub fn from_env() -> Gvisor {
-        let store = std::env::var_os("DINE_GVISOR_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                std::env::var_os("XDG_DATA_HOME")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| {
-                        PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| "/root".into()))
-                            .join(".local/share")
-                    })
-                    .join("dine-gvisor")
-            });
+        let store = store_dir();
         let runsc = std::env::var_os("DINE_RUNSC")
             .map(PathBuf::from)
             .unwrap_or_else(|| "runsc".into());

@@ -224,6 +224,85 @@ fn check_mount(m: &Mount) -> Result<(), PolicyError> {
     Ok(())
 }
 
+/// Host folders no sandbox may see, in whole or in part.
+#[derive(Debug, Clone, Default)]
+pub struct Protected {
+    /// Never mounted, nor anything inside them, nor any folder holding
+    /// them: dine's own state, the database key, sandbox stores and the
+    /// owner's credential stores.
+    pub secrets: Vec<std::path::PathBuf>,
+    /// Never mounted, nor anything inside them: the host's system paths.
+    pub system: Vec<std::path::PathBuf>,
+}
+
+/// Where tools keep credentials, under a home folder.
+const HOME_SECRETS: &[&str] = &[
+    ".ssh",
+    ".config",
+    ".aws",
+    ".azure",
+    ".kube",
+    ".gnupg",
+    ".docker",
+    ".netrc",
+    ".git-credentials",
+    ".password-store",
+    ".local/share/keyrings",
+    ".pki",
+    ".mozilla",
+    ".terraform.d",
+    ".npmrc",
+    ".pypirc",
+    ".cargo/credentials.toml",
+    ".claude",
+    ".codex",
+    ".gemini",
+];
+
+/// The host's system paths.
+const HOST_SYSTEM: &[&str] = &[
+    "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/root",
+    "/run", "/sbin", "/sys", "/usr", "/var", "/snap", "/opt", "/System", "/Library", "/private",
+];
+
+impl Protected {
+    /// For an owner whose home is `home`, with dine's own folders `own`
+    /// (its data, the key's folder, the sandbox stores).
+    pub fn for_home(home: &std::path::Path, own: &[std::path::PathBuf]) -> Protected {
+        Protected {
+            secrets: own
+                .iter()
+                .cloned()
+                .chain(HOME_SECRETS.iter().map(|s| home.join(s)))
+                .collect(),
+            system: HOST_SYSTEM.iter().map(std::path::PathBuf::from).collect(),
+        }
+    }
+}
+
+/// Why host folder `real` (canonical) may not be mounted, if it may not.
+pub fn host_mount_refusal(real: &std::path::Path, p: &Protected) -> Option<String> {
+    if let Some(s) = p
+        .secrets
+        .iter()
+        .find(|s| real.starts_with(s) || s.starts_with(real))
+    {
+        return Some(format!(
+            "{} is never mounted: it is, holds or sits inside {}, where dine or your tools keep secrets",
+            real.display(),
+            s.display()
+        ));
+    }
+    if let Some(s) = p.system.iter().find(|s| real.starts_with(s)) {
+        return Some(format!(
+            "{} is never mounted: it is part of the host's system ({})",
+            real.display(),
+            s.display()
+        ));
+    }
+    None
+}
+
 pub fn apply(p: &Policy, change: &PolicyChange) -> Result<Policy, PolicyError> {
     let mut p = p.clone();
     match change {

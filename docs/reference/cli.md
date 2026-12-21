@@ -139,7 +139,7 @@ dine new https://github.com/octocat/Hello-World --agent claude "explain this rep
 | `dine open WS [PORT]` | Open a port served in the sandbox in this computer's browser. Defaults to the only listening port. `--no-browser` prints the URL instead: a one-time link, which leaves a cookie in the browser that opens it; nothing else gets in. [previews.md](../previews.md) |
 | `dine project add WS SOURCE` | Clone a repository (`https://...`) into a running sandbox, or make an empty project named `SOURCE`. |
 | `dine project rm WS NAME` | Delete a project's directory from a running sandbox. |
-| `dine mount WS HOST_DIR GUEST_PATH` | Mount a host directory into the sandbox. `--ro` makes it read-only. Restarts the sandbox. |
+| `dine mount WS HOST_DIR GUEST_PATH` | Mount a host directory into the sandbox. `--ro` makes it read-only. A writable mount is refused unless `dined` runs with `DINE_WRITABLE_MOUNTS=1`: an agent that writes to a folder of yours can leave files your own tools run. Restarts the sandbox. |
 | `dine unmount WS GUEST_PATH` | Remove a mount. Restarts the sandbox. |
 | `dine delegate WS off\|children\|grandchildren` | Allow or forbid the sandbox's agents to start other agents. Takes effect at once. |
 | `dine browser WS` | Start the sandbox's Chrome; watch and click it from the app. `--off` stops it. |

@@ -2305,3 +2305,57 @@ fn every_sandbox_is_denied_the_host_its_addresses_and_host_services_first() {
         }
     }
 }
+
+// ISO-8: a host folder is never mounted when it is, holds or sits inside
+// dine's state, the database key's folder, a sandbox store, a credential
+// store of the owner's (~/.ssh, ~/.config, ~/.aws, ~/.kube, ...) or a system
+// path of the host.
+#[test]
+fn mounts_refuse_secrets_and_system_paths() {
+    use dine::policy::{Protected, host_mount_refusal};
+    use std::path::{Path, PathBuf};
+    let home = PathBuf::from("/home/alice");
+    let p = Protected::for_home(
+        &home,
+        &[
+            PathBuf::from("/home/alice/.local/share/dine"),
+            PathBuf::from("/home/alice/.config/dine"),
+            PathBuf::from("/home/alice/.microsandbox"),
+        ],
+    );
+    for refused in [
+        "/home/alice/.config",
+        "/home/alice/.config/dine",
+        "/home/alice/.ssh",
+        "/home/alice/.aws/sso",
+        "/home/alice/.kube",
+        "/home/alice/.gnupg",
+        "/home/alice/.docker",
+        "/home/alice/.local/share/dine/checkpoints",
+        "/home/alice/.local/share",
+        "/home/alice/.microsandbox",
+        "/home/alice",
+        "/home",
+        "/etc",
+        "/etc/ssh",
+        "/var/lib",
+        "/usr/local",
+        "/root",
+        "/proc/1",
+        "/boot",
+        "/run/user/1000",
+    ] {
+        assert!(
+            host_mount_refusal(Path::new(refused), &p).is_some(),
+            "{refused} accepted"
+        );
+    }
+    for ok in [
+        "/home/alice/notes",
+        "/home/alice/src/app",
+        "/srv/data",
+        "/mnt/disk",
+    ] {
+        assert_eq!(host_mount_refusal(Path::new(ok), &p), None, "{ok}");
+    }
+}

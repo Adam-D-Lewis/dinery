@@ -2413,6 +2413,18 @@ impl Resume {
 fn check_mounts(p: &dine_proto::Policy) -> anyhow::Result<()> {
     for m in &p.mounts {
         check_host_path(&m.host)?;
+        // Anything the agent writes there, the owner's own tools may act
+        // on: a `.git` it makes runs commands from its config the next
+        // time git runs anywhere under the folder, even from a shell
+        // prompt. So it is the owner's choice for the machine, not a
+        // default.
+        if !m.read_only && std::env::var("DINE_WRITABLE_MOUNTS").as_deref() != Ok("1") {
+            anyhow::bail!(
+                "{} would be mounted writable, and an agent that can write to a folder of yours can leave files your own tools run (a .git whose config runs a command the next time git runs there, even from your shell prompt). \
+                 Mount it read-only (--ro), or let this machine's sandboxes write to host folders by starting dined with DINE_WRITABLE_MOUNTS=1.",
+                m.host
+            );
+        }
         if !m.read_only && holds_git(std::path::Path::new(&m.host)) {
             anyhow::bail!(
                 "{} holds a git repository; mount it read-only, or clone it inside the sandbox with `dine project add`. \
@@ -2455,6 +2467,23 @@ fn check_host_path(host: &str) -> anyhow::Result<()> {
     let state = std::fs::canonicalize(&state).unwrap_or(state);
     if real.starts_with(&state) || state.starts_with(&real) {
         anyhow::bail!("{host} holds or contains dine's own state, which a sandbox must never see");
+    }
+    let real_or = |p: std::path::PathBuf| std::fs::canonicalize(&p).unwrap_or(p);
+    let key = crate::state::KeySource::from_env(&state);
+    let mut own: Vec<std::path::PathBuf> = vec![state.clone()];
+    own.extend(key.file.parent().map(|d| real_or(d.to_path_buf())));
+    own.extend(key.credentials_dir.map(real_or));
+    own.push(real_or(crate::sandbox::Backend::msb_home()));
+    own.push(real_or(crate::gvisor::store_dir()));
+    let home =
+        std::env::var_os("HOME").map_or_else(|| "/nonexistent".into(), std::path::PathBuf::from);
+    let mut protected = crate::policy::Protected::for_home(&real_or(home.clone()), &own);
+    // As given too, should the home be reached through a link.
+    protected
+        .secrets
+        .extend(crate::policy::Protected::for_home(&home, &[]).secrets);
+    if let Some(why) = crate::policy::host_mount_refusal(&real, &protected) {
+        anyhow::bail!(why);
     }
     Ok(())
 }

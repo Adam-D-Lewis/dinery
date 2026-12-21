@@ -196,3 +196,28 @@ async fn an_open_sandbox_is_denied_the_machines_own_addresses() {
     assert!(boot.contains("--net-rule deny@host "), "{boot}");
     assert!(boot.contains("--net-rule deny@168.63.129.16 "), "{boot}");
 }
+
+// ISO-8 and ISO-7 through real dined: the owner's credential folders are
+// never mounted, and a writable mount, which lets the agent leave files the
+// owner's own tools act on (a `.git` whose config runs commands the next
+// time git runs there), is refused unless dined was started with
+// DINE_WRITABLE_MOUNTS=1.
+#[tokio::test]
+async fn mounts_refuse_credential_folders_and_writable_by_default() {
+    let w = World::start();
+    let id = w.d.new_agent(&["--agent", SHELL]);
+    w.d.wait_started(&id).await;
+    let ws = id.workspace.to_string();
+    let home = std::path::PathBuf::from(std::env::var("HOME").unwrap());
+    let ssh = home.join(".ssh");
+    if ssh.is_dir() {
+        let said = w.cli_err(&["mount", &ws, ssh.to_str().unwrap(), "/mnt/ssh", "--ro"]);
+        assert!(said.contains("never mounted"), "{said}");
+    }
+    let notes = std::env::temp_dir().join(format!("dine-notes-{}", common::unique()));
+    std::fs::create_dir_all(&notes).unwrap();
+    let notes = std::fs::canonicalize(&notes).unwrap();
+    let said = w.cli_err(&["mount", &ws, notes.to_str().unwrap(), "/mnt/notes"]);
+    assert!(said.contains("DINE_WRITABLE_MOUNTS"), "{said}");
+    w.cli_ok(&["mount", &ws, notes.to_str().unwrap(), "/mnt/notes", "--ro"]);
+}
