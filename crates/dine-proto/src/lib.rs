@@ -2172,6 +2172,11 @@ pub enum Request {
     /// this machine, the control plane: one per owner. Replies `Created`.
     ChatStart {
         harness: Harness,
+        /// The stored credential it signs in to its model with, which must
+        /// be one of `harness`'s sign-ins; none: no credential at all (it
+        /// signs in inside its terminal). Never chosen for the owner.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        credential: Option<String>,
     },
     /// The asker's orchestrator chat: every item changed after revision
     /// `after`, and the orchestrator as it is now. With `wait_ms`, waits up

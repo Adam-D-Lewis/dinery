@@ -1910,7 +1910,10 @@ impl Daemon {
                     media: piece.media,
                 }
             }
-            Request::ChatStart { harness } => self.chat_start(p, harness).await?,
+            Request::ChatStart {
+                harness,
+                credential,
+            } => self.chat_start(p, harness, credential).await?,
             Request::ChatGet { after, wait_ms } => self.chat_get(p, after, wait_ms).await?,
             Request::ChatSend { text } => self.chat_send(p, &text).await?,
             Request::ChatDecide { id, approve } => self.chat_decide(p, id, approve)?,

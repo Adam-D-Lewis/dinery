@@ -130,4 +130,8 @@ pub struct Orchestrator {
     /// The last line its terminal shows, while it works.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<String>,
+    /// The credentials its sandbox holds: its model sign-in, the account the
+    /// owner picked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credentials: Vec<String>,
 }

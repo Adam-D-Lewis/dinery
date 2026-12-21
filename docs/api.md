@@ -384,8 +384,8 @@ A person's orchestrator ([design](design/orchestrator.md)): one sandbox per owne
 
 | op | fields | response | who | CLI |
 |---|---|---|---|---|
-| `chat_start` | `harness: Harness` (a preset, not a command line) | `created {agent}`: its sandbox, on this machine (the control plane), with its model sign-in and no other credential. Refused when the asker has one | edit | |
-| `chat_get` | `after: u64` (a revision), `wait_ms?: u32` (at most 25000) | `chat {items, rev, orchestrator?}`: every item changed after `after` (merge by `id`), the revision now, and the orchestrator's agent, state, status and activity line (none: not started). With `wait_ms` it answers as soon as something changed, else at the timeout | edit | |
+| `chat_start` | `harness: Harness` (a preset, not a command line), `credential?: string` (the stored account it signs in to its model with: one of `harness`'s sign-ins) | `created {agent}`: its sandbox, on this machine (the control plane), holding exactly `credential` and no other (none given: no credential; it signs in inside its terminal). Refused when the asker has one, or `credential` is not theirs or not a sign-in of `harness` | edit | |
+| `chat_get` | `after: u64` (a revision), `wait_ms?: u32` (at most 25000) | `chat {items, rev, orchestrator?}`: every item changed after `after` (merge by `id`), the revision now, and the orchestrator's agent, state, status, activity line and `credentials` (the account it signs in with; none: not started). With `wait_ms` it answers as soon as something changed, else at the timeout | edit | |
 | `chat_send` | `text` | `ok`: kept in the chat and queued for the orchestrator's agent; its sandbox starts if it was stopped or paused | edit | |
 | `chat_decide` | `id: u64`, `approve: bool` | `chat_proposal {proposal?}`: on approval the proposal, once (the app then sends its request with the asker's own rights and reports with `chat_outcome`); declined: none, and the orchestrator is told | edit | |
 | `chat_outcome` | `id`, `ok: bool`, `text` | `ok`: the approved proposal's result, kept in the chat and told to the orchestrator | edit | |

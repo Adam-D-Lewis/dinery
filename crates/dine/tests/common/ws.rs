@@ -111,6 +111,31 @@ pub async fn request_on(
     }
 }
 
+/// As `request_with`, but None when dined does not take the connection or
+/// answer within 5 s (while it restarts) instead of failing.
+#[allow(dead_code)]
+pub async fn request_with_timeout(
+    addr: SocketAddr,
+    email: Option<&str>,
+    r: Request,
+) -> Option<Response> {
+    let ask = async {
+        let mut ws = open_on(addr, email, None).await.ok()?;
+        send(&mut ws, encode(&r)).await;
+        let mut dec = FrameDecoder::default();
+        loop {
+            if let Some(r) = dec.next_frame().ok()? {
+                return Some(r);
+            }
+            dec.push(&recv(&mut ws).await?);
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), ask)
+        .await
+        .ok()
+        .flatten()
+}
+
 /// An attached web terminal, and the text it has shown.
 pub struct WebTerm {
     ws: Ws,

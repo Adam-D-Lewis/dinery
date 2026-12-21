@@ -23,6 +23,7 @@ fn every_request() -> Vec<Request> {
         // The orchestrator chat: a person's own, so a member's too, never a viewer's.
         Request::ChatStart {
             harness: Harness::Claude,
+            credential: None,
         },
         Request::ChatGet {
             after: 0,

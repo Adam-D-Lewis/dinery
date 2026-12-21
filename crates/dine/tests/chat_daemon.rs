@@ -68,6 +68,7 @@ async fn the_owner_starts_one_orchestrator_and_talks_to_it() {
     let agent = match d
         .request(Request::ChatStart {
             harness: Harness::Claude,
+            credential: None,
         })
         .await
     {
@@ -81,9 +82,9 @@ async fn the_owner_starts_one_orchestrator_and_talks_to_it() {
         .find(|w| w.id == agent.workspace)
         .unwrap();
     assert!(ws.orchestrator);
-    // Its model sign-in at most: no other credential.
+    // No account chosen: no credential at all.
     assert!(
-        ws.policy.credentials.iter().all(|c| c == "claude"),
+        ws.policy.credentials.is_empty(),
         "{:?}",
         ws.policy.credentials
     );
@@ -92,6 +93,7 @@ async fn the_owner_starts_one_orchestrator_and_talks_to_it() {
     match d
         .request(Request::ChatStart {
             harness: Harness::Codex,
+            credential: None,
         })
         .await
     {
@@ -152,4 +154,110 @@ async fn the_owner_starts_one_orchestrator_and_talks_to_it() {
         .await,
         Response::Error { .. }
     ));
+}
+
+/// Stores a stand-in credential: a random value that signs nothing in.
+async fn store(d: &Dine, name: &str, env: &str, host: &str) {
+    let add = Request::CredAdd {
+        name: name.into(),
+        env: env.into(),
+        hosts: vec![host.into()],
+        value: Some(format!(
+            "stand-in-{}-{}",
+            std::process::id(),
+            common::unique()
+        )),
+        headers: vec![],
+    };
+    assert_eq!(d.request(add).await, Response::Ok);
+}
+
+async fn start_with(d: &Dine, credential: Option<&str>) -> Response {
+    d.request(Request::ChatStart {
+        harness: Harness::Claude,
+        credential: credential.map(Into::into),
+    })
+    .await
+}
+
+#[tokio::test]
+async fn the_orchestrator_signs_in_with_exactly_the_account_the_owner_picked() {
+    let d = start();
+    store(
+        &d,
+        "claude-personal",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "api.anthropic.com",
+    )
+    .await;
+    store(
+        &d,
+        "claude-work",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "api.anthropic.com",
+    )
+    .await;
+    store(&d, "echo", "ECHO_TOKEN", "httpbin.example").await;
+
+    // Not a sign-in of the agent it runs, nor a credential at all: refused, and nothing is started.
+    for wrong in ["echo", "nope"] {
+        match start_with(&d, Some(wrong)).await {
+            Response::Error { message } => assert!(message.contains(wrong), "{message}"),
+            other => panic!("{other:?}"),
+        }
+    }
+    let (_, _, has) = chat(&d, 0, None).await;
+    assert!(!has);
+
+    let Response::Created { agent, .. } = start_with(&d, Some("claude-work")).await else {
+        panic!("not started")
+    };
+    let ws = d
+        .workspaces()
+        .await
+        .into_iter()
+        .find(|w| w.id == agent.workspace)
+        .unwrap();
+    // The one picked, not the one named like its preset, and nothing else.
+    assert_eq!(ws.policy.credentials, vec!["claude-work".to_owned()]);
+    // The chat says which account it runs on.
+    match d
+        .request(Request::ChatGet {
+            after: 0,
+            wait_ms: None,
+        })
+        .await
+    {
+        Response::Chat {
+            orchestrator: Some(o),
+            ..
+        } => assert_eq!(o.credentials, vec!["claude-work".to_owned()]),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn no_account_picked_means_none_even_when_one_is_stored() {
+    let d = start();
+    store(&d, "claude", "CLAUDE_CODE_OAUTH_TOKEN", "api.anthropic.com").await;
+    // Even one every new agent gets.
+    let on = Request::CredDefault {
+        name: "claude".into(),
+        on: true,
+    };
+    assert_eq!(d.request(on).await, Response::Ok);
+    let Response::Created { agent, .. } = start_with(&d, None).await else {
+        panic!("not started")
+    };
+    let ws = d
+        .workspaces()
+        .await
+        .into_iter()
+        .find(|w| w.id == agent.workspace)
+        .unwrap();
+    assert!(
+        ws.policy.credentials.is_empty(),
+        "{:?}",
+        ws.policy.credentials
+    );
 }

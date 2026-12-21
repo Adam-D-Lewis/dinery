@@ -137,15 +137,18 @@ impl Daemon {
             state: w.state,
             status: a.status,
             activity,
+            credentials: w.policy.credentials.clone(),
         })
     }
 
     /// `ChatStart`: the asker's orchestrator, on this machine, the control
-    /// plane, with its model sign-in and no other credential.
+    /// plane, with the model sign-in the owner picked (`credential`) and no
+    /// other credential.
     pub(super) async fn chat_start(
         self: &Arc<Self>,
         p: &Principal,
         harness: Harness,
+        credential: Option<String>,
     ) -> anyhow::Result<Response> {
         anyhow::ensure!(
             self.is_control_plane(),
@@ -156,6 +159,7 @@ impl Daemon {
             "the orchestrator runs an agent preset (claude, codex, pi, ...), not a command line"
         );
         let known = self.known_credentials().await?;
+        let credentials = sign_in_of(&harness, credential.as_deref(), &known, &self.scope_of(p))?;
         let _one = self.chats.starting.lock().unwrap();
         if let Some(w) = self.orchestrator_of(p) {
             anyhow::bail!("you already have an orchestrator: sandbox {}", w.id);
@@ -168,11 +172,12 @@ impl Daemon {
                 harness,
                 prompt: Some(FIRST_PROMPT.into()),
             },
-            Some(Vec::new()),
+            Some(credentials),
             p,
             &known,
             super::lifecycle::Extras {
-                sign_in: true,
+                // Exactly the account picked: never one chosen for the owner.
+                sign_in: false,
                 size: Some(dine_proto::schedule::Size {
                     cpus: Some(CPUS),
                     memory_mib: Some(MEMORY_MIB),
@@ -560,4 +565,36 @@ impl Daemon {
             .map_err(anyhow::Error::msg)?;
         Ok(Response::ChatAsked { id })
     }
+}
+
+/// The credentials an orchestrator running `harness` starts with: the
+/// account `picked`, which must be one of the asker's and sign that agent
+/// in to its model; nothing when none was picked.
+fn sign_in_of(
+    harness: &Harness,
+    picked: Option<&str>,
+    known: &[crate::vault::Credential],
+    scope: &crate::scope::Scope,
+) -> anyhow::Result<Vec<String>> {
+    let Some(name) = picked else {
+        return Ok(Vec::new());
+    };
+    let c = known
+        .iter()
+        .find(|c| c.name == name && scope.sees(&c.name))
+        .ok_or_else(|| anyhow::anyhow!("no credential named {name}"))?;
+    let envs: Vec<&str> = harness
+        .preset_id()
+        .and_then(crate::presets::find)
+        .map(crate::presets::sign_ins)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(crate::presets::credential)
+        .map(|k| k.env)
+        .collect();
+    anyhow::ensure!(
+        envs.contains(&c.env.as_str()),
+        "{name} does not sign this agent in to its model: pick one of its own accounts"
+    );
+    Ok(vec![c.name.clone()])
 }

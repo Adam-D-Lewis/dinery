@@ -115,6 +115,7 @@ async fn the_orchestrator_lists_every_sandbox_its_person_may_see_on_every_machin
         ALICE,
         Request::ChatStart {
             harness: Harness::Claude,
+            credential: None,
         },
     )
     .await
