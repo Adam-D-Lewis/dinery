@@ -62,6 +62,7 @@ mod usage;
 mod users;
 mod voice;
 mod watchdog;
+pub use control::retag_stale;
 pub(crate) use handoff::Starting;
 pub use handoff::{MAX_UPLOAD as MAX_HANDOFF_UPLOAD, MAX_UPLOADS as MAX_HANDOFF_UPLOADS};
 mod work_pack;
@@ -380,7 +381,7 @@ pub async fn run(
     let migrated = migrate::run(state_found, &mut workspaces, &store, now_ms());
     // Only when it changes (a full disk must not keep dined from starting),
     // and only once every migration's changes are saved.
-    if state_found != crate::state_version::CURRENT && migrated.saved {
+    if state_found < crate::state_version::MIGRATED && migrated.saved {
         crate::state_version::record(&paths.data)?;
     }
     // Records from before `since` existed start their status now.
@@ -2288,6 +2289,11 @@ impl Daemon {
     fn mark_bound(&self) {
         if self.push.lock().unwrap().has_legacy() {
             return;
+        }
+        // Builds from before binding refuse bound data from now on: they
+        // would rewrite rows without their tags.
+        if let Err(e) = crate::state_version::record_bound(&self.data_dir) {
+            tracing::warn!("recording that {} is bound: {e}", self.data_dir.display());
         }
         let at = crate::state::KeySource::from_env(&self.data_dir).bound_marker();
         if at.exists() {

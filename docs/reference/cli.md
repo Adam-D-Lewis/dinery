@@ -188,6 +188,7 @@ Every credential is stored once on the fleet's control plane. A sandbox gets onl
 | `dine cred tag NAME [TAG...]` | Replace its tags (lowercase words of letters, digits, `-` and `_`). No tags clears them. |
 | `dine cred rename NAME NEW` | A name of your own, shown instead of its id. `""` clears it. |
 | `dine cred import-gws DIR` | Store the gws CLI's Google sign-in as an OAuth credential that `dined` refreshes itself. `DIR` is gws's config directory, like `~/.config/gws`. |
+| `dine state retag [--yes]` | On the control plane: list the stored rows (credentials, documents, Chrome profiles) that no longer open because an older dine rewrote them; with `--yes`, make them open as they now are. Names only, never values. Use it only when an older build ran on this machine's data; otherwise the database was changed outside dine, so restore a backup instead. |
 
 ```sh
 dine cred add github < token.txt

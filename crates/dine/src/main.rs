@@ -59,6 +59,16 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum StateCmd {
+    /// Lists the rows whose tags no longer bind them (an older dine rewrote
+    /// them); with --yes, tags them again so they open as they now are.
+    Retag {
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum UserCmd {
     /// Add EMAIL, or change their role.
     Add {
@@ -349,6 +359,11 @@ enum Cmd {
     /// Installs a staged build and restarts dined on it, putting the old
     /// one back if the new one does not come up. Started by dined in a
     /// unit of its own.
+    /// This control plane's own state, on the machine.
+    State {
+        #[command(subcommand)]
+        cmd: StateCmd,
+    },
     /// This build, as JSON: commit, serial, version, and the newest state
     /// layout it reads (`state_version`), for installers and self-update
     /// to refuse a build that would act on newer state.
@@ -1640,6 +1655,30 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Cmd::Update(args) => return cli_update::run(connect().await?, args, &paths).await,
         Cmd::Github { cmd } => cli_github::run(connect().await?, cmd).await?,
+        Cmd::State {
+            cmd: StateCmd::Retag { yes },
+        } => {
+            let rows = dine::daemon::retag_stale(&paths.data, yes)?;
+            match (rows.is_empty(), yes) {
+                (true, _) => println!("Every row's tag binds it; nothing to do."),
+                (false, false) => {
+                    println!("These rows' tags no longer bind them, so they do not open:");
+                    for r in &rows {
+                        println!("  {r}");
+                    }
+                    println!(
+                        "An older dine rewrites rows without their tags. If one ran on this machine's data, \
+                         `dine state retag --yes` makes them open as they now are. If none did, the \
+                         database was changed outside dine: restore it from a backup instead."
+                    );
+                }
+                (false, true) => {
+                    for r in &rows {
+                        println!("re-tagged {r}");
+                    }
+                }
+            }
+        }
         Cmd::BuildInfo => {
             let b = dine::state_version::BuildInfo::this();
             println!(

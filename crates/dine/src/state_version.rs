@@ -8,7 +8,18 @@ use std::path::Path;
 
 /// The newest state layout this build reads and writes. 1: versions
 /// recorded. 2: each grant records who made it (`model::GrantRecord`).
-pub const CURRENT: u32 = 2;
+/// 3: the control plane's rows are bound to its key (`state::Db::bind`):
+/// a build from before rewrites rows without their tags, which then no
+/// longer open, so it must never run on such data.
+pub const CURRENT: u32 = 3;
+
+/// The layout start-up migrations reach. Binding (`BOUND`) comes later,
+/// once a new build has outlived its update's health check, so the build
+/// before it may still be put back until then.
+pub const MIGRATED: u32 = 2;
+
+/// The layout of data whose rows are bound (`state::KeySource::bound_marker`).
+pub const BOUND: u32 = 3;
 
 /// The file in the data directory that says the layout.
 pub const FILE: &str = "state-version";
@@ -51,10 +62,23 @@ pub fn admit(data: &Path) -> anyhow::Result<u32> {
     Ok(found)
 }
 
-/// Records that `data` holds `CURRENT`, once every migration ran.
+/// Records that `data` holds `MIGRATED`, once every migration ran.
 pub fn record(data: &Path) -> std::io::Result<()> {
+    record_at(data, MIGRATED)
+}
+
+/// Records that `data` holds `BOUND`, once its rows are bound.
+pub fn record_bound(data: &Path) -> std::io::Result<()> {
+    record_at(data, BOUND)
+}
+
+/// Records `version`, never lowering what `data` holds.
+fn record_at(data: &Path, version: u32) -> std::io::Result<()> {
+    if found(data).is_ok_and(|held| held >= version) {
+        return Ok(());
+    }
     std::fs::create_dir_all(data)?;
-    crate::fsutil::write_private(&data.join(FILE), format!("{CURRENT}\n").as_bytes())
+    crate::fsutil::write_private(&data.join(FILE), format!("{version}\n").as_bytes())
 }
 
 /// The newest layout the dine binary `bin` reads, as its `dine

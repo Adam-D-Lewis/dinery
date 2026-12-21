@@ -334,9 +334,16 @@ impl Daemon {
         let gh = update::Github::new(&s, token, &self.github).map_err(|e| e.to_string())?;
         let (m, assets) = update::newest(&gh, &s, &keys, &self.update_manifest).await?;
         let running = update::running(&state);
-        if m.serial <= running.serial || m.commit == running.commit {
+        if !update::is_later(&m.build(), &running) {
             self.set_available(None);
             self.update_checked.lock().unwrap().ready_since = None;
+            if running.serial == 0 {
+                return Ok(Some(format!(
+                    "not updated: {} has no build serial (built from source), so whether the {} build is newer is unknown; install a release to update it",
+                    running.short(),
+                    s.channel.as_str()
+                )));
+            }
             return Ok(Some(format!(
                 "up to date: {} is the newest {} build",
                 running.short(),

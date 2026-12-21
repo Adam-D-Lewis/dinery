@@ -210,6 +210,14 @@ impl State {
     }
 }
 
+/// Whether self-update may install `new` over `running`: a later serial
+/// of another commit. A running build with no serial (built from source
+/// without one) cannot be ordered against a release, so it is never
+/// replaced on its own: the newest release may be older code than it.
+pub fn is_later(new: &Build, running: &Build) -> bool {
+    running.serial > 0 && new.serial > running.serial && new.commit != running.commit
+}
+
 /// Whether `exe` is the binary in build `b`'s directory, `dine-<commit>`.
 pub fn is_build(exe: &Path, b: &Build) -> bool {
     exe.parent().and_then(|d| d.file_name()) == Some(format!("dine-{}", b.commit).as_ref())

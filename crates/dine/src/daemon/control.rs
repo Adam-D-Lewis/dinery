@@ -63,6 +63,18 @@ const MISSING: &str = "missing";
 /// The database, in the data directory. Its key is not (`crate::state`).
 pub const DB_FILE: &str = "state.db";
 
+/// The rows of this control plane's database whose tags no longer bind
+/// them (`Db::stale_tags`), and with `apply` those re-tagged so they open
+/// as they now are (`Db::retag_stale`). For the owner, on the machine,
+/// after an older dine wrote them: `dine state retag`.
+pub fn retag_stale(data: &Path, apply: bool) -> anyhow::Result<Vec<String>> {
+    let db = Db::open(&data.join(DB_FILE), Key::load(&KeySource::from_env(data))?)?;
+    Ok(match apply {
+        true => db.retag_stale()?,
+        false => db.stale_tags()?,
+    })
+}
+
 /// How long a worker waits for the control plane.
 const CP_CONNECT: Duration = Duration::from_secs(10);
 const CP_ANSWER: Duration = Duration::from_secs(90);

@@ -396,3 +396,145 @@ fn openers_of_a_new_database_at_once_all_open_it() {
         }
     }
 }
+
+/// A database as an older dine leaves it: every row unbound, its own key
+/// check. Holds a credential `github` and a document `mail`.
+fn from_an_older_dine(home: &Path) {
+    let key = Key::load(&source(home)).unwrap();
+    let db = open(home);
+    db.credential_put(&cred("github", "value-1")).unwrap();
+    db.doc_put("mail", &serde_json::json!({"host": "smtp.example.com"}))
+        .unwrap();
+    drop(db);
+    let c = rusqlite::Connection::open(home.join("data/state.db")).unwrap();
+    c.execute("UPDATE credentials SET bound = NULL", [])
+        .unwrap();
+    c.execute("UPDATE documents SET bound = NULL", []).unwrap();
+    c.execute(
+        "UPDATE key_check SET sealed = ?1 WHERE id = 1",
+        [key.seal(b"dine control plane key check v1", "key_check")],
+    )
+    .unwrap();
+}
+
+/// Before a database is bound, an older dine may be put back and write its
+/// rows without tags (it knows none). Whatever a newer build wrote there
+/// before must not lock those rows out once the newer build is back: an
+/// unbound database writes no tags and trusts none, and binding it tags
+/// every row as it then is.
+#[test]
+fn an_older_dine_writing_before_binding_locks_no_row_out() {
+    let home = tmp();
+    from_an_older_dine(&home);
+    // A newer build runs a while, not yet bound, and writes both rows.
+    let db = open(&home);
+    assert!(!db.is_bound());
+    db.credential_put(&cred("github", "value-2")).unwrap();
+    db.doc_put(
+        "mail",
+        &serde_json::json!({"host": "smtp.example.com", "n": 2}),
+    )
+    .unwrap();
+    drop(db);
+    // An older dine is put back and writes them as it does: its columns
+    // only, the tag column left as it was.
+    rewrite(
+        &home,
+        "UPDATE credentials SET meta = replace(meta, 'api.github.com', 'uploads.github.com') WHERE name = 'github'",
+    );
+    rewrite(
+        &home,
+        r#"UPDATE documents SET body = '{"host":"smtp.example.com","n":3}' WHERE name = 'mail'"#,
+    );
+    // The newer build is back: both open as the older one left them.
+    let db = open(&home);
+    let c = db.credential_get("github").unwrap().unwrap();
+    assert_eq!(
+        (c.value.as_str(), c.hosts.as_slice()),
+        ("value-2", ["uploads.github.com".to_owned()].as_slice())
+    );
+    assert_eq!(
+        db.doc_get::<serde_json::Value>("mail").unwrap().unwrap()["n"],
+        3
+    );
+    // Bound, they still open, and from then on a change outside dine is
+    // refused.
+    db.bind().unwrap();
+    drop(db);
+    let db = open(&home);
+    assert!(db.is_bound());
+    assert_eq!(
+        db.credential_get("github").unwrap().unwrap().value,
+        "value-2"
+    );
+    assert!(db.doc_get::<serde_json::Value>("mail").unwrap().is_some());
+    drop(db);
+    rewrite(
+        &home,
+        r#"UPDATE documents SET body = '{"host":"evil.example.com"}' WHERE name = 'mail'"#,
+    );
+    let err = open(&home)
+        .doc_get::<serde_json::Value>("mail")
+        .unwrap_err();
+    assert!(matches!(err, dine::state::DbError::Tampered(_)), "{err}");
+}
+
+/// Binding again never re-tags: a row changed outside dine in a bound
+/// database stays refused.
+#[test]
+fn binding_a_bound_database_again_vouches_for_nothing() {
+    let home = tmp();
+    let db = open(&home);
+    assert!(db.is_bound());
+    db.doc_put("mail", &serde_json::json!({"host": "smtp.example.com"}))
+        .unwrap();
+    drop(db);
+    rewrite(
+        &home,
+        r#"UPDATE documents SET body = '{"host":"evil.example.com"}' WHERE name = 'mail'"#,
+    );
+    let db = open(&home);
+    db.bind().unwrap();
+    assert!(db.doc_get::<serde_json::Value>("mail").is_err());
+}
+
+/// Rows whose tags no longer match (an older dine wrote them) are listed,
+/// and only the owner's explicit re-tag makes them open again.
+#[test]
+fn rows_an_older_dine_left_stale_are_listed_and_retagged_only_on_request() {
+    let home = tmp();
+    let db = open(&home);
+    db.credential_put(&cred("github", "value-1")).unwrap();
+    db.credential_put(&cred("other", "value-2")).unwrap();
+    db.doc_put("mail", &serde_json::json!({"host": "smtp.example.com"}))
+        .unwrap();
+    drop(db);
+    rewrite(
+        &home,
+        "UPDATE credentials SET meta = replace(meta, 'api.github.com', 'uploads.github.com') WHERE name = 'github'",
+    );
+    rewrite(
+        &home,
+        r#"UPDATE documents SET body = '{"host":"smtp2.example.com"}' WHERE name = 'mail'"#,
+    );
+    let db = open(&home);
+    assert_eq!(
+        db.stale_tags().unwrap(),
+        vec!["credentials github".to_owned(), "documents mail".to_owned()]
+    );
+    assert!(db.credential_get("github").is_err());
+    assert_eq!(
+        db.retag_stale().unwrap(),
+        vec!["credentials github".to_owned(), "documents mail".to_owned()]
+    );
+    assert!(db.stale_tags().unwrap().is_empty());
+    assert_eq!(
+        db.credential_get("github").unwrap().unwrap().value,
+        "value-1"
+    );
+    assert_eq!(
+        db.credential_get("other").unwrap().unwrap().value,
+        "value-2"
+    );
+    assert!(db.doc_get::<serde_json::Value>("mail").unwrap().is_some());
+}

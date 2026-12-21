@@ -270,32 +270,45 @@ impl Db {
         self.seal(b"", &tag_aad(table, key, text))
     }
 
-    /// Refuses `text` unless `tag` binds it; a row with no tag passes only
-    /// in a database not bound yet (one an older dine wrote).
+    /// The tag a write stores: none while the database is not bound, since
+    /// an older dine put back until then rewrites rows without touching
+    /// their tags, and a tag left behind would lock its row out.
+    fn write_tag(&self, table: &str, key: &str, text: &str) -> Option<Vec<u8>> {
+        self.is_bound().then(|| self.tag(table, key, text))
+    }
+
+    /// Whether `tag` binds `text`.
+    fn tag_holds(&self, table: &str, key: &str, text: &str, tag: Option<&[u8]>) -> bool {
+        tag.is_some_and(|t| {
+            self.open_sealed(t, &tag_aad(table, key, text))
+                .is_ok_and(|v| v.is_empty())
+        })
+    }
+
+    /// Refuses `text` unless `tag` binds it, once the database is bound.
+    /// Before, no tag is trusted (see `write_tag`), so none is checked.
     fn check_tag(&self, table: &str, key: &str, text: &str, tag: Option<&[u8]>) -> Result<()> {
-        let what = || DbError::Tampered(format!("{table} {key}"));
-        match tag {
-            Some(t) => match self.open_sealed(t, &tag_aad(table, key, text)) {
-                Ok(v) if v.is_empty() => Ok(()),
-                _ => Err(what()),
-            },
-            None if self.bound.load(std::sync::atomic::Ordering::SeqCst) => Err(what()),
-            None => Ok(()),
+        match !self.is_bound() || self.tag_holds(table, key, text, tag) {
+            true => Ok(()),
+            false => Err(DbError::Tampered(format!("{table} {key}"))),
         }
     }
 
-    /// Tags every row an older dine left without one, then marks the
-    /// database bound, so a row without its tag is refused from then on.
-    /// Run once a new build has outlived an update's health check
-    /// (`state::seal_after`): an older build put back reads the rows still.
+    /// Tags every row as it is, then marks the database bound, so a row
+    /// whose tag does not bind it is refused from then on. Run once a new
+    /// build has outlived an update's health check (`state::seal_after`):
+    /// an older build put back reads and writes the rows until then. A
+    /// bound database is left as it is: binding again vouches for nothing.
     pub fn bind(&self) -> Result<()> {
+        if self.is_bound() {
+            return Ok(());
+        }
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         // Each row's readable part, with what it is bound to: a credential
         // to its sealed value, a Chrome profile to its sealed archive.
         let rows: Vec<(String, String, Vec<u8>)> = {
-            let mut st =
-                tx.prepare("SELECT name, meta, secret FROM credentials WHERE bound IS NULL")?;
+            let mut st = tx.prepare("SELECT name, meta, secret FROM credentials")?;
             st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                 .collect::<std::result::Result<_, _>>()?
         };
@@ -309,7 +322,7 @@ impl Db {
             )?;
         }
         let rows: Vec<(String, String)> = {
-            let mut st = tx.prepare("SELECT name, body FROM documents WHERE bound IS NULL")?;
+            let mut st = tx.prepare("SELECT name, body FROM documents")?;
             st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<std::result::Result<_, _>>()?
         };
@@ -320,8 +333,7 @@ impl Db {
             )?;
         }
         let rows: Vec<(String, String, Vec<u8>)> = {
-            let mut st =
-                tx.prepare("SELECT id, meta, data FROM chrome_profiles WHERE bound IS NULL")?;
+            let mut st = tx.prepare("SELECT id, meta, data FROM chrome_profiles")?;
             st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                 .collect::<std::result::Result<_, _>>()?
         };
@@ -343,6 +355,93 @@ impl Db {
         tx.commit()?;
         self.bound.store(true, std::sync::atomic::Ordering::SeqCst);
         Ok(())
+    }
+
+    /// Every row of a bound database whose tag does not bind it, as
+    /// "table key": rows an older dine rewrote (it knows no tags), or rows
+    /// changed outside dine. Each one is refused until `retag_stale`.
+    pub fn stale_tags(&self) -> Result<Vec<String>> {
+        Ok(self.tag_texts()?.into_iter().map(|r| r.what).collect())
+    }
+
+    /// Tags again every row `stale_tags` lists, so each opens as it now is:
+    /// only for the owner, on the control plane, who knows an older dine
+    /// wrote them (`dine state retag`). A credential whose sealed value
+    /// does not open is left as it is. Returns the rows re-tagged.
+    pub fn retag_stale(&self) -> Result<Vec<String>> {
+        let stale = self.tag_texts()?;
+        let conn = self.conn.lock().unwrap();
+        let mut done = Vec::new();
+        for r in stale {
+            if r.table == "credentials"
+                && self
+                    .open_sealed(&r.sealed, &format!("credential:{}", r.key))
+                    .is_err()
+            {
+                continue;
+            }
+            let tag = self.tag(r.table, &r.key, &r.text);
+            match r.table {
+                "credentials" => conn.execute(
+                    "UPDATE credentials SET bound = ?2 WHERE name = ?1",
+                    params![r.key, tag],
+                )?,
+                "documents" => conn.execute(
+                    "UPDATE documents SET bound = ?2 WHERE name = ?1",
+                    params![r.key, tag],
+                )?,
+                // The hash its tag binds, of the archive it now holds.
+                _ => conn.execute(
+                    "UPDATE chrome_profiles SET data_hash = ?2, bound = ?3 WHERE id = ?1",
+                    params![r.key, r.text.rsplit('\n').next().unwrap_or_default(), tag],
+                )?,
+            };
+            done.push(r.what);
+        }
+        Ok(done)
+    }
+
+    /// The rows whose tag does not bind them, with the text a tag binds;
+    /// none while the database is not bound.
+    fn tag_texts(&self) -> Result<Vec<Stale>> {
+        if !self.is_bound() {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.lock().unwrap();
+        let mut rows: Vec<Stale> = Vec::new();
+        type Cred = (String, String, Vec<u8>, Option<Vec<u8>>);
+        let creds: Vec<Cred> = conn
+            .prepare("SELECT name, meta, secret, bound FROM credentials ORDER BY name")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        for (name, meta, secret, tag) in creds {
+            let text = with_hash(&meta, &secret);
+            if !self.tag_holds("credentials", &name, &text, tag.as_deref()) {
+                rows.push(Stale::new("credentials", name, text, secret));
+            }
+        }
+        type Doc = (String, String, Option<Vec<u8>>);
+        let docs: Vec<Doc> = conn
+            .prepare("SELECT name, body, bound FROM documents ORDER BY name")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        for (name, body, tag) in docs {
+            if !self.tag_holds("documents", &name, &body, tag.as_deref()) {
+                rows.push(Stale::new("documents", name, body, Vec::new()));
+            }
+        }
+        type Chrome = (String, String, Vec<u8>, Option<Vec<u8>>);
+        let profiles: Vec<Chrome> = conn
+            .prepare("SELECT id, meta, data, bound FROM chrome_profiles ORDER BY id")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<std::result::Result<_, _>>()?;
+        for (id, meta, data, tag) in profiles {
+            let text = format!("{meta}\n{}", sha256_hex(&data));
+            if !self.tag_holds("chrome_profiles", &id, &text, tag.as_deref()) {
+                rows.push(Stale::new("chrome_profiles", id, text, Vec::new()));
+            }
+        }
+        Ok(rows)
     }
 
     /// `aad` binds the sealed bytes to where they are kept.
@@ -409,7 +508,7 @@ impl Db {
                 c.name,
                 meta,
                 sealed,
-                self.tag("credentials", &c.name, &with_hash(&meta, &sealed))
+                self.write_tag("credentials", &c.name, &with_hash(&meta, &sealed))
             ],
         )?;
         Ok(())
@@ -591,7 +690,7 @@ impl Db {
             Some(a) => {
                 let sealed = self.seal(a, &format!("chrome-profile:{id}"));
                 let hash = sha256_hex(&sealed);
-                let tag = self.tag("chrome_profiles", id, &format!("{meta}\n{hash}"));
+                let tag = self.write_tag("chrome_profiles", id, &format!("{meta}\n{hash}"));
                 conn.execute(
                     "INSERT INTO chrome_profiles (id, meta, data, data_hash, bound)
                      VALUES (?1, ?2, ?3, ?4, ?5)
@@ -612,7 +711,7 @@ impl Db {
                 let Some(data) = data else { return Ok(()) };
                 self.get_chrome_archive(conn, id)?;
                 let hash = sha256_hex(&data);
-                let tag = self.tag("chrome_profiles", id, &format!("{meta}\n{hash}"));
+                let tag = self.write_tag("chrome_profiles", id, &format!("{meta}\n{hash}"));
                 conn.execute(
                     "UPDATE chrome_profiles SET meta = ?2, data_hash = ?3, bound = ?4 WHERE id = ?1",
                     params![id, meta, hash, tag],
@@ -1048,7 +1147,7 @@ impl Db {
                 name,
                 body,
                 now_ms() as i64,
-                self.tag("documents", name, &body)
+                self.write_tag("documents", name, &body)
             ],
         )?;
         Ok(())
@@ -1095,6 +1194,30 @@ fn sha256_hex(b: &[u8]) -> String {
 
 /// A credential's meta with the hash of its sealed value: the tag binds
 /// the two, so an older meta cannot be put back beside a newer value.
+/// A row whose tag does not bind it (`Db::stale_tags`).
+struct Stale {
+    table: &'static str,
+    key: String,
+    /// What its tag binds.
+    text: String,
+    /// A credential's sealed value.
+    sealed: Vec<u8>,
+    what: String,
+}
+
+impl Stale {
+    fn new(table: &'static str, key: String, text: String, sealed: Vec<u8>) -> Stale {
+        let what = format!("{table} {key}");
+        Stale {
+            table,
+            key,
+            text,
+            sealed,
+            what,
+        }
+    }
+}
+
 fn with_hash(meta: &str, sealed: &[u8]) -> String {
     format!("{meta}\n{}", sha256_hex(sealed))
 }

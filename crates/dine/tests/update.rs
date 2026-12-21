@@ -143,6 +143,20 @@ fn build(commit: &str, serial: u64) -> Build {
     }
 }
 
+/// Self-update installs only a build with a later serial than the running
+/// one. A running build with no serial (one built from source without it)
+/// cannot be ordered against a release, so it is never replaced on its own:
+/// "the newest release" may be older code than it.
+#[test]
+fn self_update_takes_only_a_later_serial() {
+    use dine::update::is_later;
+    assert!(is_later(&build("b", 13), &build("a", 12)));
+    assert!(!is_later(&build("b", 12), &build("a", 12)));
+    assert!(!is_later(&build("b", 11), &build("a", 12)));
+    assert!(!is_later(&build("a", 13), &build("a", 12)));
+    assert!(!is_later(&build("b", 13), &build("a", 0)));
+}
+
 fn claiming(machine: &str, since: u64) -> UpdateRecord {
     UpdateRecord {
         machine: machine.into(),
@@ -478,7 +492,7 @@ fn an_install_never_downgrades_silently_nor_onto_newer_state() {
     use dine::state_version::{BuildInfo, may_replace};
     let dir = scratch("install-check");
     let data = dir.join("data");
-    dine::state_version::record(&data).unwrap();
+    dine::state_version::record_bound(&data).unwrap();
     let now = dine::state_version::CURRENT;
     let build = |version: &str, serial: u64, state_version: u32| BuildInfo {
         commit: format!("c{serial}"),
@@ -512,12 +526,26 @@ fn an_install_never_downgrades_silently_nor_onto_newer_state() {
     )
     .unwrap_err();
     assert!(e.contains("downgrade"), "{e}");
-    // A build that reads only older state: refused, forced or not.
+    // A build that reads only older state: refused, forced or not. Bound
+    // data is such state for any build from before binding: it would
+    // rewrite rows without their tags, and they would no longer open.
     let blind = build("0.2.2", 14, now - 1);
     for forced in [false, true] {
         let e = may_replace(&blind, Some(&installed), &data, forced).unwrap_err();
         assert!(e.contains("would act on state it does not know"), "{e}");
     }
+    // Before binding (the window an update may still be undone in), a
+    // build from before binding may run on it; binding never goes back.
+    let unbound = dir.join("unbound");
+    dine::state_version::record(&unbound).unwrap();
+    let before_binding = build("0.2.1", 11, dine::state_version::MIGRATED);
+    assert_eq!(
+        may_replace(&before_binding, None, &unbound, false),
+        Ok(None)
+    );
+    dine::state_version::record_bound(&unbound).unwrap();
+    dine::state_version::record(&unbound).unwrap();
+    assert!(may_replace(&before_binding, None, &unbound, true).is_err());
 }
 
 #[test]
@@ -754,6 +782,12 @@ impl Machine {
             "repo": "o/r", "cred": "gh-releases", "api": api,
         });
         std::fs::write(data.join("update.json"), settings.to_string()).unwrap();
+        // It runs a release, recorded with its serial, so self-update can
+        // tell a newer one (a build with none is never replaced).
+        let first = serde_json::json!({
+            "installed": {"commit": "first", "serial": 1, "version": "0.2.1"},
+        });
+        std::fs::write(data.join(dine::update::STATE_FILE), first.to_string()).unwrap();
         let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
         let env = [
             ("HOME", home.display().to_string()),
