@@ -230,23 +230,21 @@ impl Db {
 
     fn check_key(&self) -> Result<()> {
         let c = self.conn.lock().unwrap();
-        let have: Option<Vec<u8>> = c
-            .query_row("SELECT sealed FROM key_check WHERE id = 1", [], |r| {
-                r.get(0)
-            })
-            .optional()?;
-        let bound = match have {
-            Some(s) => match self.open_sealed(&s, "key_check") {
-                Ok(v) if v == KEY_CHECK => false,
-                Ok(v) if v == KEY_CHECK_BOUND => true,
-                _ => return Err(DbError::WrongKey),
-            },
-            // A new database: bound from its first row.
-            None => {
-                let s = self.seal(KEY_CHECK_BOUND, "key_check");
-                c.execute("INSERT INTO key_check (id, sealed) VALUES (1, ?1)", [s])?;
-                true
-            }
+        // A new database is bound from its first row, kept by whichever
+        // opener comes first (two at once must not both insert it), then
+        // checked by every one.
+        let first = self.seal(KEY_CHECK_BOUND, "key_check");
+        c.execute(
+            "INSERT OR IGNORE INTO key_check (id, sealed) VALUES (1, ?1)",
+            [first],
+        )?;
+        let have: Vec<u8> = c.query_row("SELECT sealed FROM key_check WHERE id = 1", [], |r| {
+            r.get(0)
+        })?;
+        let bound = match self.open_sealed(&have, "key_check") {
+            Ok(v) if v == KEY_CHECK => false,
+            Ok(v) if v == KEY_CHECK_BOUND => true,
+            _ => return Err(DbError::WrongKey),
         };
         self.bound.store(bound, std::sync::atomic::Ordering::SeqCst);
         Ok(())

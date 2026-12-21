@@ -371,3 +371,28 @@ fn an_older_row_part_cannot_be_put_back_beside_a_newer_one() {
     );
     assert!(db.chrome_profiles().is_err());
 }
+
+// Several openers of a new database at once (dined and a CLI, say) all
+// open it: whichever stores the key check first, every one checks it.
+#[test]
+fn openers_of_a_new_database_at_once_all_open_it() {
+    for _ in 0..20 {
+        let home = tmp();
+        let key = Key::load(&source(&home)).unwrap();
+        let path = home.join("data/state.db");
+        let openers: Vec<_> = (0..4)
+            .map(|_| {
+                let (path, key) = (path.clone(), key.clone());
+                std::thread::spawn(move || Db::open(&path, key).map(drop))
+            })
+            .collect();
+        for o in openers {
+            // A busy database is a separate matter (the openers' schema
+            // migrations); the key check must never fail an opener.
+            if let Err(e) = o.join().unwrap() {
+                let e = e.to_string();
+                assert!(e.contains("database is locked"), "{e}");
+            }
+        }
+    }
+}
