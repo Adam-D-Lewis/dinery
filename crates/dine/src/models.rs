@@ -4,7 +4,9 @@
 //! stored credential a model needs, and the Pi config that reaches it.
 
 use crate::vault::Credential;
-use dine_proto::models::{ModelEntry, ProviderApi, ProviderInfo, ProviderSource, split};
+use dine_proto::models::{
+    ModelEntry, ProviderApi, ProviderDraft, ProviderInfo, ProviderSource, split,
+};
 use serde_json::{Map, Value, json};
 
 /// A provider dine knows, with a credential preset for its key.
@@ -343,6 +345,191 @@ pub fn credential_for(
             )
         }
     }
+}
+
+/// Refuses a provider that could not work or would shadow a built-in one.
+pub fn check_draft(d: &ProviderDraft) -> Result<(), String> {
+    let ok_id = !d.id.is_empty()
+        && d.id.len() <= 40
+        && d.id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    if !ok_id {
+        return Err(format!(
+            "{:?} is not a provider id: use a-z, 0-9 and -, up to 40",
+            d.id
+        ));
+    }
+    if builtin(&d.id).is_some() {
+        return Err(format!("{} is built in; give yours another id", d.id));
+    }
+    let scheme_ok = d.base_url.starts_with("https://") || d.base_url.starts_with("http://");
+    if !scheme_ok || url_host(&d.base_url).is_none() || url_port(&d.base_url).is_none() {
+        return Err(format!(
+            "{} is not an http:// or https:// base URL",
+            d.base_url
+        ));
+    }
+    if d.models.is_empty() {
+        return Err("a provider needs at least one model: fetch them or type them".into());
+    }
+    for m in &d.models {
+        if m.id.trim().is_empty() || m.id.len() > 200 || m.id.chars().any(char::is_whitespace) {
+            return Err(format!("{:?} is not a model id", m.id));
+        }
+    }
+    if let Some(env) = &d.env
+        && key_env(Some(&format!("${env}"))).is_none()
+    {
+        return Err(format!("{env:?} is not a variable name"));
+    }
+    Ok(())
+}
+
+/// The stored credential holding `env` that may go to `base_url`: refused,
+/// naming its hosts, when the base URL is not one of them, so a provider
+/// can never be pointed elsewhere with another service's key.
+pub fn key_for<'a>(
+    env: &str,
+    base_url: &str,
+    creds: &'a [Credential],
+) -> Result<&'a Credential, String> {
+    let host = url_host(base_url).ok_or_else(|| format!("{base_url} has no host"))?;
+    let holding: Vec<&Credential> = creds.iter().filter(|c| c.env == env).collect();
+    if holding.is_empty() {
+        return Err(format!("no stored credential holds {env}; add one first"));
+    }
+    holding
+        .iter()
+        .find(|c| c.hosts.iter().any(|h| covers(h, &host)))
+        .copied()
+        .ok_or_else(|| {
+            let c = holding[0];
+            format!(
+                "the credential {} is sent only to {}; {host} is not one of its hosts",
+                c.name,
+                c.hosts.join(", ")
+            )
+        })
+}
+
+fn root_of(pi_models: Option<&str>) -> Result<Value, String> {
+    match pi_models {
+        None => Ok(json!({"providers": {}})),
+        Some(t) => {
+            let mut v: Value =
+                serde_json::from_str(t).map_err(|e| format!("Pi models.json is not JSON: {e}"))?;
+            if !v.get("providers").is_some_and(Value::is_object) {
+                v["providers"] = json!({});
+            }
+            Ok(v)
+        }
+    }
+}
+
+/// The fleet's Pi models.json with provider `d` added or changed. What the
+/// file already says of it (compatibility settings, a model's context) is
+/// kept unless `d` says otherwise; every other provider is left alone.
+pub fn with_provider(pi_models: Option<&str>, d: &ProviderDraft) -> Result<String, String> {
+    check_draft(d)?;
+    let mut root = root_of(pi_models)?;
+    let providers = root["providers"].as_object_mut().expect("an object");
+    let mut e = providers
+        .remove(&d.id)
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    if !d.name.trim().is_empty() {
+        e["name"] = d.name.trim().into();
+    }
+    e["baseUrl"] = d.base_url.clone().into();
+    e["api"] = match d.api {
+        ProviderApi::Anthropic => "anthropic-messages",
+        ProviderApi::Google => "google-generative-ai",
+        ProviderApi::OpenAi => "openai-completions",
+    }
+    .into();
+    match &d.env {
+        Some(env) => e["apiKey"] = format!("${env}").into(),
+        None if e.get("apiKey").is_none() => e["apiKey"] = "none".into(),
+        None => {}
+    }
+    let before: Vec<Value> = e["models"].as_array().cloned().unwrap_or_default();
+    let models: Vec<Value> = d
+        .models
+        .iter()
+        .map(|m| {
+            let mut v = before
+                .iter()
+                .find(|b| b["id"] == m.id.as_str())
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            v["id"] = m.id.clone().into();
+            if m.name != m.id && !m.name.is_empty() {
+                v["name"] = m.name.clone().into();
+            }
+            if let Some(c) = m.context {
+                v["contextWindow"] = c.into();
+            }
+            v
+        })
+        .collect();
+    e["models"] = Value::Array(models);
+    providers.insert(d.id.clone(), e);
+    Ok(format!("{root:#}"))
+}
+
+/// The fleet's Pi models.json without provider `id`; refused while the
+/// fleet's default model is one of its.
+pub fn without_provider(
+    pi_models: Option<&str>,
+    id: &str,
+    default_model: Option<&str>,
+) -> Result<Option<String>, String> {
+    if default_model.and_then(split).is_some_and(|(p, _)| p == id) {
+        return Err(format!(
+            "{id} serves the fleet's default model; choose another default first"
+        ));
+    }
+    let mut root = root_of(pi_models)?;
+    let providers = root["providers"].as_object_mut().expect("an object");
+    if providers.remove(id).is_none() {
+        return Err(format!("there is no provider {id} of yours"));
+    }
+    Ok(Some(format!("{root:#}")))
+}
+
+/// The models of an OpenAI-compatible `GET /models` answer (`{"data":
+/// [{"id": ...}]}`), with a context window where the provider gives one.
+pub fn listed_models(body: &[u8]) -> Result<Vec<ModelEntry>, String> {
+    let v: Value =
+        serde_json::from_slice(body).map_err(|e| format!("its /models is not JSON: {e}"))?;
+    let data = v
+        .get("data")
+        .or_else(|| v.get("models"))
+        .and_then(Value::as_array)
+        .ok_or("its /models has no list of models")?;
+    let mut out: Vec<ModelEntry> = data
+        .iter()
+        .filter_map(|m| {
+            let id = m.get("id").and_then(Value::as_str)?.trim();
+            (!id.is_empty() && id.len() <= 200 && !id.contains(char::is_whitespace)).then(|| {
+                ModelEntry {
+                    id: id.to_owned(),
+                    name: id.to_owned(),
+                    context: m
+                        .get("context_length")
+                        .or_else(|| m.get("context_window"))
+                        .and_then(Value::as_u64),
+                    reasoning: false,
+                    images: false,
+                }
+            })
+        })
+        .take(2000)
+        .collect();
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out.dedup_by(|a, b| a.id == b.id);
+    Ok(out)
 }
 
 /// The sandbox's Pi models.json `now` with what `models` need added, when

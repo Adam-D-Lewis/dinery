@@ -110,6 +110,10 @@ fn role_allows(role: Role, r: &Request) -> bool {
             | RenameMachine { .. }
             // What every sandbox on the machine may reach and run: shared.
             | MachineSettingsSet { .. }
+            // The fleet's providers, kept with Pi's models: the same.
+            | ProviderSave { .. }
+            | ProviderDelete { .. }
+            | ProviderModels { .. }
             // The OAuth client every connection on the machine uses.
             | ConnectorClientSet { .. }
             // The fleet's one GitHub App, and where it is installed.
@@ -462,6 +466,9 @@ pub fn authorize(p: &Principal, r: &Request, now: u64) -> bool {
             // they may reach on TCP 443.
             | MachineSettingsGet
             | MachineSettingsSet { .. }
+            | ProviderSave { .. }
+            | ProviderDelete { .. }
+            | ProviderModels { .. }
             // Only proposes: it starts nothing, and uses a model the asker
             // could already start an agent with.
             | Propose { .. }

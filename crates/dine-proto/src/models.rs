@@ -67,6 +67,23 @@ pub struct ProviderInfo {
     pub models: Vec<ModelEntry>,
 }
 
+/// A provider the owner adds or changes (Settings > Providers, `dine
+/// provider add`): kept in the fleet's Pi models.json with the others.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderDraft {
+    /// The first half of its models' names: a-z, 0-9 and -.
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    pub api: ProviderApi,
+    pub base_url: String,
+    /// The variable of the stored credential its requests carry; none for
+    /// a server that needs no key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<String>,
+    pub models: Vec<ModelEntry>,
+}
+
 /// `provider/model`, split at the first `/`. None for a bare model name
 /// (`claude-sonnet-5-5`), which the agent's own flag takes as it is.
 pub fn split(model: &str) -> Option<(&str, &str)> {

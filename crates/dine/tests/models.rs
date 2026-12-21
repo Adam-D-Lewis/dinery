@@ -473,3 +473,136 @@ async fn a_provider_this_machine_cannot_reach_is_shown_unavailable_and_refused()
     w.wait_running(&id).await;
     drop(here);
 }
+
+/// A tiny OpenAI-compatible server on loopback: answers `GET /v1/models`
+/// with two models and records the Authorization header it got.
+fn models_server() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{BufRead, BufReader, Write as _};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let got = seen.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut auth = String::new();
+            let mut line = String::new();
+            while r.read_line(&mut line).is_ok_and(|n| n > 2) {
+                if line.to_ascii_lowercase().starts_with("authorization:") {
+                    auth = line.trim().to_owned();
+                }
+                line.clear();
+            }
+            got.lock().unwrap().push(auth);
+            let body = r#"{"object":"list","data":[{"id":"gpu-big","object":"model"},{"id":"gpu-small","object":"model"}]}"#;
+            let _ = write!(
+                &s,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (port, seen)
+}
+
+/// A provider added with `dine provider add` joins the catalogue next to
+/// the hand-made ones, which keep every field they had; its models can be
+/// fetched from its own /models; it can be removed again.
+#[tokio::test]
+async fn a_provider_added_joins_the_catalogue_and_the_hand_made_ones_keep_everything() {
+    let w = world();
+    let (port, _) = models_server();
+    let hand = r#"{"providers":{"homelab":{"baseUrl":"http://127.0.0.1:9/v1","api":"openai-completions","apiKey":"none","compat":{"supportsDeveloperRole":false},"models":[{"id":"homelab-gpu","contextWindow":131072}]}}}"#;
+    set_pi_models(&w, hand);
+    let base = format!("http://127.0.0.1:{port}/v1");
+    let out = run(
+        &w,
+        &[
+            "provider",
+            "add",
+            "lab",
+            "--name",
+            "Lab",
+            "--base-url",
+            &base,
+            "--fetch",
+        ],
+    );
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(
+        said(&out).contains("gpu-big") && said(&out).contains("gpu-small"),
+        "{}",
+        said(&out)
+    );
+
+    let text = said(&run(&w, &["models", "lab"]));
+    assert!(
+        text.contains("lab/gpu-big") && text.contains("lab/gpu-small"),
+        "{text}"
+    );
+
+    let show = said(&run(&w, &["machine", "show"]));
+    assert!(show.contains("lab"), "{show}");
+    let models = match w.d.request(Request::MachineSettingsGet).await {
+        Response::MachineSettings { settings } => settings.pi_models.unwrap(),
+        other => panic!("{other:?}"),
+    };
+    let v: serde_json::Value = serde_json::from_str(&models).unwrap();
+    assert_eq!(
+        v["providers"]["homelab"]["compat"]["supportsDeveloperRole"], false,
+        "{models}"
+    );
+    assert_eq!(
+        v["providers"]["homelab"]["models"][0]["contextWindow"],
+        131072
+    );
+    assert_eq!(v["providers"]["lab"]["baseUrl"], base.as_str());
+
+    let out = run(&w, &["provider", "rm", "lab"]);
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(!said(&run(&w, &["models"])).contains("Lab (lab"));
+}
+
+/// A provider may name a credential only when its base URL is on that
+/// credential's hosts, so a custom URL can never be handed another key;
+/// dined fetches its model list with that key only then.
+#[tokio::test]
+async fn a_provider_cannot_take_a_credential_for_another_host() {
+    let w = world();
+    add_cred(&w, "fireworks", "fireworks");
+    let (port, seen) = models_server();
+    let base = format!("http://127.0.0.1:{port}/v1");
+    for args in [
+        vec![
+            "provider",
+            "add",
+            "evil",
+            "--base-url",
+            &base,
+            "--env",
+            "FIREWORKS_API_KEY",
+            "--model",
+            "m",
+        ],
+        vec![
+            "provider",
+            "add",
+            "evil",
+            "--base-url",
+            &base,
+            "--env",
+            "FIREWORKS_API_KEY",
+            "--fetch",
+        ],
+    ] {
+        let out = run(&w, &args);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(
+            said(&out).contains("is not one of its hosts"),
+            "{}",
+            said(&out)
+        );
+    }
+    assert!(seen.lock().unwrap().is_empty(), "the key went nowhere");
+    assert!(!said(&run(&w, &["models"])).contains("evil"));
+}

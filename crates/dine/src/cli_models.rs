@@ -144,3 +144,116 @@ pub async fn model(c: Client, cmd: ModelCmd) -> anyhow::Result<()> {
         other => anyhow::bail!("unexpected answer: {other:?}"),
     }
 }
+
+#[derive(clap::Subcommand)]
+pub enum ProviderCmd {
+    /// Add one of your providers (or change it): an OpenAI-compatible or
+    /// Anthropic-compatible server, kept in the fleet's Pi models.json.
+    Add {
+        /// The first half of its models' names: a-z, 0-9 and -.
+        id: String,
+        #[arg(long, default_value = "")]
+        name: String,
+        /// Like https://llm.example.com/v1.
+        #[arg(long)]
+        base_url: String,
+        /// `openai` (the default) or `anthropic`.
+        #[arg(long, default_value = "openai")]
+        api: String,
+        /// The variable of the stored credential its requests carry; its
+        /// hosts must include the base URL's. Without it: no key.
+        #[arg(long)]
+        env: Option<String>,
+        /// A model it serves. Repeat for more.
+        #[arg(long = "model")]
+        models: Vec<String>,
+        /// Also take every model its GET /models lists.
+        #[arg(long)]
+        fetch: bool,
+    },
+    /// Remove one of your providers.
+    Rm { id: String },
+}
+
+fn settings_or_fail(r: Response) -> anyhow::Result<()> {
+    match r {
+        Response::MachineSettings { .. } => Ok(()),
+        Response::Error { message } => anyhow::bail!(message),
+        other => anyhow::bail!("unexpected answer: {other:?}"),
+    }
+}
+
+pub async fn provider(
+    connect: impl AsyncFn() -> anyhow::Result<Client>,
+    cmd: ProviderCmd,
+) -> anyhow::Result<()> {
+    match cmd {
+        ProviderCmd::Rm { id } => {
+            settings_or_fail(
+                connect()
+                    .await?
+                    .request(&Request::ProviderDelete { id: id.clone() })
+                    .await?,
+            )?;
+            println!("{id} is no longer one of your providers");
+        }
+        ProviderCmd::Add {
+            id,
+            name,
+            base_url,
+            api,
+            env,
+            models,
+            fetch,
+        } => {
+            let api = match api.as_str() {
+                "openai" => dine_proto::models::ProviderApi::OpenAi,
+                "anthropic" => dine_proto::models::ProviderApi::Anthropic,
+                other => anyhow::bail!("--api takes openai or anthropic, not {other}"),
+            };
+            let mut list: Vec<dine_proto::models::ModelEntry> = models
+                .iter()
+                .map(|m| dine_proto::models::ModelEntry {
+                    id: m.clone(),
+                    name: m.clone(),
+                    context: None,
+                    reasoning: false,
+                    images: false,
+                })
+                .collect();
+            if fetch {
+                let req = Request::ProviderModels {
+                    base_url: base_url.clone(),
+                    env: env.clone(),
+                };
+                match connect().await?.request(&req).await? {
+                    Response::ProviderModels { models } => {
+                        for m in models {
+                            if !list.iter().any(|x| x.id == m.id) {
+                                list.push(m);
+                            }
+                        }
+                    }
+                    Response::Error { message } => anyhow::bail!(message),
+                    other => anyhow::bail!("unexpected answer: {other:?}"),
+                }
+            }
+            let req = Request::ProviderSave {
+                provider: dine_proto::models::ProviderDraft {
+                    id: id.clone(),
+                    name,
+                    api,
+                    base_url,
+                    env,
+                    models: list.clone(),
+                },
+            };
+            settings_or_fail(connect().await?.request(&req).await?)?;
+            println!("{id}: {} models", list.len());
+            for m in &list {
+                println!("  {id}/{}", m.id);
+            }
+        }
+    }
+    Ok(())
+}

@@ -1957,6 +1957,25 @@ pub enum Request {
     /// (docs/design/models.md): every provider, its models, the harnesses
     /// that run them and the asker's credentials that fit.
     Models,
+    /// Adds or changes one of the owner's providers in the fleet's Pi
+    /// models.json, keeping everything else in it. Answered with
+    /// `MachineSettings`.
+    ProviderSave {
+        provider: models::ProviderDraft,
+    },
+    /// Removes one of the owner's providers. Answered with `MachineSettings`.
+    ProviderDelete {
+        id: String,
+    },
+    /// A provider's models, read from its `GET {base_url}/models`, with the
+    /// stored credential holding `env` when one is named (only when the
+    /// base URL is on that credential's hosts). Answered with
+    /// `ProviderModels`.
+    ProviderModels {
+        base_url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        env: Option<String>,
+    },
     /// Every schedule of the fleet that is not deleted, with its recent runs.
     ScheduleList,
     /// Creates a schedule, or edits the one with that id. The machine that
@@ -3213,6 +3232,9 @@ pub enum Response {
     },
     Presets {
         presets: Vec<PresetInfo>,
+    },
+    ProviderModels {
+        models: Vec<models::ModelEntry>,
     },
     Models {
         providers: Vec<models::ProviderInfo>,

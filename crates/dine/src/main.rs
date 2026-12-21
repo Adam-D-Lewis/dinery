@@ -177,6 +177,11 @@ enum Cmd {
     Attach { agent: AgentId },
     /// Stop one agent; its sandbox and other agents keep running.
     Kill { agent: AgentId },
+    /// Your own model providers (docs/design/models.md): add or remove one.
+    Provider {
+        #[command(subcommand)]
+        cmd: cli_models::ProviderCmd,
+    },
     /// Change a running agent's model in place: it restarts on its own
     /// conversation with the new one (docs/design/models.md).
     Model {
@@ -1150,6 +1155,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Cmd::Screen { agent, lines } => cli_messages::screen(&paths, agent, lines).await?,
         Cmd::Interrupt { agent } => cli_messages::interrupt(&paths, agent).await?,
         Cmd::Model { cmd } => cli_models::model(connect().await?, cmd).await?,
+        Cmd::Provider { cmd } => cli_models::provider(async || connect().await, cmd).await?,
         Cmd::Kill { agent } => ok(connect()
             .await?
             .request(&Request::StopAgent { agent })

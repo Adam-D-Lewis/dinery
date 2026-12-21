@@ -128,7 +128,7 @@ Nested types not listed here (schedules, agent definitions, voice, calls, notifi
 ### Roles (`role_allows`)
 
 - **owner**: everything LanOpen may send. Editing who may sign in (`profile_update` with `set_user` or `remove_user`) is for this role only.
-- **member**: everything LanOpen may send except what is shared by everyone: `revoke`, `rename_machine`, `machine_settings_set`, the OAuth clients and GitHub App (`connector_client_set`, `connector_client_rename`, `connector_client_remove`, `github_app_begin`, `github_installed`), Connect AWS (`aws_connect_begin`, `aws_connect_status`, `aws_template_set`), calling settings (`call_limits_set`, `call_connect`, `call_disconnect`), mail (`smtp_set`, `smtp_test`), `voice_set`, updates (`update_set`, `update_pause`, `update_now`) and `conflict_dismiss`. In `profile_update` a member may only send the changes about themselves: `set_identity`, `remove_identity`, `set_github`, `set_terminal`, `put_files`, `put_blobs`, `remove_file`, `learn`, `set_plugins`, `share`, `unshare`, `in_shared`.
+- **member**: everything LanOpen may send except what is shared by everyone: `revoke`, `rename_machine`, `machine_settings_set`, `provider_save`, `provider_delete`, `provider_models`, the OAuth clients and GitHub App (`connector_client_set`, `connector_client_rename`, `connector_client_remove`, `github_app_begin`, `github_installed`), Connect AWS (`aws_connect_begin`, `aws_connect_status`, `aws_template_set`), calling settings (`call_limits_set`, `call_connect`, `call_disconnect`), mail (`smtp_set`, `smtp_test`), `voice_set`, updates (`update_set`, `update_pause`, `update_now`) and `conflict_dismiss`. In `profile_update` a member may only send the changes about themselves: `set_identity`, `remove_identity`, `set_github`, `set_terminal`, `put_files`, `put_blobs`, `remove_file`, `learn`, `set_plugins`, `share`, `unshare`, `in_shared`.
 - **viewer**: reads only. Allowed: `list`, `watch`, `messages`, `fleet`, `me`, `voice_get`, `voice_voices`, `voice_preview`, `voice_prefs_set`, `avatar`, `user_avatar`, `changes`, `diff`, `profile_get`, `profile_blob`, `cred_list`, `ssh_use_list`, `connector_list`, `chrome_profile_list`, `machine_settings_get`, `update_status`, `presets`, `models`, `web_config`, `push_key`, `schedule_list`, `agent_def_list`, `vitals`, `notify_get`, `notify_set`, `inbox`, `inbox_read`, `artifact_list`, `artifact_get`, `artifact_read`, `call_list`, `conflict_list`, `control_plane_status`. Not `attach` or `screen`: a viewer cannot see a terminal.
 
 ### Member scope
@@ -230,6 +230,9 @@ Fields: `name: type`. `?` marks a field that may be left out (it has a default o
 | `prepare` | none | `ok` (when the base image is built) | edit | `dine setup` |
 | `presets` | none | `presets {presets}` | all | `dine presets` |
 | `models` | none | `models {providers, default_model}` | all | `dine models [FILTER]` |
+| `provider_save` | `provider {id, name, api, base_url, env?, models}` | `machine_settings {settings}` | shared | `dine provider add ID --base-url URL [--env VAR] [--model M]... [--fetch]` |
+| `provider_delete` | `id` | `machine_settings {settings}` | shared | `dine provider rm ID` |
+| `provider_models` | `base_url`, `env?` | `provider_models {models}` | shared | `dine provider add ... --fetch` |
 | `propose` | `text`, `catalog: ProposeCatalog` | `proposal {action, model}` | edit | |
 
 `screen` returns the agent's status and the last `lines` lines of its terminal as plain text (at most 2000 lines and 256 KiB). It types nothing. It does not start a paused sandbox, and a stopped sandbox gives an empty `text`.

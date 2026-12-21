@@ -73,25 +73,26 @@ A provider on a LAN (the owner's `homelab`, `https://llama.london.iakte.ch/v1`) 
 
 ## Migration
 
-The owner's hand-made fleet setting (Pi `models.json` with providers `homelab` and `fireworks`, default `homelab/homelab-gpu`) keeps working unchanged: it is read into the catalogue as it is, every provider labelled "from Pi models.json", and still written into new Pi sandboxes exactly as before. Nothing is rewritten on start (rule 6 of docs/design/grants.md).
+The owner's hand-made fleet setting (Pi `models.json` with providers `homelab` and `fireworks`, default `homelab/homelab-gpu`) is kept as it is and is read as the catalogue's own providers: each appears in `dine models`, the app's pickers and Settings > Providers, labelled "from Pi models.json", with every field it had. Providers the owner adds from the app or with `dine provider add` are written into that same fleet document, beside the hand-made ones, through the same fleet setting (`SetPi`), so there is one store and no conversion step that could drop a field (`compat`, a model's context window). Changing a provider keeps whatever its entry says that the form does not show. Nothing is rewritten on start (rule 6 of docs/design/grants.md). The default model stays the fleet default.
 
-Moving it into providers is one explicit action: Settings > Providers shows "2 providers come from the Pi models.json set by hand: homelab, fireworks" with a button, and `dine provider import-pi` does the same. Each becomes a provider record that keeps its whole original JSON entry (so Pi gets the same config), the Pi file keeps only what was not moved, and the import is recorded in the provider list ("moved from Pi models.json on DATE"). The default model stays as the fleet default.
+A hand-made entry for a built-in provider (the owner's `fireworks`) adds its models to the built-in list and may change its base URL, but never which credential the provider takes: that stays the provider's own variable, so a hand edit cannot point Fireworks at another service's key.
 
 ## API
 
 - `Request::Models` → `Response::Models { providers, default_model }`: each provider with its kind, base URL host, credential variable, fitting stored credentials, source and availability here; each model with its id, name, context window, and the harnesses that run it.
 - `Request::New` keeps `model` (`StartTune`); with no harness named (`agent.harness` absent) the model picks it.
 - `Request::SetModel { agent, model, credentials, restart_as }`.
-- `Request::ProviderSave { provider }`, `Request::ProviderDelete { name }`, `Request::ProviderModels { base_url, credential }` (fetch a list for the form), `Request::ProviderImportPi`.
+- `Request::ProviderSave { provider }`, `Request::ProviderDelete { id }`, `Request::ProviderModels { base_url, env }` (a provider's `GET /models`, with the credential holding `env` only when the base URL is on its hosts; no redirects are followed).
+- Inside a sandbox: `SandboxRequest::Models`, `SandboxRequest::New { model }`, `SandboxRequest::SetModel` (never a grant; a child gets a model only when its credential is among the owner's defaults, else `dine ask --new --model`).
 
 ## Slices
 
-Each is pushed when its tests pass; UI pieces stay behind the `models` flag until the picker is complete.
+Each was pushed when its tests passed; each was complete on its own, so no flag was needed.
 
-1. Catalogue, Fireworks preset, `dine models`, `dine new --model` picks and checks the harness, grants the fitting credential, refuses a missing one, writes Pi's provider config.
-2. `Request::Models` and the app's model picker in New agent.
-3. `dine model set` and `Request::SetModel`; switchers in the agent and chat headers.
-4. Providers: Settings > Providers, `dine provider`, import from Pi models.json.
-5. Reachability checks for LAN providers.
-6. Orchestrator: list models, start and switch on any of them.
-7. Workflows and schedules carry the model through the same checks.
+1. Done: catalogue, Fireworks preset, `dine models`, `dine new --model` picks and checks the harness, grants the fitting credential, refuses a missing one, writes Pi's provider config.
+2. Done: `Request::Models` and the app's model picker in New agent and the workflow editor.
+3. Done: `dine model set` and `Request::SetModel`; switchers in the agent and chat headers.
+4. Done: `dine provider add|rm` and the provider requests; Settings > Providers in the app.
+5. Done: reachability of the owner's providers from the machine asked.
+6. Done: inside a sandbox (the orchestrator, agents that may start agents): `dine models`, `dine new --model`, `dine model set`, `dine ask --new --model`.
+7. Not done: restarting an agent in another harness with its conversation carried over (`--restart-as`); the switcher says which agent runs the model and points to New agent instead. Reaching a LAN provider through another machine.

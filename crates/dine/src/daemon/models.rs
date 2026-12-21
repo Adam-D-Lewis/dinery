@@ -179,3 +179,90 @@ impl Daemon {
         Ok(known.into_iter().filter(|c| scope.sees(&c.name)).collect())
     }
 }
+
+/// The most of a provider's model list dined reads.
+const MAX_LIST_BYTES: usize = 2 * 1024 * 1024;
+
+impl Daemon {
+    /// `Request::ProviderSave`: one of the owner's providers, kept in the
+    /// fleet's Pi models.json with everything else in it.
+    pub(super) async fn provider_save(
+        self: &std::sync::Arc<Self>,
+        p: &Principal,
+        d: dine_proto::models::ProviderDraft,
+    ) -> anyhow::Result<Response> {
+        crate::models::check_draft(&d).map_err(anyhow::Error::msg)?;
+        if let Some(env) = &d.env {
+            let mine = self.mine(p).await?;
+            crate::models::key_for(env, &d.base_url, &mine).map_err(anyhow::Error::msg)?;
+        }
+        let mut s = self.machine_settings();
+        s.pi_models = Some(
+            crate::models::with_provider(s.pi_models.as_deref(), &d).map_err(anyhow::Error::msg)?,
+        );
+        self.set_machine_settings(s, p).await
+    }
+
+    /// `Request::ProviderDelete`.
+    pub(super) async fn provider_delete(
+        self: &std::sync::Arc<Self>,
+        p: &Principal,
+        id: &str,
+    ) -> anyhow::Result<Response> {
+        let mut s = self.machine_settings();
+        s.pi_models = crate::models::without_provider(
+            s.pi_models.as_deref(),
+            id,
+            s.pi_default_model.as_deref(),
+        )
+        .map_err(anyhow::Error::msg)?;
+        self.set_machine_settings(s, p).await
+    }
+
+    /// `Request::ProviderModels`: `GET {base_url}/models`, with the stored
+    /// credential holding `env` only when the base URL is on its hosts.
+    pub(super) async fn provider_models(
+        &self,
+        p: &Principal,
+        base_url: &str,
+        env: Option<&str>,
+    ) -> anyhow::Result<Response> {
+        let base = base_url.trim().trim_end_matches('/');
+        let ok = (base.starts_with("https://") || base.starts_with("http://"))
+            && crate::models::url_host(base).is_some();
+        anyhow::ensure!(ok, "{base} is not an http:// or https:// base URL");
+        let client = crate::push::http_client()?;
+        let mut req = client.get(format!("{base}/models"));
+        if let Some(env) = env {
+            let mine = self.mine(p).await?;
+            let c = crate::models::key_for(env, base, &mine).map_err(anyhow::Error::msg)?;
+            let header = c.headers.first().map_or("Authorization", String::as_str);
+            req = match header.eq_ignore_ascii_case("authorization") {
+                true => req.bearer_auth(&c.value),
+                false => req.header(header, &c.value),
+            };
+        }
+        let r = req
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("{base}/models did not answer: {e}"))?;
+        anyhow::ensure!(
+            r.status().is_success(),
+            "{base}/models answered {}",
+            r.status()
+        );
+        anyhow::ensure!(
+            r.content_length()
+                .is_none_or(|n| n as usize <= MAX_LIST_BYTES),
+            "{base}/models sent more than 2 MB"
+        );
+        let body = r.bytes().await?;
+        anyhow::ensure!(
+            body.len() <= MAX_LIST_BYTES,
+            "{base}/models sent more than 2 MB"
+        );
+        Ok(Response::ProviderModels {
+            models: crate::models::listed_models(&body).map_err(anyhow::Error::msg)?,
+        })
+    }
+}

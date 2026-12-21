@@ -1426,6 +1426,11 @@ impl Daemon {
                 presets: crate::presets::infos(),
             },
             Request::Models => self.models(p).await?,
+            Request::ProviderSave { provider } => self.provider_save(p, provider).await?,
+            Request::ProviderDelete { id } => self.provider_delete(p, &id).await?,
+            Request::ProviderModels { base_url, env } => {
+                self.provider_models(p, &base_url, env.as_deref()).await?
+            }
             Request::PushSubscribe {
                 endpoint,
                 p256dh,
