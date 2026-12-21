@@ -25,9 +25,9 @@ test("the last use says when, on which machine, and how it got there", () => {
 	assert.equal(line("relay"), "Last used 3 min ago on studio, through the relay");
 	assert.equal(line("lan"), "Last used 3 min ago on studio, through the local network");
 	assert.equal(line("direct"), "Last used 3 min ago on studio, directly");
-	assert.equal(line("local"), "Last used 3 min ago on studio, from its own CLI");
+	assert.equal(line("local"), "Last used 3 min ago, from studio's CLI");
 	assert.equal(line("relay", "m-gone"), "Last used 3 min ago, through the relay");
-	assert.equal(line("local", "m-gone"), "Last used 3 min ago, from the machine's own CLI");
+	assert.equal(line("local", "m-gone"), "Last used 3 min ago, from the machine's CLI");
 	assert.equal(lastUsedLine({ at_ms: NOW - 10_000, machine: "m-studio", via: "relay" }, names, NOW), "Last used just now on studio, through the relay");
 	assert.equal(lastUsedLine(undefined, names, NOW), "Never used");
 });
@@ -39,5 +39,5 @@ test("the most recently used come first, then those never used, by name", () => 
 });
 
 test("the machine's name is a part of its own, so it can be kept from breaking at a hyphen", () => {
-	assert.deepEqual(lastUsedParts({ at_ms: NOW - 3 * MIN, machine: "m-cloud", via: "direct" }, () => "cloud-vm", NOW), { when: "Last used 3 min ago", on: "cloud-vm", how: ", directly" });
+	assert.deepEqual(lastUsedParts({ at_ms: NOW - 3 * MIN, machine: "m-cloud", via: "direct" }, () => "cloud-vm", NOW), { when: "Last used 3 min ago", before: " on ", on: "cloud-vm", after: ", directly" });
 });

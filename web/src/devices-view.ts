@@ -19,20 +19,22 @@ export function deviceKind(d: Pick<DeviceInfo, "name" | "gateway">): DeviceKind 
 
 const HOW: Record<Exclude<Via, "local">, string> = { relay: ", through the relay", lan: ", through the local network", direct: ", directly" };
 
-/** How the request got there; the CLI at the machine, signed in as a device, is "from its own CLI". */
-const how = (via: Via, on: string | null) => (via === "local" ? (on ? ", from its own CLI" : ", from the machine's own CLI") : (HOW[via] ?? ""));
-
-/** A last use in parts: "Last used 3 min ago", the machine's name (null when not known) and ", through the relay". */
-export function lastUsedParts(u: LastUsed, machineName: (id: string) => string | null, now = Date.now()): { when: string; on: string | null; how: string } {
+/**
+ * A last use in parts: "Last used 3 min ago", then `before` the machine's name (null when not known) and `after` it:
+ * " on " studio ", through the relay"; the CLI at the machine, signed in as a device, ", from " studio "'s CLI".
+ */
+export function lastUsedParts(u: LastUsed, machineName: (id: string) => string | null, now = Date.now()): { when: string; before: string; on: string | null; after: string } {
+	const when = `Last used ${ago(u.at_ms / 1000, now / 1000)}`;
 	const on = machineName(u.machine);
-	return { when: `Last used ${ago(u.at_ms / 1000, now / 1000)}`, on, how: how(u.via, on) };
+	if (u.via === "local") return on ? { when, before: ", from ", on, after: "'s CLI" } : { when, before: "", on, after: ", from the machine's CLI" };
+	return { when, before: on ? " on " : "", on, after: HOW[u.via] ?? "" };
 }
 
 /** "Last used 3 min ago on studio, through the relay", or "Never used". `machineName` names a machine by its id. */
 export function lastUsedLine(u: LastUsed | undefined, machineName: (id: string) => string | null, now = Date.now()): string {
 	if (!u) return "Never used";
 	const p = lastUsedParts(u, machineName, now);
-	return `${p.when}${p.on ? ` on ${p.on}` : ""}${p.how}`;
+	return `${p.when}${p.before}${p.on ?? ""}${p.after}`;
 }
 
 /** The most recently used first; those never used after, by name. */

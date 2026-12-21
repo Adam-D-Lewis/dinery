@@ -271,17 +271,13 @@ function UsedLine({ used, machineName }: { used: LastUsed | undefined; machineNa
 }
 
 /** A last use's words, the machine's name kept whole (never broken at its hyphen). */
-function Parts({ when, on, how }: { when: string; on: string | null; how: string }) {
+function Parts({ when, before, on, after }: { when: string; before: string; on: string | null; after: string }) {
 	return (
 		<>
 			{when}
-			{on && (
-				<>
-					{" on "}
-					<span class="used-on">{on}</span>
-				</>
-			)}
-			{how}
+			{before}
+			{on && <span class="used-on">{on}</span>}
+			{after}
 		</>
 	);
 }
