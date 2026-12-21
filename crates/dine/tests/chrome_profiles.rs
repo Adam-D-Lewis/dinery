@@ -1351,3 +1351,83 @@ fn a_sandbox_workflow_and_request_kept_with_one_profile_read_back_as_a_list_of_i
         "{req:?}"
     );
 }
+
+/// A guest writes its Chrome's `Cookies` database, and dine reads it on
+/// the host at every stop and idle pause. One built to make that reading
+/// run or allocate without bound is refused at once, whatever it hides
+/// behind the `cookies` name; a database as Chrome writes it still reads.
+#[test]
+fn guest_cookie_view_is_refused() {
+    use dine::chrome_profile::{Archive, ArchiveError};
+    let hostile = [
+        (
+            "cookies a view over a recursive query: a million rows from a few KiB",
+            "DROP TABLE cookies;
+             CREATE VIEW cookies AS WITH RECURSIVE n(i) AS
+               (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 1000000)
+             SELECT i AS creation_utc, 'example.com' AS host_key, 'sid' AS name,
+               'x' AS value, x'' AS encrypted_value, '/' AS path, 0 AS expires_utc FROM n;",
+        ),
+        (
+            "meta a view",
+            "DROP TABLE meta;
+             CREATE VIEW meta AS SELECT 'version' AS key, '24' AS value;",
+        ),
+        (
+            "a trigger that runs when dine empties the table",
+            "CREATE TRIGGER spin BEFORE DELETE ON cookies BEGIN
+               SELECT count(*) FROM (WITH RECURSIVE n(i) AS
+                 (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 30000000) SELECT i FROM n);
+             END;",
+        ),
+        (
+            "a column computed when read, 100 MB a row",
+            "ALTER TABLE cookies ADD COLUMN samesite INTEGER
+               GENERATED ALWAYS AS (length(printf('%.*c', 100000000, 'x')));",
+        ),
+        ("a table dine does not know", "CREATE TABLE extra (x);"),
+    ];
+    for (what, sql) in hostile {
+        let dir = chrome_dir(&[("github.com", false), ("example.org", false)]);
+        let c = rusqlite::Connection::open(dir.join("Default/Cookies")).unwrap();
+        c.execute_batch(sql).unwrap();
+        drop(c);
+        let t = std::time::Instant::now();
+        let r = Archive::from_dir(&dir).and_then(|a| {
+            a.cookies()?;
+            a.with_cookies(&[])?;
+            Ok(())
+        });
+        assert_eq!(r, Err(ArchiveError::BadCookies), "{what}");
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(2),
+            "{what}: {:?}",
+            t.elapsed()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // More cookies than any Chrome keeps (3,300) is refused too.
+    let dir = chrome_dir(&[]);
+    let c = rusqlite::Connection::open(dir.join("Default/Cookies")).unwrap();
+    c.execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 20001)
+         INSERT INTO cookies SELECT i, 'example.com', '', 'sid' || i, 'x', x'', '/', 0 FROM n;",
+    )
+    .unwrap();
+    drop(c);
+    assert_eq!(
+        Archive::from_dir(&dir).map(|_| ()),
+        Err(ArchiveError::BadCookies)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+
+    // A database as Chrome writes it reads as before.
+    let dir = chrome_dir(&[("github.com", false), ("example.org", false)]);
+    let a = Archive::from_dir(&dir).unwrap();
+    assert_eq!(a.summary().unwrap().sites, ["example.org", "github.com"]);
+    assert_eq!(a.cookies().unwrap().len(), 2);
+    let again = a.with_cookies(&a.cookies().unwrap()).unwrap();
+    assert_eq!(again.cookies().unwrap().len(), 2);
+    let _ = std::fs::remove_dir_all(dir);
+}

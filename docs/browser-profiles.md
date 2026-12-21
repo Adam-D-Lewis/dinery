@@ -68,6 +68,7 @@ No cookie of a profile enters an agent's sandbox. The machine running the sandbo
 - **The network still applies.** A site the sandbox may not reach stays unreachable, profile or not.
 - **Untrusted input.** A workflow that reads content others wrote and has a profile gets a warning: what it reads could make it act as you. Use no profile, or a read-only one signed in only where needed.
 - **Record of use.** Each profile lists every sandbox that used it, who started it, and whether its changes were kept.
+- **What the sandbox hands back is checked.** The cookies Chrome set in the sandbox come back in its own cookie database, which the agent could have rewritten. dine reads it on the host only if it holds Chrome's `cookies` and `meta` tables and nothing that runs when read (no view, trigger or computed column), with at most 10,000 cookies, and within fixed limits on size and work; otherwise the profile keeps what it had and the log says it was not saved back.
 
 ## Limits
 

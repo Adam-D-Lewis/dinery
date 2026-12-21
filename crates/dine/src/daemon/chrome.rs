@@ -757,17 +757,23 @@ impl Daemon {
                     };
                     // Cookies of other sites and ones a page's script set,
                     // from Chrome's own database, unless the jar has them.
-                    if let Some(g) = guest {
-                        for k in g.cookies()? {
-                            let same = |o: &crate::cookie_jar::Cookie| {
-                                o.host == k.host && o.name == k.name && o.path == k.path
-                            };
-                            if !cookies.iter().any(same) {
-                                cookies.push(k);
+                    // The guest wrote that database: it is read off the
+                    // async threads.
+                    let merged = tokio::task::spawn_blocking(move || -> anyhow::Result<Archive> {
+                        if let Some(g) = guest {
+                            for k in g.cookies()? {
+                                let same = |o: &crate::cookie_jar::Cookie| {
+                                    o.host == k.host && o.name == k.name && o.path == k.path
+                                };
+                                if !cookies.iter().any(same) {
+                                    cookies.push(k);
+                                }
                             }
                         }
-                    }
-                    Some(stored.with_cookies(&cookies)?)
+                        Ok(stored.with_cookies(&cookies)?)
+                    })
+                    .await??;
+                    Some(merged)
                 }
             };
             self.chrome_hand_back(c, &w.id, archive, false).await
@@ -807,7 +813,14 @@ impl Daemon {
             .await?;
         match out.trim() {
             "" => Ok(None),
-            b64 => decode(b64).map(Some),
+            // Checking it reads the guest's cookie database: off the async
+            // threads.
+            b64 => {
+                let b64 = b64.to_owned();
+                tokio::task::spawn_blocking(move || decode(&b64))
+                    .await?
+                    .map(Some)
+            }
         }
     }
 

@@ -287,23 +287,18 @@ struct Rows {
 }
 
 fn cookie_rows(db: &[u8]) -> rusqlite::Result<Rows> {
-    let mut c = rusqlite::Connection::open_in_memory()?;
-    c.deserialize_read_exact(rusqlite::MAIN_DB, db, db.len(), true)?;
-    let version: i64 = c
-        .query_row("SELECT value FROM meta WHERE key = 'version'", [], |r| {
-            r.get::<_, String>(0)
-        })
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
+    let c = open_db(db)?;
+    let hashed = hashed_values(&c);
+    let mut bytes = Budget::default();
     let mut st = c.prepare("SELECT host_key, value, encrypted_value FROM cookies")?;
     let cookies = st
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .query_map([], |r| {
+            let row: (String, String, Vec<u8>) = (r.get(0)?, r.get(1)?, r.get(2)?);
+            bytes.take(row.0.len() + row.1.len() + row.2.len())?;
+            Ok(row)
+        })?
         .collect::<rusqlite::Result<_>>()?;
-    Ok(Rows {
-        cookies,
-        hashed: version >= 24,
-    })
+    Ok(Rows { cookies, hashed })
 }
 
 /// Whether a sandbox's Chrome can open this sealed cookie value.
@@ -365,9 +360,118 @@ fn same_site_code(s: SameSite) -> i64 {
     }
 }
 
+/// The most cookies a database may hold: Chrome itself keeps 3,300.
+const MAX_COOKIES: i64 = 10_000;
+/// The most bytes one value may have: a cookie's name and value come to
+/// 4 KiB at most, a whole row of Chrome's to a few KiB more.
+const MAX_VALUE: i32 = 64 << 10;
+/// The most bytes of cookies read out of one database.
+const MAX_READ: usize = 2 * MAX_SIZE;
+/// SQLite's virtual machine steps one database may take, all its
+/// statements together, counted in thousands: a full database as Chrome
+/// writes it takes a small part of this.
+const MAX_STEPS: u32 = 50_000;
+
+/// Bytes read so far, refused past `MAX_READ`.
+#[derive(Default)]
+struct Budget(usize);
+
+impl Budget {
+    fn take(&mut self, n: usize) -> rusqlite::Result<()> {
+        self.0 += n;
+        match self.0 > MAX_READ {
+            true => Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_TOOBIG),
+                Some("the cookie database holds too much".into()),
+            )),
+            false => Ok(()),
+        }
+    }
+}
+
+/// A cookie database to read, made safe to query first. A guest writes
+/// its Chrome's database and the host reads it, so nothing in it may run
+/// or allocate without bound: SQLite is told not to trust its schema, to
+/// refuse values past `MAX_VALUE` and to stop past `MAX_STEPS`, and the
+/// database must hold only Chrome's two tables, `cookies` and `meta`, with
+/// their indexes: no view, no trigger, no other table, no column computed
+/// when read, at most `MAX_COOKIES` cookies. Each value read is then one
+/// stored in the database, whose size an archive caps.
 fn open_db(db: &[u8]) -> rusqlite::Result<rusqlite::Connection> {
+    use rusqlite::config::DbConfig;
+    use rusqlite::limits::Limit;
     let mut c = rusqlite::Connection::open_in_memory()?;
+    for (flag, on) in [
+        (DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true),
+        (DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false),
+        (DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false),
+        (DbConfig::SQLITE_DBCONFIG_ENABLE_VIEW, false),
+    ] {
+        c.set_db_config(flag, on)?;
+    }
+    for (limit, n) in [
+        (Limit::SQLITE_LIMIT_LENGTH, MAX_VALUE),
+        (Limit::SQLITE_LIMIT_SQL_LENGTH, 4096),
+        (Limit::SQLITE_LIMIT_COLUMN, 100),
+        (Limit::SQLITE_LIMIT_EXPR_DEPTH, 20),
+        (Limit::SQLITE_LIMIT_COMPOUND_SELECT, 2),
+        (Limit::SQLITE_LIMIT_VDBE_OP, 10_000),
+        (Limit::SQLITE_LIMIT_FUNCTION_ARG, 8),
+        (Limit::SQLITE_LIMIT_ATTACHED, 0),
+        (Limit::SQLITE_LIMIT_LIKE_PATTERN_LENGTH, 100),
+        (Limit::SQLITE_LIMIT_VARIABLE_NUMBER, 100),
+        (Limit::SQLITE_LIMIT_TRIGGER_DEPTH, 1),
+    ] {
+        c.set_limit(limit, n)?;
+    }
+    let mut steps = 0u32;
+    c.progress_handler(
+        1000,
+        Some(move || {
+            steps += 1;
+            steps > MAX_STEPS
+        }),
+    )?;
     c.deserialize_read_exact(rusqlite::MAIN_DB, db, db.len(), false)?;
+    let refused = || rusqlite::Error::InvalidQuery;
+    let schema: Vec<(String, String, String, Option<String>)> = c
+        .prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let ours = |t: &str| t == "cookies" || t == "meta";
+    for (kind, name, table, sql) in &schema {
+        let plain_table = sql.as_deref().is_some_and(|s| {
+            s.get(..13)
+                .is_some_and(|h| h.eq_ignore_ascii_case("CREATE TABLE "))
+        });
+        let fine = match kind.as_str() {
+            "table" => ours(name) && plain_table,
+            "index" => ours(table),
+            _ => false,
+        };
+        if !fine {
+            return Err(refused());
+        }
+    }
+    for (table, needed) in [
+        ("cookies", &["host_key", "encrypted_value"][..]),
+        ("meta", &["key", "value"][..]),
+    ] {
+        // `hidden` is 0 for a stored column, 2 or 3 for a computed one.
+        let cols: Vec<(String, i64)> = c
+            .prepare(&format!("PRAGMA table_xinfo({table})"))?
+            .query_map([], |r| Ok((r.get(1)?, r.get(6)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        if cols.iter().any(|(_, hidden)| *hidden != 0)
+            || !needed.iter().all(|n| cols.iter().any(|(c, _)| c == n))
+        {
+            return Err(refused());
+        }
+    }
+    let n: i64 = c.query_row("SELECT count(*) FROM cookies", [], |r| r.get(0))?;
+    if n > MAX_COOKIES {
+        return Err(refused());
+    }
     Ok(c)
 }
 
@@ -409,20 +513,24 @@ impl Archive {
                 col("has_expires", "expires_utc != 0"),
                 col("creation_utc", "rowid"),
             );
+            let mut bytes = Budget::default();
             let mut st = c.prepare(&sql)?;
             let rows = st.query_map([], |r| {
                 let host: String = r.get(0)?;
                 let plain: String = r.get(2)?;
                 let enc: Vec<u8> = r.get(3)?;
+                let name: String = r.get(1).unwrap_or_default();
+                let path: String = r.get(4).unwrap_or_else(|_| "/".into());
+                bytes.take(host.len() + plain.len() + enc.len() + name.len() + path.len())?;
                 let value = match plain.is_empty() {
                     false => Some(plain),
                     true => open_basic(&enc, &host, hashed).and_then(|v| String::from_utf8(v).ok()),
                 };
                 Ok(value.map(|value| Cookie {
                     host,
-                    name: r.get(1).unwrap_or_default(),
+                    name,
                     value,
-                    path: r.get(4).unwrap_or_else(|_| "/".into()),
+                    path,
                     expires: match r.get::<_, i64>(9).unwrap_or(0) {
                         0 => None,
                         _ => Some(unix_time(r.get(5).unwrap_or(0))),

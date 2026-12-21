@@ -48,7 +48,7 @@ vte = { version = "=0.15.0", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "=0.3.23", features = ["env-filter"] }
 ammonia = { version = "=4.2.5", default-features = false }
 pulldown-cmark = { version = "=0.13.6", default-features = false }
-rusqlite = { version = "=0.41.1", default-features = false, features = ["bundled", "serialize"] }
+rusqlite = { version = "=0.41.1", default-features = false, features = ["bundled", "hooks", "limits", "serialize"] }
 ed25519-dalek = "=3.0.0"
 bcrypt-pbkdf = { version = "=0.11.0", default-features = false, features = ["alloc"] }
 aes = "=0.8.4"
