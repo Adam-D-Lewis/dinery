@@ -85,6 +85,13 @@ test("a_key_press_never_lets_an_agent_write_the_clipboard", () => {
 	g.pointerDown(10, 10);
 	g.pointerUp(60, 12, 50);
 	assert.equal(agentCopy("select", g.since(100), true), "copy");
+	// A finger's swipe scrolls the terminal (and reaches a mouse-reporting agent as wheel turns): never a copy.
+	g.keyDown();
+	g.pointerDown(10, 10, "touch");
+	g.pointerUp(10, 210, 50, "touch");
+	assert.equal(agentCopy("select", g.since(100), true), "offer");
+	g.pointerDown(10, 10);
+	g.pointerUp(60, 12, 50);
 	// A key press after it ends it.
 	g.keyDown();
 	assert.equal(agentCopy("select", g.since(120), true), "offer");

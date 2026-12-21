@@ -116,22 +116,24 @@ const DRAG_PX = 4;
 
 /** What in a terminal counts as the owner asking to copy: a pointer drag, the
  * gesture that selects text (an agent such as Claude Code then copies its own
- * selection with OSC 52). A key press (typing to the agent, Enter) or a plain
- * click (focusing the terminal) never does, and a key press ends what a drag
- * allowed. */
+ * selection with OSC 52). A key press (typing to the agent, Enter), a plain
+ * click (focusing the terminal) or a finger's swipe (scrolling, which a
+ * mouse-reporting agent also sees) never does, and a key press ends what a
+ * drag allowed. */
 export class CopyGesture {
 	private down: { x: number; y: number } | undefined;
 	private at = -Infinity;
 
-	pointerDown(x: number, y: number) {
-		this.down = { x, y };
+	/** A press; `pointerType` as the browser gives it ("mouse", "pen", "touch"). */
+	pointerDown(x: number, y: number, pointerType = "mouse") {
+		this.down = pointerType === "touch" ? undefined : { x, y };
 	}
 
 	/** A release at `now` (ms) after a press. */
-	pointerUp(x: number, y: number, now: number) {
+	pointerUp(x: number, y: number, now: number, pointerType = "mouse") {
 		const d = this.down;
 		this.down = undefined;
-		if (d && Math.hypot(x - d.x, y - d.y) >= DRAG_PX) this.at = now;
+		if (d && pointerType !== "touch" && Math.hypot(x - d.x, y - d.y) >= DRAG_PX) this.at = now;
 	}
 
 	keyDown() {

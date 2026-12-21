@@ -472,8 +472,8 @@ export function TerminalView({ dine, row, onBack, onSettings, onBrowser, onChang
 		// selection drag here (Claude Code copies its selection so), else offered on a chip. A key press never counts.
 		const hostEl = host.current!;
 		const gesture = new CopyGesture();
-		const onPress = (e: PointerEvent) => gesture.pointerDown(e.clientX, e.clientY);
-		const onRelease = (e: PointerEvent) => gesture.pointerUp(e.clientX, e.clientY, performance.now());
+		const onPress = (e: PointerEvent) => gesture.pointerDown(e.clientX, e.clientY, e.pointerType);
+		const onRelease = (e: PointerEvent) => gesture.pointerUp(e.clientX, e.clientY, performance.now(), e.pointerType);
 		const onKey = () => gesture.keyDown();
 		hostEl.addEventListener("pointerdown", onPress, true);
 		hostEl.addEventListener("pointerup", onRelease, true);
