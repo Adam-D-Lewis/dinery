@@ -186,6 +186,7 @@ impl Crew {
                     .d
                     .request(Request::ChatStart {
                         harness: dine_proto::Harness::Claude,
+                        credential: None,
                     })
                     .await
                 {

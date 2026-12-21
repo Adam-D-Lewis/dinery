@@ -27,8 +27,16 @@ async fn as_alice(w: &World, r: Request) -> Response {
     common::ws::request_as(w.d.lan_addr(), ALICE, r).await
 }
 
-/// Its agent takes a turn on what it was given, as a harness does: working, then idle again.
+/// Its agent takes a turn on what it was given, as a harness does once the
+/// message is typed in and Enter pressed: working, then idle again.
 async fn takes_a_turn(w: &World, id: &AgentId) {
+    until("dined has typed the message in", w, async || {
+        match w.d.request(Request::Messages { agent: id.clone() }).await {
+            Response::Messages { messages } => messages.iter().all(|m| m.delivered_ms.is_some()),
+            _ => false,
+        }
+    })
+    .await;
     let status = w.guest(id).join(format!("run/sessions/{id}.status"));
     std::fs::write(&status, "working").unwrap();
     until("it starts its turn", w, async || {
@@ -87,10 +95,9 @@ async fn send(w: &World, text: &str) {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_owners_words_reach_the_orchestrator_and_its_answer_comes_back_across_a_restart() {
     let mut w = up();
-    assert!(matches!(
-        as_alice(&w, Request::Me).await,
-        Response::Me { .. }
-    ));
+    w.d.list_owner(ALICE);
+    let me = as_alice(&w, Request::Me).await;
+    assert!(matches!(me, Response::Me { .. }), "{me:?}\n{}", w.d.log());
     let orch = match as_alice(
         &w,
         Request::ChatStart {
