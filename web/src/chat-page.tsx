@@ -662,9 +662,9 @@ function useAccounts(dine: Dine, cp: MachineInfo, preset: PresetInfo | undefined
 	return signInAccounts(preset, creds);
 }
 
-/** The orchestrator in the page's bar, as an agent's page names its agent (AgentHeading): its logo tile, its title (a
- * link to its terminal) and state, and under them its harness, its model and the account it signs in with, each
- * switched in place. */
+/** The orchestrator in the page's bar, as an agent's page names its agent (AgentHeading): its logo tile (its harness),
+ * its title (a link to its terminal) and state, then its model and the account it signs in with, each switched in
+ * place. */
 function OrchestratorHead({ dine, cp, orch, row, away }: { dine: Dine; cp: MachineInfo; orch: Orchestrator; row: Row | undefined; away: string | null }) {
 	const { preset } = usePresets(dine, dine.states.get(cp.id), presetOf(orch.harness));
 	const accounts = useAccounts(dine, cp, preset);
@@ -698,6 +698,7 @@ function OrchestratorHead({ dine, cp, orch, row, away }: { dine: Dine; cp: Machi
 			brand={brandOf(orch.harness)}
 			tone={tone}
 			changed={changed}
+			row
 			state={away ? "Reconnecting" : live ? status(live).text : "Connecting"}
 			title={
 				<Link to={{ name: "agent", machine: cp.id, agent: orch.agent }} class="chat-orch-link" label={`Your orchestrator, ${name}: open its terminal`}>
@@ -705,7 +706,6 @@ function OrchestratorHead({ dine, cp, orch, row, away }: { dine: Dine; cp: Machi
 				</Link>
 			}
 		>
-			<span class="term-sub-item chat-orch-harness">{name}</span>
 			{row && (
 				<span class="term-sub-item term-model">
 					<ModelSwitch dine={dine} row={row} />

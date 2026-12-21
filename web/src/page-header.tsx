@@ -92,22 +92,23 @@ export function HeaderSub({ children }: { children: ComponentChildren }) {
 /**
  * An agent as the header names it, on its own page and on the chat: its logo tile leading, its title with its state's
  * mark (the word for screen readers, and on hover), and a line under the title of what the page adds (its repo, the
- * model and account pickers). It takes the breadcrumb's place, so the header stays one row.
+ * model and account pickers). It takes the breadcrumb's place, so the header stays one row. `row`: what the page adds
+ * goes on the title's line, with the state's word, where the bar is wide enough (the chat's head, as a chat app's).
  */
-export function AgentHeading({ brand, title, tone, state, changed, children }: { brand: Brand; title: ComponentChildren; tone: Tone; state: string; changed?: number; children?: ComponentChildren }) {
+export function AgentHeading({ brand, title, tone, state, changed, row, children }: { brand: Brand; title: ComponentChildren; tone: Tone; state: string; changed?: number; row?: boolean; children?: ComponentChildren }) {
 	return (
 		<>
 			<HeaderLead>
 				<KindTile brand={brand} small />
 			</HeaderLead>
 			<HeaderSub>
-				<span class="term-head">
+				<span class={`term-head${row ? " is-row" : ""}`}>
 					<span class="term-title">
 						<span class="term-title-text">{title}</span>
 						<span title={state}>
 							<Glyph tone={tone} changed={changed} />
 						</span>
-						<span class="visually-hidden">{state}</span>
+						<span class={row ? "term-state" : "visually-hidden"}>{state}</span>
 					</span>
 					{children && <span class="term-sub">{children}</span>}
 				</span>

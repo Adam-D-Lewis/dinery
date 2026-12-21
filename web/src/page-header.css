@@ -287,7 +287,7 @@
 /* ---------- An agent's heading (AgentHeading), on its page and on the chat: one row of the agent's mark, its title
    with its state's mark over a line of what the page adds. As tall as the other pages' headers (60px), its two lines
    clear of its edges and of each other. It takes the breadcrumb's place; the sidebar and Back lead up. ---------- */
-.shell-body .page-bar:has(.term-head) {
+.shell-body .page-bar:has(.term-head:not(.is-row)) {
 	min-height: 60px;
 	/* Its 44px buttons set the row; the title and sub lines, 40px together, get 10px above and below. */
 	padding-top: 8px;
@@ -378,5 +378,53 @@
 @media (max-width: 760px) {
 	.term-sub {
 		gap: var(--s2);
+	}
+}
+
+/* One row (AgentHeading row, the chat's head): the state's word after its mark, then what the page adds, at the
+   bar's own size; on a narrow bar the two lines again, the word for screen readers only. */
+.term-state {
+	color: var(--ink-3);
+	font-size: var(--fs-sm);
+	white-space: nowrap;
+}
+
+@container page-bar (min-width: 701px) {
+	.term-head.is-row {
+		flex-direction: row;
+		align-items: center;
+		gap: var(--s4);
+	}
+
+	/* A seam between the agent and the pickers, so the line does not read as one sentence. */
+	.term-head.is-row .term-sub {
+		margin-top: 0;
+		padding-left: var(--s4);
+		border-left: var(--seam) solid var(--line);
+		font-size: var(--fs-sm);
+		line-height: 20px;
+	}
+}
+
+@container page-bar (max-width: 700px) {
+	.term-state {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+	}
+}
+
+/* The pickers in the heading's line are a text line tall; a finger's target reaches 44px around them. */
+@media (pointer: coarse) {
+	.term-sub .cbx-trigger {
+		position: relative;
+	}
+
+	.term-sub .cbx-trigger::after {
+		content: "";
+		position: absolute;
+		inset: -12px -4px;
 	}
 }

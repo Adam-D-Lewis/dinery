@@ -27,14 +27,16 @@
 	overflow-y: auto;
 	overscroll-behavior: contain;
 	scrollbar-gutter: stable both-edges;
-	padding: var(--s6) var(--col-pad) var(--s4);
+	/* The last message rests clear of the box's fade (.chat-dock), which the others scroll under. */
+	padding: var(--s6) var(--col-pad) calc(var(--s4) + var(--s6));
 }
 
 /* The conversation: one message after another, at reading width (its width and centring with the head's, below). */
+/* One gap between turns (a desk's Copy sits in it, below). */
 .chat-col {
 	display: flex;
 	flex-direction: column;
-	gap: var(--s5);
+	gap: var(--s8);
 }
 
 /* The text box stays at the bottom of the window while the messages scroll under it. */
@@ -296,7 +298,7 @@
 }
 
 .chat-copy {
-	color: var(--ink-4);
+	color: var(--ink-3);
 }
 
 /* ---------- The box ---------- */
@@ -668,6 +670,14 @@
 	border-radius: 50%;
 }
 
+/* A touch screen's Copy keeps its 44px target but not its height: the target reaches into the air around it, so the
+   answer and the next message keep about their usual distance. */
+@media (hover: none) {
+	.chat-said .chat-tools {
+		margin-block: -10px;
+	}
+}
+
 /* Copy under an answer takes no room of its own while it is hidden: the next message keeps its usual distance. */
 @media (hover: hover) {
 	.chat-said:hover .chat-tools, .chat-tools:focus-within {
@@ -678,10 +688,23 @@
 		color: var(--ink);
 	}
 
+	/* A desk's Copy takes no room: it shows in the gap under the answer, a 28px button in the 32px gap. */
+	.chat-said {
+		position: relative;
+	}
+
 	.chat-said .chat-tools {
+		position: absolute;
+		top: 100%;
+		left: 0;
+		margin: 2px 0 0 calc((15px - 28px) / 2);
 		opacity: 0;
 		transition: opacity var(--t-fast);
-		margin-bottom: calc(-1 * var(--s6));
+	}
+
+	.chat-said .chat-copy {
+		width: 28px;
+		height: 28px;
 	}
 }
 
@@ -869,9 +892,15 @@
 	}
 }
 
-/* ---------- The empty chat: a welcome, and the box under it, at one place on the page ---------- */
+/* ---------- The empty chat: a welcome, and the box under it, centred a little above the middle ---------- */
 .chat.is-empty .chat-welcome {
-	margin-top: 10vh;
+	margin-top: auto;
+}
+
+.chat.is-empty .chat-dock {
+	margin-top: 0;
+	margin-bottom: auto;
+	padding-bottom: calc(var(--s6) + 8vh);
 }
 
 /* A note that wraps keeps its right edge with the bubble's, as its first line does. */
@@ -940,9 +969,11 @@
 	
 }
 
-/* The page's own ground under the box, the same on a phone and a desktop. */
+/* The box sits over the messages' foot: they scroll under its fade, in the page's own ground, as a chat app's do. */
 .chat-dock {
-	background: linear-gradient(to bottom, transparent, var(--surface) var(--s4));
+	margin-top: calc(-1 * var(--s6));
+	padding-top: var(--s6);
+	background: linear-gradient(to bottom, transparent, var(--surface) var(--s6));
 }
 
 /* A file sent with a message, in the same chip as in the box. */
@@ -1026,7 +1057,7 @@
 /* A narrow bar (a phone): the harness goes, the model by its mark alone as on an agent's page, the account by its short
    name. */
 @container page-bar (max-width: 700px) {
-	.chat-orch-harness, .chat-account .cred-tags, .chat-account-name {
+	.chat-account .cred-tags, .chat-account-name {
 		display: none;
 	}
 

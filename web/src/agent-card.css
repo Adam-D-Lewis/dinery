@@ -10,7 +10,6 @@
 	border: var(--seam) solid var(--line);
 	border-radius: var(--r-panel);
 	background: var(--surface);
-	line-height: 20px;
 }
 
 /* In ink, not a link's colour, inside Markdown too (run-page.css sets its links). */
@@ -34,6 +33,7 @@
 	display: flex;
 	flex: 1 1 auto;
 	flex-direction: column;
+	gap: 2px;
 	min-width: 0;
 }
 
@@ -57,6 +57,24 @@
 .agent-card > .ag-state {
 	flex: none;
 	font-size: var(--fs-sm);
+}
+
+/* A phone: the state goes under the title, as the agents list's phone rows have it, so the title keeps its room. */
+@media (max-width: 760px) {
+	.agent-card {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr);
+		row-gap: var(--s1);
+	}
+
+	.agent-card > .kind-tile {
+		grid-row: span 2;
+		align-self: start;
+	}
+
+	.agent-card > .ag-state {
+		grid-column: 2;
+	}
 }
 
 @media (hover: hover) {

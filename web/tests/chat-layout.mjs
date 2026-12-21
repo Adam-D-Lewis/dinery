@@ -10,7 +10,7 @@
 //   height of about 1.5, a heading larger than the app's page title (a message's larger than a title), a page title of
 //   the chat's own;
 // - a head that is not one compact row of the page's bar (the agent's logo tile, its state, the model and account
-//   pickers), or a coloured dot for the state;
+//   pickers on one line on a desk; within 52px on a phone), or a coloured dot for the state;
 // - an agent's card on a line with a message's words; text faded by a mask; a message column wider than 768px, not
 //   centred, or not lined up with the text box;
 // - a raw transport error on screen.
@@ -326,6 +326,9 @@ function faults() {
 			const rs = parts.map((p) => p.getBoundingClientRect());
 			const top = Math.min(...rs.map((r) => r.top));
 			const bottom = Math.max(...rs.map((r) => r.bottom));
+			// A desk: every part on one line (their middles within 4px). A phone's bar may stack the pickers under the name.
+			const mids = rs.map((r) => (r.top + r.bottom) / 2);
+			if (innerWidth > 760 && Math.max(...mids) - Math.min(...mids) > 4) bad.push(`the chat's head is not one row: its parts' middles span ${px(Math.max(...mids) - Math.min(...mids))}px`);
 			if (bottom - top > 52) bad.push(`the chat's head is not one compact row: ${px(bottom - top)}px tall`);
 		}
 		if (bar && document.querySelector(".chat-dot")) bad.push("the orchestrator shows as a coloured dot, not the agents' state mark");

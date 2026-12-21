@@ -31,7 +31,7 @@ export function AgentCard({ r }: { r: Row }) {
 	const act = activityLine(r.agent.activity, 90);
 	return (
 		<Link to={{ name: "agent", machine: r.machine.id, agent: r.agent.id }} class="agent-card" label={`${subtitle(r)}, ${status(r).text}, on ${r.machine.name}`}>
-			<KindTile brand={brandOf(r.agent.harness)} small />
+			<KindTile brand={brandOf(r.agent.harness)} />
 			<span class="agent-card-main">
 				<span class="agent-card-title">{subtitle(r)}</span>
 				{act && <span class="agent-card-act">{act}</span>}

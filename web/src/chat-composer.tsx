@@ -171,8 +171,8 @@ export function ChatComposer({
 	useLayoutEffect(() => {
 		if (!open_) return;
 		const box = boxWrap.current?.getBoundingClientRect();
-		// Nothing above the box may be covered: the page's head, or the welcome over an empty chat.
-		const head = document.querySelector(".chat-welcome, .chat-head")?.getBoundingClientRect();
+		// Nothing above the box may be covered: the welcome over an empty chat, else the page's bar (its head).
+		const head = (document.querySelector(".chat-welcome") ?? document.querySelector(".page-bar"))?.getBoundingClientRect();
 		if (!box) return;
 		const above = box.top - (head?.bottom ?? 0) - 12;
 		const below = innerHeight - box.bottom - 12;
