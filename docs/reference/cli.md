@@ -151,7 +151,7 @@ dine new https://github.com/octocat/Hello-World --agent claude "explain this rep
 | `dine pull WS [PROJECT]` | Bring a sandbox's work into your clone: its branches, uncommitted and untracked files, and its Claude Code conversation, so `claude --resume` goes on with it. Stops, changing nothing, when the clone has uncommitted changes. |
 | `dine handoff [PROMPT]` | The other way: this clone's branches, uncommitted and untracked files and newest Claude Code conversation go into a new sandbox, whose Claude Code resumes it. The prompt is sent once it has. |
 
-`dine pull` flags: `--into DIR` (a clone of the project, or a new folder), `--stash` (set uncommitted changes aside first), `--no-session` (the code only), `--trust-config` (also take files that run commands by themselves: `.claude/`, `.mcp.json`, `.envrc`, `.vscode/`, git hooks), `--save FILE` (save the pack instead of running it; `sh FILE` runs it).
+`dine pull` flags: `--into DIR` (a clone of the project, or a new folder), `--stash` (set uncommitted changes aside first), `--no-session` (the code only), `--trust-config` (also take files that run commands by themselves: any file or folder whose name starts with `.`, and `CLAUDE.md`, `AGENTS.md`, `opencode.json` and the other names [work-handoff.md](../work-handoff.md) lists), `--save FILE` (save the pack instead of running it; `sh FILE` runs it).
 
 `dine handoff` flags: `--dir DIR` (the clone; default the one you are in), `--session ID`, `--no-session`, `--no-attach`, `--cred NAME`, `--no-creds`, `--yes` / `-y` (send without asking).
 

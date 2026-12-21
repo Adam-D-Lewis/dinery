@@ -563,6 +563,80 @@ fn files_that_run_commands_are_caught_whatever_their_case_and_in_a_new_clone() {
     }
 }
 
+/// Every agent tool's project config, editor tasks and hook managers: a
+/// tool on the person's computer runs commands from them on open. None is
+/// written unasked, at the root or deeper.
+#[test]
+fn pack_refuses_agent_config_without_trust() {
+    let files = [
+        ".gemini/settings.json",
+        "opencode.json",
+        "opencode.jsonc",
+        ".codex/config.toml",
+        ".zed/tasks.json",
+        ".zed/settings.json",
+        "shop.code-workspace",
+        ".kiro/settings/mcp.json",
+        ".roo/mcp.json",
+        ".amazonq/mcp.json",
+        ".aider.conf.yml",
+        ".cursor/mcp.json",
+        ".continue/config.yaml",
+        ".windsurf/rules/x.md",
+        ".idea/workspace.xml",
+        ".envrc",
+        ".devcontainer/devcontainer.json",
+        ".husky/pre-commit",
+        ".githooks/pre-commit",
+        ".pre-commit-config.yaml",
+        ".clinerules",
+        ".goosehints",
+        ".github/copilot-instructions.md",
+        "web/.vscode/tasks.json",
+        "web/.mcp.json",
+        "QWEN.md",
+        "CRUSH.md",
+    ];
+    let root = tmp("agentconfig");
+    let (up, sandbox) = sandbox_work(&root);
+    for f in files {
+        write(&sandbox, f, "{}\n");
+    }
+    let script = pack(&root, &sandbox, vec![]);
+    let laptop = clone(&root, &up, "laptop");
+    let (ok, out) = resume(&script, &laptop, &root.join("home"), &[]);
+    assert!(!ok && out.contains("--trust-config"), "{out}");
+    let missed: Vec<&str> = files
+        .iter()
+        .copied()
+        .filter(|f| !out.lines().any(|l| l == *f))
+        .collect();
+    assert_eq!(missed, Vec::<&str>::new(), "{out}");
+    assert_eq!(read(&laptop, "opencode.json"), None);
+    let (ok, out) = resume(&script, &laptop, &root.join("home"), &["--trust-config"]);
+    assert!(ok, "{out}");
+    assert!(files.iter().all(|f| read(&laptop, f).is_some()));
+}
+
+/// The names `docs/work-handoff.md` says a pack refuses are the ones it
+/// refuses.
+#[test]
+fn the_docs_list_the_config_names_a_pack_refuses() {
+    let doc = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/work-handoff.md"),
+    )
+    .unwrap();
+    let marker = "these names at any depth, whatever their case:";
+    let at = doc.find(marker).expect("the list in docs/work-handoff.md") + marker.len();
+    let listed: Vec<String> = doc[at..doc[at..].find(';').unwrap() + at]
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .map(|n| n.to_ascii_lowercase())
+        .collect();
+    assert_eq!(listed, work_pack::CONFIG_NAMES);
+}
+
 /// A file the clone ignores (a virtualenv's python, `.env`) would hide
 /// from `git status` or replace the person's own: it is not written unasked.
 #[test]

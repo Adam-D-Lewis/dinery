@@ -476,6 +476,32 @@ impl Haves {
 /// The most commits a clone may name (`HAVES` names at most 51).
 pub const MAX_HAVES: usize = 64;
 
+/// The names, besides every name starting with `.`, of files a pack does
+/// not write unasked (`--trust-config`): an agent's instructions or project
+/// config, a workspace, a tool version or a hook manager's config, which a
+/// tool on the person's computer reads and acts on when it opens the
+/// project. Matched at any depth, whatever their case; `*` stands for any
+/// characters. docs/work-handoff.md lists exactly these.
+pub const CONFIG_NAMES: &[&str] = &[
+    "agents.md",
+    "agent.md",
+    "claude.md",
+    "claude.local.md",
+    "gemini.md",
+    "qwen.md",
+    "crush.md",
+    "warp.md",
+    "crush.json",
+    "opencode.json",
+    "opencode.jsonc",
+    "*.code-workspace",
+    "mise.toml",
+    "mise.local.toml",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+    "lefthook*",
+];
+
 /// The script a pack runs, before its payload (a gzipped tar from
 /// `Pack::write`). `@SKIP@` becomes the payload's first line.
 const RESUME: &str = r#"#!/bin/sh
@@ -487,7 +513,7 @@ const RESUME: &str = r#"#!/bin/sh
 #                   instead of stopping
 #   --no-session    the code only
 #   --trust-config  also take changes to files that run commands on their
-#                   own (.claude/, .mcp.json, .envrc, .vscode/, git hooks)
+#                   own (any name starting with ., CLAUDE.md, AGENTS.md ...)
 set -eu
 skip=@SKIP@
 into= stash= session=yes trust= note= stashed= target= made=
@@ -593,11 +619,13 @@ if [ -z "$trust" ]; then
   case $hooks in "$into"/*) hooks=${hooks#"$into"/} ;; /* | "~"*) hooks= ;; esac
   hooks=$(printf '%s' "$hooks" | tr 'A-Z' 'a-z')
   # Files that make this computer's tools run commands or take
-  # instructions by themselves, whatever their case.
+  # instructions by themselves, whatever their case: every name starting
+  # with a dot, at any depth (an agent's, an editor's or a hook manager's
+  # folder or file, .env, .gitignore), and the names in CONFIG_NAMES.
   risky=$(printf '%s\n' "$changed" | awk -v hooks="$hooks" '
     { p = tolower($0) }
-    p ~ /^(\.claude|\.vscode|\.idea|\.cursor|\.devcontainer|\.husky|\.githooks|\.cargo|\.direnv|\.github\/hooks)(\/|$)/ ||
-    p ~ /(^|\/)(\.gitignore|\.mcp\.json|claude\.md|claude\.local\.md|agents\.md|gemini\.md|\.cursorrules|\.envrc|\.env|\.npmrc|\.yarnrc|\.yarnrc\.yml|\.tool-versions|mise\.toml|\.mise\.toml|rust-toolchain|rust-toolchain\.toml|\.gitattributes|\.gitmodules|\.pre-commit-config\.yaml|lefthook[^\/]*|\.lefthook[^\/]*)$/ ||
+    p ~ /(^|\/)\./ ||
+    p ~ /(^|\/)(@CONFIG_NAMES@)$/ ||
     (hooks != "" && (p == hooks || index(p, hooks "/") == 1)) { print }')
   # Links out of the repository, and files this clone ignores.
   tab=$(printf '\t')
@@ -776,7 +804,15 @@ impl Pack {
 /// on the line after it.
 pub(crate) fn resume_script() -> String {
     let skip = RESUME.lines().count() + 1;
-    RESUME.replace("@SKIP@", &skip.to_string())
+    // `CONFIG_NAMES` as one awk pattern: `.` literal, `*` any characters
+    // but `/`.
+    let names: Vec<String> = CONFIG_NAMES
+        .iter()
+        .map(|n| n.replace('.', "\\.").replace('*', "[^\\/]*"))
+        .collect();
+    RESUME
+        .replace("@SKIP@", &skip.to_string())
+        .replace("@CONFIG_NAMES@", &names.join("|"))
 }
 
 /// A file or folder name: letters, digits, `.`, `_`, `-`, not hidden.
