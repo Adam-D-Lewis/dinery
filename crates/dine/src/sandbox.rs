@@ -529,9 +529,12 @@ impl Backend {
         }
     }
 
-    /// Runs a command to completion and returns its stdout.
+    /// Runs a command to completion and returns its stdout. Never waits
+    /// past `GUEST_EXEC_DEADLINE`: what runs in a guest is the guest's, and
+    /// a guest that never answers must not hold dined up for good.
     pub async fn exec(&self, name: &str, who: As, argv: &[&str]) -> anyhow::Result<String> {
-        self.exec_limited(name, who, argv, None).await
+        self.exec_limited(name, who, argv, Some(GUEST_EXEC_DEADLINE))
+            .await
     }
 
     pub async fn exec_limited(
@@ -1199,9 +1202,12 @@ impl MsbCli {
         a
     }
 
-    /// Runs a command to completion and returns its stdout.
+    /// Runs a command to completion and returns its stdout. Never waits
+    /// past `GUEST_EXEC_DEADLINE`: what runs in a guest is the guest's, and
+    /// a guest that never answers must not hold dined up for good.
     pub async fn exec(&self, name: &str, who: As, argv: &[&str]) -> anyhow::Result<String> {
-        self.exec_limited(name, who, argv, None).await
+        self.exec_limited(name, who, argv, Some(GUEST_EXEC_DEADLINE))
+            .await
     }
 
     pub async fn exec_limited(
@@ -1375,6 +1381,10 @@ async fn collect(child: &mut Child, o: &mut Output) -> anyhow::Result<std::proce
     }
     Ok(child.wait().await?)
 }
+
+/// The longest any command dined runs in a guest may take, unless its
+/// caller gives a shorter limit.
+pub const GUEST_EXEC_DEADLINE: Duration = Duration::from_secs(30 * 60);
 
 pub(crate) fn os(v: &[&str]) -> Vec<OsString> {
     v.iter().map(OsString::from).collect()

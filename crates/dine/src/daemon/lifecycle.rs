@@ -563,7 +563,7 @@ impl Daemon {
                 self.admit(&all, &id, w.policy.memory_mib)?;
                 self.admit_disk(disk.as_ref(), &all)?;
             }
-            self.store.save(&w)?;
+            self.persist_new(&w)?;
             all.insert(id.clone(), w);
         }
         self.changed();
@@ -1040,7 +1040,7 @@ impl Daemon {
         let w = all.get_mut(id).expect("checked above");
         w.state = SandboxState::Restarting;
         w.detail = Some(detail.to_owned());
-        if let Err(e) = self.store.save(w) {
+        if let Err(e) = self.persist(w, self.saves.number()) {
             tracing::error!("saving {id}: {e}");
         }
         drop(all);
@@ -1558,7 +1558,7 @@ impl Daemon {
         if let Some(snap) = &w.recovery {
             let _ = msb.remove_snapshot(snap).await;
         }
-        self.store.remove(id)?;
+        self.unpersist(id)?;
         self.checkpoints.remove(id);
         self.failures.remove(&id.sandbox_name());
         self.workspaces.lock().unwrap().remove(id);

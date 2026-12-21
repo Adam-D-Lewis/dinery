@@ -1005,3 +1005,52 @@ async fn an_agent_saved_as_lost_whose_program_outlives_its_server_is_taken_back(
     until_word(&w, &id, "unknown, checking").await;
     assert_left_alone(&w, &id, AgentStatus::Idle, "unknown, checking").await;
 }
+
+/// ISO-O1: an agent that takes over its session's socket and sends
+/// "running" and "exited" as fast as it can neither restarts itself
+/// without end, nor rings its owner's bell more than once, nor grows its
+/// sandbox's saved state, nor slows dined down.
+#[tokio::test]
+async fn a_forged_exit_stream_cannot_flood() {
+    let (w, id) = up().await;
+    std::fs::write(session(&w, &id, ".forge"), "").unwrap();
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    let needs = match w.d.request(Request::Inbox).await {
+        Response::Inbox { items } => items
+            .into_iter()
+            .filter(|i| i.notice.kind == dine_proto::notify::EventKind::NeedsInput)
+            .count(),
+        other => panic!("{other:?}"),
+    };
+    assert!(needs <= 1, "{needs} needs-you notices");
+    let launches = w.launches().len();
+    assert!(launches <= 4, "started {launches} times");
+    let file = format!("{}.json", id.workspace);
+    let saved = walk(&w.d.home.join("data"))
+        .into_iter()
+        .find(|p| p.file_name().is_some_and(|n| n == file.as_str()))
+        .expect("the sandbox's saved state");
+    let size = std::fs::metadata(&saved).unwrap().len();
+    assert!(size < 16 * 1024, "its saved state grew to {size} bytes");
+    let started = Instant::now();
+    let _ = w.d.agent(&id).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "dined answered in {:?}",
+        started.elapsed()
+    );
+    std::fs::remove_file(session(&w, &id, ".forge")).unwrap();
+}
+
+fn walk(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(walk(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}

@@ -1360,3 +1360,44 @@ async fn an_idle_agent_with_only_left_over_work_gives_its_memory_back_and_is_tol
     .await;
     assert_eq!(typed().matches("gh run watch 77").count(), 1, "{}", typed());
 }
+
+// ISO-F1: a sandbox that hangs its own checkpoint (here its project's
+// `.git/HEAD` is a FIFO, so git blocks reading it) holds up nothing: the
+// checkpoint is stopped at its deadline and the pause that needed it
+// fails, and the idle pause still pauses every other sandbox.
+#[tokio::test]
+async fn checkpoint_of_a_hanging_guest_times_out() {
+    let w = World::start_with(vec![
+        ("DINE_IDLE_PAUSE".into(), "2s".into()),
+        ("DINE_SANDBOX_MEMORY".into(), "512M".into()),
+        ("DINE_MEMORY_RESERVE".into(), "0M".into()),
+        ("DINE_CHECKPOINT_STEP_MS".into(), "1500".into()),
+    ]);
+    w.add_credential();
+    let hung = idle_agent(&w).await;
+    let project = w.guest(&hung).join("workspace/widget");
+    std::fs::remove_file(project.join(".git/HEAD")).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(project.join(".git/HEAD"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let started = Instant::now();
+    let r = tokio::time::timeout(Duration::from_secs(30), pause(&w, &hung))
+        .await
+        .expect("the pause waited on the hung checkpoint for good");
+    assert!(
+        matches!(&r, Response::Error { message } if message.contains("saving its projects")),
+        "{r:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(20));
+    // Another sandbox is paused for idleness all the same.
+    let other = idle_agent(&w).await;
+    until(
+        &w,
+        "paused the other sandbox",
+        Duration::from_secs(40),
+        async || paused(&w, &other).await == Some(PauseReason::Idle),
+    )
+    .await;
+}

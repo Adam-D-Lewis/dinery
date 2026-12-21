@@ -54,6 +54,22 @@ pub(super) enum Why {
     Lost,
 }
 
+/// The longest one guest step of a checkpoint may take (saving a project,
+/// bundling it, packing the session files) before it is killed, so a
+/// guest that hangs its own checkpoint (a git filter that never returns,
+/// a `.git` that is a FIFO) holds up nothing else. Tests shorten it with
+/// `DINE_CHECKPOINT_STEP_MS`.
+fn checkpoint_step() -> Duration {
+    std::env::var("DINE_CHECKPOINT_STEP_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map_or(Duration::from_secs(5 * 60), Duration::from_millis)
+}
+
+/// The longest a copy out of the guest (a bundle, the session files, a
+/// work pack) may take.
+const TRANSFER_DEADLINE: Duration = Duration::from_secs(30 * 60);
+
 /// The most a bundle, the session files or a download may take on the host.
 const MAX_TRANSFER: u64 = 8 << 30;
 /// Download pieces, like profile blobs.
@@ -65,10 +81,24 @@ impl Daemon {
         loop {
             tokio::time::sleep(CHECKPOINT_EVERY).await;
             let ids: Vec<WorkspaceId> = self.workspaces.lock().unwrap().keys().cloned().collect();
+            // Each on its own: one sandbox's slow or hung checkpoint holds
+            // up no other's. One still under way is left to finish.
             for id in ids {
-                if let Err(e) = self.checkpoint_now(&id).await {
-                    tracing::warn!("checkpoint of {id}: {e:#}");
+                let busy = self
+                    .checkpointing
+                    .lock()
+                    .unwrap()
+                    .get(&id)
+                    .is_some_and(|t| t.try_lock().is_err());
+                if busy {
+                    continue;
                 }
+                let d = self.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = d.checkpoint_now(&id).await {
+                        tracing::warn!("checkpoint of {id}: {e:#}");
+                    }
+                });
             }
         }
     }
@@ -93,12 +123,14 @@ impl Daemon {
         for p in &w.projects {
             let dir = format!("/workspace/{}", p.name);
             let out = msb
-                .exec(
+                .exec_limited(
                     &name,
                     As::Agent,
                     &["sh", "-c", checkpoint::SAVE, "sh", &dir, &stamp],
+                    Some(checkpoint_step()),
                 )
-                .await?;
+                .await
+                .map_err(|e| anyhow::anyhow!("saving {}: {e:#}", p.name))?;
             let reference = match checkpoint::parse_save(&out) {
                 Saved::New(_) => format!("{}/{stamp}", checkpoint::REFS),
                 // The host may lack it: it was taken before a failed copy
@@ -127,7 +159,13 @@ impl Daemon {
                 &reference,
                 &basis,
             ];
-            exec_to_file(&msb, &name, &argv, &file).await?;
+            let bundled =
+                exec_to_file_within(&msb, &name, &argv, &file, MAX_TRANSFER, checkpoint_step())
+                    .await;
+            if bundled.is_err() {
+                let _ = std::fs::remove_file(&file);
+            }
+            bundled?;
             let (store, project, f) = (self.checkpoints.clone(), p.name.clone(), file.clone());
             let id2 = id.clone();
             let taken = tokio::task::spawn_blocking(move || store.take(&id2, &project, &f)).await?;
@@ -135,13 +173,19 @@ impl Daemon {
             taken?;
         }
         let file = self.checkpoints.scratch(id, "home")?;
-        exec_to_file(
+        let packed = exec_to_file_within(
             &msb,
             &name,
             &["sh", "-c", checkpoint::HOME_STATE, "sh", GUEST_HOME],
             &file,
+            MAX_TRANSFER,
+            checkpoint_step(),
         )
-        .await?;
+        .await;
+        if packed.is_err() {
+            let _ = std::fs::remove_file(&file);
+        }
+        packed?;
         if std::fs::metadata(&file)?.len() > 0 {
             std::fs::rename(&file, self.checkpoints.home(id))?;
         } else {
@@ -185,6 +229,8 @@ impl Daemon {
             .filter(|t| now.saturating_sub(*t) < CRASH_WINDOW_MS)
             .chain([now])
             .collect();
+        // Only the last few count, so the list never grows.
+        let recent = recent[recent.len().saturating_sub(MAX_RESTARTS + 1)..].to_vec();
         let tries = recent.len();
         self.update(&agent.workspace, |w| {
             if let Some(a) = w.agents.iter_mut().find(|a| a.index == agent.index) {
@@ -227,6 +273,15 @@ impl Daemon {
             Some(e) => format!("{why} {kept} The error: {e}"),
             None => format!("{why} {kept}"),
         };
+        // Already left for someone: said once.
+        let said = self.get(&agent.workspace).is_some_and(|w| {
+            w.agents
+                .iter()
+                .any(|a| a.index == agent.index && a.note.is_some())
+        });
+        if said {
+            return;
+        }
         self.update(&agent.workspace, |w| {
             if let Some(a) = w.agents.iter_mut().find(|a| a.index == agent.index) {
                 a.note = Some(note.clone());
@@ -342,6 +397,8 @@ impl Daemon {
             .filter(|t| now.saturating_sub(*t) < CRASH_WINDOW_MS)
             .chain([now])
             .collect();
+        // Only the last few count, so the list never grows.
+        let recent = recent[recent.len().saturating_sub(MAX_RESTARTS + 1)..].to_vec();
         let tries = recent.len();
         self.update(id, |w| w.crashes = recent);
         if tries > MAX_RESTARTS {
@@ -642,16 +699,6 @@ fn ago(ms: u64) -> String {
 }
 
 /// Runs a command in the guest and writes its stdout to `path` on the host.
-pub(super) async fn exec_to_file(
-    msb: &Backend,
-    sandbox: &str,
-    argv: &[&str],
-    path: &Path,
-) -> anyhow::Result<()> {
-    exec_to_file_max(msb, sandbox, argv, path, MAX_TRANSFER).await
-}
-
-/// `exec_to_file`, refusing more than `max` bytes.
 pub(super) async fn exec_to_file_max(
     msb: &Backend,
     sandbox: &str,
@@ -659,14 +706,43 @@ pub(super) async fn exec_to_file_max(
     path: &Path,
     max: u64,
 ) -> anyhow::Result<()> {
+    exec_to_file_within(msb, sandbox, argv, path, max, TRANSFER_DEADLINE).await
+}
+
+/// `exec_to_file`, refusing more than `max` bytes and killing the command
+/// once it has taken `deadline`: a guest never holds dined up for good.
+pub(super) async fn exec_to_file_within(
+    msb: &Backend,
+    sandbox: &str,
+    argv: &[&str],
+    path: &Path,
+    max: u64,
+    deadline: Duration,
+) -> anyhow::Result<()> {
     use tokio::io::AsyncReadExt;
     let mut child = msb.exec_stream(sandbox, As::Agent, argv).await?;
     drop(child.stdin.take());
     let mut stdout = child.stdout.take().expect("piped");
     let mut file = tokio::fs::File::create(path).await?;
-    let copied = tokio::io::copy(&mut (&mut stdout).take(max + 1), &mut file).await?;
-    file.flush().await?;
-    let status = child.wait().await?;
+    let work = async {
+        let copied = tokio::io::copy(&mut (&mut stdout).take(max + 1), &mut file).await?;
+        file.flush().await?;
+        // Past the cap: stop it rather than wait for the rest.
+        if copied > max {
+            let _ = child.start_kill();
+        }
+        anyhow::Ok((copied, child.wait().await?))
+    };
+    let (copied, status) = match tokio::time::timeout(deadline, work).await {
+        Ok(r) => r?,
+        Err(_) => {
+            let _ = child.kill().await;
+            anyhow::bail!(
+                "{} in {sandbox} took longer than {deadline:?} and was stopped",
+                argv.join(" ").chars().take(80).collect::<String>()
+            );
+        }
+    };
     anyhow::ensure!(copied <= max, "{} wrote more than {max} bytes", argv[0]);
     anyhow::ensure!(
         status.success(),
@@ -686,10 +762,19 @@ async fn exec_from_file(
     let mut child = msb.exec_stream(sandbox, As::Agent, argv).await?;
     let mut stdin = child.stdin.take().expect("piped");
     let mut file = tokio::fs::File::open(path).await?;
-    tokio::io::copy(&mut file, &mut stdin).await?;
-    stdin.shutdown().await?;
-    drop(stdin);
-    let status = child.wait().await?;
+    let work = async {
+        tokio::io::copy(&mut file, &mut stdin).await?;
+        stdin.shutdown().await?;
+        drop(stdin);
+        anyhow::Ok(child.wait().await?)
+    };
+    let status = match tokio::time::timeout(TRANSFER_DEADLINE, work).await {
+        Ok(r) => r?,
+        Err(_) => {
+            let _ = child.kill().await;
+            anyhow::bail!("writing into {sandbox} took longer than {TRANSFER_DEADLINE:?}");
+        }
+    };
     anyhow::ensure!(status.success(), "writing into {sandbox} failed");
     Ok(())
 }

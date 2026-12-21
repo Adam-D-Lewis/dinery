@@ -206,7 +206,7 @@ impl Daemon {
             .get_mut(id)
             .ok_or_else(|| anyhow::anyhow!("no workspace {id}"))?;
         w.net_addr = Some(a);
-        self.store.save(w)?;
+        self.persist(w, self.saves.number())?;
         drop(map);
         self.changed();
         Ok(a)

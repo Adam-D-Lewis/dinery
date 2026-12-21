@@ -553,13 +553,15 @@ impl Daemon {
         // Its session says the program runs, though dine had it exited:
         // taken back as it is, and no longer waiting for someone.
         let back = !exited && matches!(old, AgentStatus::Exited { .. });
-        if !exited
-            && !back
-            && !self
-                .status_limit
-                .lock()
-                .unwrap()
-                .allow(&agent.to_string(), std::time::Instant::now())
+        // Every change is limited, an exit or a return from one too: the
+        // guest can forge its session's frames, and each exit may restart
+        // the agent and ring its owner's bell. Exits and returns have a
+        // tighter limit of their own; a real exit past it is still seen by
+        // the watchdog's look at the session.
+        let now = std::time::Instant::now();
+        let key = agent.to_string();
+        if !self.status_limit.lock().unwrap().allow(&key, now)
+            || ((exited || back) && !self.exit_limit.lock().unwrap().allow(&key, now))
         {
             return;
         }

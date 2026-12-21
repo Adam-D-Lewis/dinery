@@ -185,6 +185,10 @@ pub struct Daemon {
     notify_limit: Mutex<notify::RateLimit>,
     /// Status changes per agent that dined saves: 30 a minute.
     status_limit: Mutex<notify::RateLimit>,
+    /// Per agent: how often an exit (or a return from one) is taken.
+    exit_limit: Mutex<notify::RateLimit>,
+    /// The order workspace files are written in (`update`).
+    saves: Saves,
     /// In LAN-open mode, the fleet client that forwards WebSockets to the
     /// other machines.
     gateway: Option<forward::Gateway>,
@@ -537,6 +541,11 @@ pub async fn run(
             30,
             std::time::Duration::from_secs(60),
         )),
+        exit_limit: Mutex::new(notify::RateLimit::new(
+            8,
+            std::time::Duration::from_secs(10 * 60),
+        )),
+        saves: Saves::default(),
         push: Mutex::new(notify::PushState::load(&paths.data.join("push.json"))),
         notifier: notify::Notifier::open(&paths.data, db.clone()),
         tunnel_slots: Arc::new(tokio::sync::Semaphore::new(streams::MAX_TUNNELS)),
@@ -948,6 +957,30 @@ fn find_guest_bin() -> anyhow::Result<PathBuf> {
     })
 }
 
+/// Each workspace's last change written to its file, by number.
+#[derive(Default)]
+struct Saves {
+    next: std::sync::atomic::AtomicU64,
+    written: Mutex<HashMap<WorkspaceId, Arc<Mutex<Option<u64>>>>>,
+}
+
+impl Saves {
+    /// The next change's number; taken under the lock on every workspace,
+    /// so numbers follow the order of the changes.
+    fn number(&self) -> u64 {
+        self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn slot(&self, id: &WorkspaceId) -> Arc<Mutex<Option<u64>>> {
+        self.written
+            .lock()
+            .unwrap()
+            .entry(id.clone())
+            .or_default()
+            .clone()
+    }
+}
+
 impl Daemon {
     /// Stops for a restart without losing work: new creations, starts and
     /// agents are refused, and each operation in progress runs to its next
@@ -991,17 +1024,56 @@ impl Daemon {
     }
 
     /// Applies `f` to a workspace and persists it. Returns the new value.
+    ///
+    /// The file is written (and synced) outside the lock on every
+    /// workspace, under this workspace's own: a slow disk or one busy
+    /// sandbox holds up no other. Changes are numbered under the lock, and
+    /// a write never replaces a later one.
     fn update(&self, id: &WorkspaceId, f: impl FnOnce(&mut Workspace)) -> Option<Workspace> {
-        let mut map = self.workspaces.lock().unwrap();
-        let w = map.get_mut(id)?;
-        f(w);
-        if let Err(e) = self.store.save(w) {
+        let (w, n) = {
+            let mut map = self.workspaces.lock().unwrap();
+            let w = map.get_mut(id)?;
+            f(w);
+            (w.clone(), self.saves.number())
+        };
+        if let Err(e) = self.persist(&w, n) {
             tracing::error!("saving {id}: {e}");
         }
-        let w = w.clone();
-        drop(map);
         self.changed();
         Some(w)
+    }
+
+    /// Writes `w` as change `n` (`Saves::number`, taken under the lock on
+    /// every workspace), unless a later change was written already or the
+    /// workspace was removed.
+    fn persist(&self, w: &Workspace, n: u64) -> anyhow::Result<()> {
+        let slot = self.saves.slot(&w.id);
+        let mut written = slot.lock().unwrap();
+        if written.is_none_or(|last| last < n) {
+            self.store.save(w)?;
+            *written = Some(n);
+        }
+        Ok(())
+    }
+
+    /// Writes a workspace made just now: one removed before under the same
+    /// id is not held back by its removal.
+    fn persist_new(&self, w: &Workspace) -> anyhow::Result<()> {
+        self.saves
+            .written
+            .lock()
+            .unwrap()
+            .insert(w.id.clone(), Arc::default());
+        self.persist(w, self.saves.number())
+    }
+
+    /// Removes workspace `id`'s file for good: no write still under way
+    /// brings it back.
+    fn unpersist(&self, id: &WorkspaceId) -> anyhow::Result<()> {
+        let slot = self.saves.slot(id);
+        let mut written = slot.lock().unwrap();
+        *written = Some(u64::MAX);
+        self.store.remove(id)
     }
 
     fn get(&self, id: &WorkspaceId) -> Option<Workspace> {

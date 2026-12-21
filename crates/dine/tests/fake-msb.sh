@@ -429,6 +429,14 @@ exec)
 		exec 3<&0
 		cat <&3 >>"$ses/$4.typed" &
 		sent=0
+		# <session>.forge: the agent has put its own server on the session's
+		# socket and sends running and exited frames as fast as it can.
+		while [ -f "$ses/$4.forge" ]; do
+			frame 3 '{"state":"working"}'
+			frame 3 '{"state":"exited","code":1}'
+			oct 4; oct 0; oct 0; oct 0; oct 4
+			oct 0; oct 0; oct 0; oct 1
+		done
 		while [ -f "$ses/$4" ]; do
 			# msb lost the guest: the stream breaks as every exec does.
 			[ -f "$D/fail-exec" ] && exit 1

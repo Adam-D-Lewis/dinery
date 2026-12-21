@@ -405,6 +405,15 @@ impl Daemon {
         let Some(a) = w.agents.iter().find(|a| a.index == agent.index) else {
             return;
         };
+        // A few a minute per agent, whatever its guest does.
+        if !self
+            .notify_limit
+            .lock()
+            .unwrap()
+            .allow(&format!("{agent}:needs-you"), std::time::Instant::now())
+        {
+            return;
+        }
         let n = self.notice_now(
             format!("agent:{agent}:{what}:{}", now_ms()),
             EventKind::NeedsInput,
