@@ -119,6 +119,43 @@ def old_tls_spoken(host, addr):
     return spoken
 
 
+def what_answers(addr, port):
+    """A few words on what listens on addr:port, for the owner: what it
+    says first, its certificate, or its answer to an HTTP request."""
+    said = []
+    try:
+        with socket.create_connection((addr, port), 5) as s:
+            s.settimeout(2)
+            try:
+                first = s.recv(200)
+                if first:
+                    said.append(f"says {first[:80]!r}")
+            except (socket.timeout, OSError):
+                pass
+    except OSError as e:
+        return f"({e})"
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    try:
+        with socket.create_connection((addr, port), 5) as raw:
+            with ctx.wrap_socket(raw) as t:
+                cert = t.getpeercert(binary_form=True)
+                said.append(f"TLS {t.version()}, certificate of {len(cert or b'')} bytes")
+                t.settimeout(3)
+                t.sendall(b"GET / HTTP/1.0\r\n\r\n")
+                said.append(f"HTTPS {t.recv(120)[:60]!r}")
+    except (ssl.SSLError, OSError):
+        try:
+            with socket.create_connection((addr, port), 5) as h:
+                h.settimeout(3)
+                h.sendall(b"GET / HTTP/1.0\r\n\r\n")
+                said.append(f"HTTP {h.recv(120)[:60]!r}")
+        except OSError:
+            pass
+    return "; ".join(said) or "accepts and says nothing"
+
+
 def addresses_of(host):
     """The listed addresses and whatever the name resolves to now."""
     found = set(host.get("addresses", []))
@@ -162,7 +199,9 @@ def main():
             print(f"{name} {addr}: TCP open {open_tcp}")
             for p in open_tcp:
                 if p not in allowed_tcp:
-                    problems.append(f"{name} {addr}: TCP {p} answers and is not allowed")
+                    problems.append(
+                        f"{name} {addr}: TCP {p} answers and is not allowed ({what_answers(addr, p)})"
+                    )
             # A host that answers nothing is unreachable from here, not safe.
             scanned = set(ports(args.tcp_ports))
             for p in sorted(allowed_tcp & scanned - set(open_tcp)):
