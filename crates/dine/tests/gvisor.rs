@@ -107,6 +107,25 @@ async fn a_sandbox_with_a_disk_is_stopped_unless_runsc_says_it_runs() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// runsc that does not answer (a loaded host, as dined restarts and
+/// checks every sandbox at once) says nothing of the sandbox: its state is
+/// unknown, never stopped, or dined would boot a running sandbox again and
+/// end every program in it.
+#[tokio::test]
+async fn a_sandbox_runsc_does_not_answer_for_is_not_taken_as_stopped() {
+    use dine::gvisor::Gvisor;
+    let tmp = std::env::temp_dir().join(format!("dine-gvisor-slow-{}", std::process::id()));
+    let store = tmp.join("store");
+    std::fs::create_dir_all(store.join("sandboxes/dine-abcd1234/upper")).unwrap();
+    let p = tmp.join("runsc");
+    std::fs::write(&p, "#!/bin/sh\nexec sleep 60\n").unwrap();
+    std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let slow = Gvisor::new(&p, &store);
+    let state = slow.state("dine-abcd1234").await;
+    assert!(state.is_err(), "{state:?}");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 #[test]
 fn sandboxes_use_the_hosts_public_name_servers_or_public_ones() {
     let systemd = "nameserver 192.0.2.53\nnameserver 2001:db8::53\nnameserver 192.0.2.54\n";

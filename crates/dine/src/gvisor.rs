@@ -195,7 +195,11 @@ impl Gvisor {
         run_capped(c, "runsc", args, timeout, None).await
     }
 
-    /// Missing without a disk; Running when runsc says so; Stopped otherwise.
+    /// Missing without a disk; Running when runsc says so; Stopped when it
+    /// says otherwise or knows no such container (after a host reboot).
+    /// An error when runsc does not answer within 10 s or answers what it
+    /// cannot be read from: a running sandbox taken as stopped would be
+    /// booted again, ending every program in it.
     pub async fn state(&self, name: &str) -> anyhow::Result<VmState> {
         if !self.dir(name).join("upper").is_dir() {
             return Ok(VmState::Missing);
@@ -204,16 +208,19 @@ impl Gvisor {
         struct State {
             status: String,
         }
-        let running = self
-            .runsc(&os(&["state", name]), Some(Duration::from_secs(10)))
-            .await
-            .ok()
-            .and_then(|s| serde_json::from_str::<State>(&s).ok())
-            .is_some_and(|s| s.status == "running");
-        Ok(if running {
-            VmState::Running
-        } else {
-            VmState::Stopped
+        let limit = Duration::from_secs(10);
+        let asked = tokio::time::timeout(limit, self.runsc(&os(&["state", name]), None)).await;
+        let out = match asked {
+            Err(_) => anyhow::bail!("runsc state {name} did not answer within {limit:?}"),
+            // It knows no such container.
+            Ok(Err(_)) => return Ok(VmState::Stopped),
+            Ok(Ok(out)) => out,
+        };
+        let state: State = serde_json::from_str(&out)
+            .map_err(|e| anyhow::anyhow!("runsc state {name} said {out:?}: {e}"))?;
+        Ok(match state.status == "running" {
+            true => VmState::Running,
+            false => VmState::Stopped,
         })
     }
 
