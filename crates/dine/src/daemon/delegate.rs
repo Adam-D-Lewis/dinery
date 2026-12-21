@@ -432,13 +432,20 @@ impl Daemon {
         crate::delegate::orchestrator_may(req, &reached).map_err(anyhow::Error::msg)
     }
 
-    /// What sandbox `w` holds beyond a model sign-in, by name.
+    /// What sandbox `w` holds beyond a model sign-in, by name: credentials,
+    /// Chrome profiles and folders of the host.
     pub(super) fn powers(&self, w: &crate::model::Workspace) -> anyhow::Result<Vec<String>> {
         let mut powers = crate::policy::powers(&w.policy.credentials, &self.held_credentials(w)?);
         powers.extend(
             w.chrome
                 .iter()
                 .map(|c| format!("the Chrome profile {}", c.name)),
+        );
+        powers.extend(
+            w.policy
+                .mounts
+                .iter()
+                .map(|m| format!("the host folder {}", m.host)),
         );
         Ok(powers)
     }

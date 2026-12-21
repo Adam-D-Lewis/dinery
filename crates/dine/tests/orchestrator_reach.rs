@@ -321,3 +321,43 @@ async fn the_orchestrator_cannot_read_or_type_into_untrusted_or_credentialed_san
     );
     assert_eq!(c.policy.network, o_ws.policy.network);
 }
+
+/// A sandbox with a folder of the host mounted holds that folder: typing
+/// into it, when the orchestrator did not start it, takes the owner's yes.
+#[tokio::test]
+async fn the_orchestrator_does_not_type_into_a_sandbox_holding_a_host_folder() {
+    let w = one_machine();
+    let mounted = w.d.new_agent(&["--agent", "claude", "--no-creds"]);
+    let orch = match w
+        .d
+        .request(Request::ChatStart {
+            harness: Harness::Claude,
+            credential: None,
+        })
+        .await
+    {
+        Response::Created { agent, .. } => agent,
+        other => panic!("{other:?}\n{}", w.d.log()),
+    };
+    w.wait_running(&mounted).await;
+    w.wait_running(&orch).await;
+    let folder = common::TempDir::new("dine-orch-mount");
+    let r =
+        w.d.request(Request::UpdatePolicy {
+            workspace: mounted.workspace.clone(),
+            change: dine_proto::PolicyChange::Mount {
+                host: folder.0.display().to_string(),
+                guest: "/mnt/notes".into(),
+                read_only: false,
+            },
+        })
+        .await;
+    assert!(!matches!(r, Response::Error { .. }), "{r:?}\n{}", w.d.log());
+    w.wait_running(&mounted).await;
+    let o = w.inside(&orch, &["send", &mounted.to_string(), "rm -rf /mnt/notes"]);
+    assert!(
+        !o.status.success() && said(&o).contains("dine ask --send"),
+        "{}",
+        said(&o)
+    );
+}

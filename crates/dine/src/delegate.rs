@@ -247,8 +247,8 @@ pub struct Reached {
     pub mine: bool,
     /// A Fly Sprite, which costs money while it runs.
     pub sprite: bool,
-    /// What the sandbox holds beyond a model sign-in: credentials and
-    /// Chrome profiles, by name.
+    /// What the sandbox holds beyond a model sign-in: credentials, Chrome
+    /// profiles and host folders, by name.
     pub powers: Vec<String>,
 }
 
