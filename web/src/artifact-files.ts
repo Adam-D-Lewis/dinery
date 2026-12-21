@@ -6,6 +6,7 @@
 // which runs no script: an SVG is never put into the page.
 
 import { localRef } from "./artifact-ref.ts";
+import { remoteImageButton } from "./markdown.ts";
 
 
 
@@ -39,13 +40,26 @@ export function dataUrl(media: string, bytes: Uint8Array): string {
 /** Characters an address may have to be written into an attribute as is. */
 const SAFE = /^[A-Za-z0-9+/=:;,._~%?&-]+$/;
 
-/** Sanitised HTML with the marks for its own images replaced by `urls` (path to address); a mark for any other is dropped. */
+/** An attribute's value as sanitised HTML writes it (double quotes, entities), as text. */
+const unescape = (v: string) => v.replace(/&(amp|quot|lt|gt|#39|#x27);/g, (_, e: string) => ({ amp: "&", quot: '"', lt: "<", gt: ">", "#39": "'", "#x27": "'" })[e] ?? "");
+
+/**
+ * Sanitised HTML with the marks for its own images replaced by `urls` (path to address); a mark for any other is
+ * dropped. An image on another server becomes a button that shows it on a click (`remoteImageButton`), so the
+ * document cannot tell that server who reads it, or when.
+ */
 export function withFiles(html: string, urls: Map<string, string>): string {
-	return html.replace(/<img\b([^>]*?) src="https:\/\/dine-file\.invalid\/([^"]*)"/g, (_, before: string, mark: string) => {
-		const path = localRef(mark);
-		const url = path && urls.get(path);
-		return url && SAFE.test(url) ? `<img${before} src="${url.replace(/&/g, "&amp;")}"` : `<img${before}`;
+	return html.replace(/<img\b([^>]*)>/g, (tag: string, attrs: string) => {
+		const src = / src="([^"]*)"/.exec(attrs);
+		if (!src) return tag;
+		const mark = /^https:\/\/dine-file\.invalid\/(.*)$/.exec(src[1]);
+		if (mark) {
+			const path = localRef(mark[1]);
+			const url = path && urls.get(path);
+			const kept = attrs.replace(src[0], url && SAFE.test(url) ? ` src="${url.replace(/&/g, "&amp;")}"` : "");
+			return `<img${kept}>`;
+		}
+		const alt = / alt="([^"]*)"/.exec(attrs)?.[1] ?? "";
+		return remoteImageButton(unescape(src[1]), unescape(alt)) ?? tag;
 	});
 }
-
-

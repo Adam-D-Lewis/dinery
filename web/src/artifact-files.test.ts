@@ -22,7 +22,8 @@ test("sanitised HTML's marks for its own images become their addresses; others a
 	const out = withFiles(html, files);
 	assert.ok(out.includes('<img src="data:image/png;base64,AAAA" alt="c">'), out);
 	assert.ok(out.includes("<img>"), out);
-	assert.ok(out.includes('<img src="https://example.com/x.png">'), out);
+	// Another server's image waits for a click, as in Markdown.
+	assert.ok(out.includes('<button type="button" class="remote-image" data-src="https://example.com/x.png"') && !out.includes(' src="https://example.com'), out);
 	assert.ok(!out.includes("dine-file.invalid/img") && !out.includes("gone.png"), out);
 	// An address that could leave the attribute is never written into it.
 	const evil = withFiles('<img src="https://dine-file.invalid/a.png">', new Map([["a.png", 'x" onerror="alert(1)']]));
@@ -33,4 +34,11 @@ test("an image whose name has characters encodeURIComponent leaves alone still s
 	const url = fileUrl("https://dine.example.com/ws/", "m1", "0123456789abcdef", "chart(1)!'*.png");
 	assert.equal(url, "https://dine.example.com/ws/artifacts/0123456789abcdef/chart%281%29%21%27%2A.png?machine=m1");
 	assert.ok(withFiles('<img src="https://dine-file.invalid/chart%281%29%21%27%2A.png">', new Map([["chart(1)!'*.png", url]])).includes(`src="${url}"`));
+});
+
+test("an HTML document's image on another server loads only on a click, its attributes kept apart", () => {
+	const out = withFiles('<p><img alt="chart &amp; &quot;more&quot;" src="https://tracker.example/p.png?run=42&amp;x=1" width="10"></p>', new Map());
+	assert.doesNotMatch(out, /<img/, out);
+	assert.ok(out.includes('data-src="https://tracker.example/p.png?run=42&amp;x=1"'), out);
+	assert.ok(out.includes('data-alt="chart &amp; &quot;more&quot;"') && out.includes("from tracker.example"), out);
 });

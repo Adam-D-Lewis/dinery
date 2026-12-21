@@ -219,6 +219,25 @@ for (const [path, label] of [
 	await p.context().close();
 }
 
+// Diagrams that try to fetch from another server while they are laid out in the page: an image or a CSS url() in a
+// label, and an %%{init}%% asking for CSS, fonts or theme variables of its own, or a wider sanitiser.
+const TRACKING = `\`\`\`mermaid
+%%{init: {"themeCSS": ".label{background-image:url(https://tracker.example/css.png)}", "fontFamily": "x;background:url(https://tracker.example/font.png)", "themeVariables": {"primaryColor": "url(https://tracker.example/var.png)"}, "dompurifyConfig": {}, "secure": []}}%%
+flowchart LR
+  a["<img src='https://tracker.example/img.png'>"] --> b["<span style='background:url(https://tracker.example/style.png)'>x</span>"]
+  b --> c["<b>bold stays</b>"]
+\`\`\`
+`;
+{
+	const { p } = await open("/open.html");
+	const far = [];
+	p.on("request", (r) => new URL(r.url()).hostname === "tracker.example" && far.push(r.url()));
+	const r = await show(p, TRACKING, 1);
+	check(far.length === 0, `a diagram fetches nothing from another server while it is laid out (${JSON.stringify(far)})`);
+	check(r.imgs.length === 1 && r.imgs[0].svg.includes("bold stays"), "a diagram that tried is still drawn, with its labels");
+	await p.context().close();
+}
+
 for (const scheme of ["light", "dark"]) {
 	const { p, missing } = await open("/", scheme);
 	const r = await show(p, PALETTE, 1);

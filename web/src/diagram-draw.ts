@@ -33,6 +33,11 @@ const CONFIG: MermaidConfig = {
 		edgeLabelBackground: "#F5F3FF",
 	},
 	flowchart: { curve: "basis", padding: 18, useMaxWidth: false, htmlLabels: true },
+	// A diagram is laid out in the live page, where an image or a CSS url() in a label would be fetched, telling its
+	// server the reader's address: labels keep no images, media or style, and no %%{init}%% directive can change that
+	// or bring CSS of its own (themeCSS, fonts, theme variables).
+	dompurifyConfig: { FORBID_TAGS: ["style", "img", "image", "picture", "source", "video", "audio", "input"], FORBID_ATTR: ["style", "srcset", "background", "poster"] },
+	secure: ["secure", "securityLevel", "startOnLoad", "maxTextSize", "suppressErrorRendering", "maxEdges", "dompurifyConfig", "themeCSS", "themeVariables", "fontFamily", "altFontFamily"],
 };
 
 /** A font file's bytes: esbuild gives its address relative to this script, not to the page. */

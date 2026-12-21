@@ -44,17 +44,8 @@ function renderer(linkify: boolean) {
 			// Anything else would tell its server the owner's address and when they read it: it loads nothing, and an
 			// https image (not offline) waits behind a button that shows it (`remoteImageClick`).
 			t.attrs = (t.attrs ?? []).filter(([k]) => k !== "src");
-			if (!e?.offline && /^https:\/\//i.test(src)) {
-				const esc = r.utils.escapeHtml;
-				const alt = self.renderInlineAsText(t.children ?? [], opts, env);
-				let host = "";
-				try {
-					host = new URL(src).host;
-				} catch {
-					return image(tokens, i, opts, env, self);
-				}
-				return `<button type="button" class="remote-image" data-src="${esc(src)}" data-alt="${esc(alt)}">${esc(alt || "Image")} <span class="remote-image-from">from ${esc(host)}: show</span></button>`;
-			}
+			const button = e?.offline ? null : remoteImageButton(src, self.renderInlineAsText(t.children ?? [], opts, env));
+			if (button) return button;
 		}
 		return image(tokens, i, opts, env, self);
 	};
@@ -75,6 +66,23 @@ export function renderMarkdown(text: string, o: { untrusted?: boolean; files?: M
 
 const PREVIEW_BLOCKS = 2;
 const PREVIEW_CHARS = 160;
+
+const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/**
+ * In place of an image on another server (`src`, an https address; anything else gives null): a button naming that
+ * server, which shows the image when clicked (`remoteImageClick`).
+ */
+export function remoteImageButton(src: string, alt: string): string | null {
+	if (!/^https:\/\//i.test(src)) return null;
+	let host: string;
+	try {
+		host = new URL(src).host;
+	} catch {
+		return null;
+	}
+	return `<button type="button" class="remote-image" data-src="${escapeHtml(src)}" data-alt="${escapeHtml(alt)}">${escapeHtml(alt || "Image")} <span class="remote-image-from">from ${escapeHtml(host)}: show</span></button>`;
+}
 
 /**
  * A click on a remote image's button (`renderMarkdown`): the image it names, from an https address only, in its place.
