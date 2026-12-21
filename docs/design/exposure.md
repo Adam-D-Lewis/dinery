@@ -1,6 +1,6 @@
 # Never exposed
 
-Status: being built. The owner's invariant: **under no circumstance is dine exposed externally.** This note lists every listener dine and its relay open, who can reach each, how each authenticates, what must never be reachable from the internet, and the test that keeps each true. The [threat model](../security.md) says what dine protects; this note is about reach.
+Status: built; the relay's host needs one step ([Deploying](#deploying)). The owner's invariant: **under no circumstance is dine exposed externally.** This note lists every listener dine and its relay open, who can reach each, how each authenticates, what must never be reachable from the internet, and the test that keeps each true. The [threat model](../security.md) says what dine protects; this note is about reach.
 
 ## The rule
 
@@ -89,3 +89,13 @@ All of these run in every CI run: the tests that need an address on the internet
 
 - `dined` (both machines): by self-update. On London, LAN-open now needs the sign-in proxy to send `X-Dine-Proxy-Secret` and to reach port 7435 from a private address.
 - The relay's host (Box): run `dine relay enable --host relay.iakte.ch --contact <the same email>` once after the update. It writes the new iroh-relay config (port 80 closed), `dine-relay-access.socket` and the `dined` drop-in, and restarts `dined` and the relay. Until then `dined` binds 7436 itself (with a warning) and the daily outside check fails on TCP 80.
+
+## Slices
+
+1. Source-address rule for every TCP listener, refusal of public bind addresses.
+2. LAN-open requires the proxy's secret on every connection; no header names the first owner.
+3. Wrong invite codes spoil no open invite.
+4. The relay admits only current members and drops a key that leaves.
+5. systemd holds the relay's access-check port.
+6. The relay's own config: no port 80, no public counters, tested against the real iroh-relay.
+7. The daily outside check.
