@@ -402,7 +402,7 @@ fn pi_signs_in_with_the_claude_token_as_a_subscription_token_unless_an_api_key_i
         let out = run_pi(resume, &claude);
         assert!(
             out.starts_with(
-                "auth=sk-ant-oat01-$MSB_REST_OF_CLAUDE_CODE_OAUTH_TOKEN key=unset status=1 args="
+                "auth=sk-ant-oat01-$MSB_REST_OF_CLAUDE_CODE_OAUTH_TOKEN key=unset status=0 args="
             ),
             "{out}"
         );
@@ -413,7 +413,7 @@ fn pi_signs_in_with_the_claude_token_as_a_subscription_token_unless_an_api_key_i
         ("ANTHROPIC_API_KEY", "$MSB_ANTHROPIC_API_KEY"),
     ];
     assert!(run_pi(false, &both).starts_with("auth=unset key=$MSB_ANTHROPIC_API_KEY "));
-    assert!(run_pi(false, &[]).starts_with("auth=unset key=unset status=1 "));
+    assert!(run_pi(false, &[]).starts_with("auth=unset key=unset status=0 "));
     assert!(run_pi(false, &claude).ends_with(&format!("args=--session-id {SID} do it")));
     assert!(run_pi(true, &claude).ends_with("args=--continue"));
 }

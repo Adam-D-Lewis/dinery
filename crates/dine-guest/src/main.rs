@@ -17,6 +17,7 @@ const USAGE: &str = "usage:
   dine-guest session answer <id> claude|codex|pi <harness-session> <since-ms>
                                  (the agent's last answer, Markdown, from its own transcript)
   dine-guest hook working|idle|needs_input|claude-notification
+  dine-guest hook pi-idle    (Pi's turn ended: done or waiting, from its session file)
   dine-guest hook codex-notify <json>  (Codex's notify program: keeps the turn's last message)
   dine-guest connect <port>
   dine-guest ports           (each listening port and what it serves, JSON)
@@ -153,6 +154,15 @@ fn main() -> ExitCode {
         // Every harness's turn-end hook: done, waiting for the person, or
         // waiting for its own background work, from what it gives on stdin.
         ["hook", "idle"] => session::hook(dine_guest::turn_end::status(&hook_input())),
+        // Pi's, from the extension dine gives it: its turn's last message
+        // is in its session file for the folder it runs in.
+        ["hook", "pi-idle"] => {
+            let turn = std::env::var_os("HOME").zip(std::env::current_dir().ok());
+            let status = turn.and_then(|(home, cwd)| {
+                dine_guest::turn_end::pi(std::path::Path::new(&home), &cwd)
+            });
+            session::hook(status.unwrap_or(AgentStatus::Idle))
+        }
         ["hook", status] => match parse_status(status) {
             Some(s) => session::hook(s),
             None => return usage(),

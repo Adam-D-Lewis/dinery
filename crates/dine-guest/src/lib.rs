@@ -15,7 +15,6 @@ mod modes;
 pub mod plugins;
 pub mod ports;
 pub mod profile;
-pub mod program_status;
 pub mod screen;
 pub mod services;
 pub mod session;

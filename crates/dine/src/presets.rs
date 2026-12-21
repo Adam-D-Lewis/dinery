@@ -539,7 +539,7 @@ const MCP_SERVERS: &str = r#"{"mcpServers":{"playwright":{"command":"playwright-
 /// prefix followed by the placeholder for the rest (see [`SPLIT_SECRETS`]),
 /// which becomes the real token on the way to api.anthropic.com. An
 /// Anthropic API key, when there is one, wins.
-const PI_SCRIPT: &str = r#"export PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0 PI_PROGRAM_STATUS=1
+const PI_SCRIPT: &str = r#"export PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0 PI_PROGRAM_STATUS=0
 if [ -z "$ANTHROPIC_API_KEY" ] && [ -n "$REST_OF_CLAUDE_CODE_OAUTH_TOKEN" ]; then
   export ANTHROPIC_OAUTH_TOKEN="sk-ant-oat01-$REST_OF_CLAUDE_CODE_OAUTH_TOKEN"
 fi
@@ -569,6 +569,13 @@ const PI_FILES: &[File] = &[
         path: ".pi/agent/mcp.json",
         contents: Contents::Text(MCP_SERVERS),
         replace: false,
+    },
+    // Its status hooks, as an extension Pi loads from its home.
+    File {
+        place: Place::Home,
+        path: ".pi/agent/extensions/dine-status.ts",
+        contents: Contents::Text(include_str!("pi-status.ts")),
+        replace: true,
     },
 ];
 
@@ -787,7 +794,7 @@ pub const PRESETS: &[Preset] = &[
         browser: true,
         not_ready: None,
     },
-    // Pi asks no approvals. It reports status with OSC 7501.
+    // Pi asks no approvals. It reports status through dine's extension.
     Preset {
         id: "pi",
         name: "Pi",
@@ -811,7 +818,7 @@ pub const PRESETS: &[Preset] = &[
             warning: None,
         },
         credential: Some("anthropic"),
-        status: StatusMethod::Osc,
+        status: StatusMethod::Hooks,
         answer: Some(AnswerSource::Pi),
         files: PI_FILES,
         browser: true,

@@ -276,7 +276,7 @@ fn asks(s: &str, last: bool) -> bool {
     .any(|p| s.contains(p))
 }
 
-/// How Pi's turn ended, for Pi running in `cwd`: its status sequence says
+/// How Pi's turn ended, for Pi running in `cwd`: its turn-end hook says
 /// only that the turn ended, so the turn's last message comes from its
 /// session file, the newest in `~/.pi/agent/sessions/--<cwd>--/` (Pi's own
 /// naming; the one just written is the turn that just ended). `None` when

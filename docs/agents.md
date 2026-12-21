@@ -12,7 +12,7 @@ description: The coding agents dinery runs, and how each signs in, reports its s
 | --- | --- | --- | --- | --- | --- | --- |
 | Claude Code | `claude` | `~/.claude.json` | hooks | yes | `claude` | baked |
 | Codex | `codex` | `~/.codex/config.toml` | activity | yes | `openai` | baked |
-| Pi | `pi` | `~/.pi/agent/mcp.json` | OSC 7501 | yes | `anthropic` | baked |
+| Pi | `pi` | `~/.pi/agent/mcp.json` | hooks | yes | `anthropic` | baked |
 | Gemini CLI | `gemini` | `~/.gemini/settings.json` | hooks | yes | `gemini` | on demand |
 | opencode | `opencode` | `~/.config/opencode/opencode.json` | activity | yes | `anthropic` | on demand |
 | aider | `aider` | no MCP | activity | yes | `anthropic` | on demand, with a warning |
@@ -33,13 +33,14 @@ All twelve are ready. `~` is the agent's home in the sandbox, `/home/dine`.
 
 **No first-run screens.** No agent ever waits on its program's trust, onboarding, terms or update question: dinery answers each in the files it writes (below, per agent). Those files are written before every start, restart and resume of an agent, and once more into every running sandbox each time `dined` starts, so what a newer `dine` writes reaches sandboxes made before it without anyone doing anything (an agent already showing such a screen leaves it at its next start). The watchdog reads each agent's screen; one sitting on a known first-run screen (`dine::first_run`) is logged as an error, "dine bug: <agent> waits on its first-run ... screen", once per agent and screen.
 
-**Status.** There are three methods:
+**Status.** There are two methods:
 
-- Hooks: the agent's own hooks run `dine-guest hook working`, `idle` or `needs_input`.
-- OSC 7501: the agent writes the Program Status Protocol sequence in its terminal output. `working` means working, `blocked` means needs input, and `idle`, `done` and `error` mean idle.
+- Hooks: the agent's own hooks run `dine-guest hook working`, `idle` or `needs_input`, which tells the agent's session over its own socket.
 - Activity: terminal output in the last 3 seconds means working, a quiet terminal means idle. It never reports needs input, since a quiet terminal cannot tell waiting from done.
 
-**Done or waiting.** An agent that ends its turn by asking you something in plain text ("Want me to open a PR?", "Holding for your notes on cut 3.") waits for you as much as one at a permission prompt, but its harness only says the turn ended. So when a turn ends, `dine-guest` reads the turn's last message and shows needs input, and notifies you, when its closing sentences ask you a question, ask for notes, approval or a decision, or say the agent is holding for you. An offer after finished work ("Done. Next I could add caching.") stays idle. The rules are fixed patterns in `crates/dine-guest/src/turn_end.rs`; no model is asked and nothing leaves the sandbox. The message comes from the agent's own turn-end signal: Claude Code's and Qwen Code's Stop hook (`last_assistant_message`, else the transcript at `transcript_path`), Gemini CLI's AfterAgent hook (`prompt_response`), Codex's `notify` program (`last-assistant-message`), and for Pi, whose status sequence says only that the turn ended, its session file (the newest in `~/.pi/agent/sessions/--<folder>--/`), read before the turn's end is shown, so Pi never shows idle on its way to needs input. Codex has no hook for working, so its output still says working and idle; a turn that ended waiting shows needs input until output comes more than 3 seconds after the turn ended (you typing, or a new turn).
+No status is read from what the agent's terminal shows. The Program Status Protocol (OSC 7501) puts a status in terminal output, where any text the agent prints or displays (a README, a web page, a log) could carry one, so `dine-guest` ignores it.
+
+**Done or waiting.** An agent that ends its turn by asking you something in plain text ("Want me to open a PR?", "Holding for your notes on cut 3.") waits for you as much as one at a permission prompt, but its harness only says the turn ended. So when a turn ends, `dine-guest` reads the turn's last message and shows needs input, and notifies you, when its closing sentences ask you a question, ask for notes, approval or a decision, or say the agent is holding for you. An offer after finished work ("Done. Next I could add caching.") stays idle. The rules are fixed patterns in `crates/dine-guest/src/turn_end.rs`; no model is asked and nothing leaves the sandbox. The message comes from the agent's own turn-end signal: Claude Code's and Qwen Code's Stop hook (`last_assistant_message`, else the transcript at `transcript_path`), Gemini CLI's AfterAgent hook (`prompt_response`), Codex's `notify` program (`last-assistant-message`), and for Pi, whose turn-end hook says only that the turn ended, its session file (the newest in `~/.pi/agent/sessions/--<folder>--/`), read before the turn's end is shown, so Pi never shows idle on its way to needs input. Codex has no hook for working, so its output still says working and idle; a turn that ended waiting shows needs input until output comes more than 3 seconds after the turn ended (you typing, or a new turn).
 
 **Resume.** When a sandbox restarts or the machine reboots, dinery starts each agent with its resume command line, so it continues its last session.
 
@@ -121,7 +122,7 @@ gh signs in with the `github` credential: it reads the placeholder in `GH_TOKEN`
 ## Pi
 
 - Browser: `~/.pi/agent/mcp.json`. `~/.pi/agent/settings.json` trusts project files and turns off install telemetry.
-- Status: OSC 7501, plus needs input when a turn ends waiting for you (read from its session file). dinery starts it with `PI_PROGRAM_STATUS=1`, plus `PI_SKIP_VERSION_CHECK=1` and `PI_TELEMETRY=0`.
+- Status: hooks, from an extension dinery writes on every boot (`~/.pi/agent/extensions/dine-status.ts`): working when a run starts, needs input while a dialog waits, and at the end of a run `dine-guest hook pi-idle`, which reads the turn's last message from Pi's session file and shows needs input when it waits for you. dinery starts Pi with `PI_PROGRAM_STATUS=0`, so Pi writes no status sequence, plus `PI_SKIP_VERSION_CHECK=1` and `PI_TELEMETRY=0`.
 - Resume: `pi --continue`.
 - Install: in the base (`dine-base:v6`), with `--ignore-scripts`, so a sandbox that may reach only a few hosts (a [workflow](workflows.md)'s) runs it without reaching npm.
 - Model and instructions: a workflow starts Pi with `--model provider/model` and `--append-system-prompt` (both in `pi --help` for 1.5.2), and resumes it with them.

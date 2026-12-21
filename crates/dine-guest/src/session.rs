@@ -5,9 +5,13 @@
 //! and may type and resize. Watchers get only status and exit frames. Any
 //! client may report a hook status. Watchers that ask also get the
 //! screen's last line of text whenever it changes, at most every 250 ms.
+//!
+//! Status comes from hooks over the socket and from output activity, never
+//! from what the output says: a status escape sequence (the Program Status
+//! Protocol's OSC 7501) in text the program prints or shows, a README or a
+//! web page, would set it for anyone who can get text in front of it.
 
 use crate::history::History;
-use crate::program_status::{ProgramStatus, REPLY, Report};
 use crate::screen::Screen;
 use crate::status::StatusTracker;
 use dine_proto::AgentStatus;
@@ -43,8 +47,6 @@ struct Client {
 struct Shared {
     history: History,
     tracker: StatusTracker,
-    /// OSC 7501 reports in the output count as hooks.
-    program: ProgramStatus,
     sent: AgentStatus,
     exit: Option<i32>,
     /// The program's process group, until it has been reaped (its id may
@@ -175,7 +177,6 @@ pub fn run(id: &str, argv: &[String]) -> io::Result<i32> {
     let shared = Arc::new(Mutex::new(Shared {
         history: History::new(80, 24, SCROLLBACK),
         tracker: StatusTracker::default(),
-        program: ProgramStatus::default(),
         sent: AgentStatus::Starting,
         exit: None,
         group,
@@ -273,56 +274,11 @@ fn pump_output(master: &File, shared: &Mutex<Shared>) {
         s.screen_changed = true;
         s.tracker.on_output(Instant::now());
         s.progress = Instant::now();
-        let mut asked = false;
-        let mut ended = false;
-        for r in s.program.feed(&buf[..n]) {
-            match r {
-                // A turn that ended: done, or waiting for the person? Held
-                // back until its last message is read, so the agent is not
-                // shown idle on its way to needs input.
-                Report::Status(AgentStatus::Idle)
-                    if s.tracker.current(Instant::now()) == AgentStatus::Working =>
-                {
-                    ended = true
-                }
-                Report::Status(st) => {
-                    ended = false;
-                    s.tracker.on_hook(st)
-                }
-                Report::Query => asked = true,
-            }
-        }
         s.broadcast(&TermFrame::Data(buf[..n].to_vec()).encode(), |c| {
             c.interactive
         });
-        let pid = s.group.map(|g| g.as_raw_nonzero().get());
-        if !ended {
-            s.publish_status(Instant::now());
-        }
-        drop(s);
-        if ended {
-            let status = turn_end_of(pid).unwrap_or(AgentStatus::Idle);
-            let mut s = shared.lock().unwrap();
-            s.tracker.on_hook(status);
-            s.publish_status(Instant::now());
-        }
-        // Answered as the terminal would, so the program starts reporting.
-        if asked {
-            let mut w = master;
-            let _ = w.write_all(REPLY);
-        }
+        s.publish_status(Instant::now());
     }
-}
-
-/// How the turn of the program `pid` that just ended over its status
-/// sequence ended, from its own record: Pi's session file for its folder.
-fn turn_end_of(pid: Option<i32>) -> Option<AgentStatus> {
-    let cwd = match pid {
-        Some(p) => std::fs::read_link(format!("/proc/{p}/cwd")).ok()?,
-        None => std::env::current_dir().ok()?,
-    };
-    let home = std::env::var_os("HOME")?;
-    crate::turn_end::pi(std::path::Path::new(&home), &cwd)
 }
 
 /// Takes a client out of the list when its connection is done.

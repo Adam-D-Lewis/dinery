@@ -67,7 +67,7 @@ Threat model: a prompt-injected agent, page or repository (anything the orchestr
 - **Typing into a credentialed sandbox is the owner's.** Messaging an agent lets the orchestrator use what its sandbox holds. Into its own children (which hold no more than it does) it types freely; into any other sandbox that holds a credential beyond a model sign-in, or a Chrome profile or host folder, `dine send` is refused and `dine ask --send` makes a card naming each of them (`delegate::orchestrator_may`). Adding an agent works only in sandboxes it started.
 - **What it starts holds no more than it does** (`delegate::child_policy`): of the defaults, only what the orchestrator holds (its model sign-in at most), its network, its size. A child with a credential is a `dine ask --new` card.
 - Links in its messages open in the app only when they are an agent's page (`/a/<machine>/<agent>`); it cannot send the owner to another screen of the app filled in by it.
-- `send` to an agent that waits for input is refused, and a message it queued earlier is not typed in while the target waits for input, so it cannot answer a permission prompt by timing. This rests on the agent's status, which is exact for presets that report it with hooks or OSC 7501 and a guess for those that report terminal activity.
+- `send` to an agent that waits for input is refused, and a message it queued earlier is not typed in while the target waits for input, so it cannot answer a permission prompt by timing. This rests on the agent's status, which is exact for presets that report it with hooks and a guess for those that report terminal activity.
 - It holds no credential but its model sign-in.
 
 The independent security review's findings and what was done about each: [Review](#review).

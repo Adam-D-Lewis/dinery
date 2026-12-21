@@ -335,31 +335,6 @@ fn a_hook_with_a_wiped_environment_still_finds_its_session() {
 }
 
 #[test]
-fn program_status_reports_set_the_status_and_its_query_is_answered() {
-    let dir = tempdir();
-    let reply_len = dine_guest::program_status::REPLY.len();
-    // Ask like a program in raw mode, print the answer in hex, then report.
-    let script = format!(
-        r"stty -icanon -echo; printf '\033]7501;?\033\\'; r=$(head -c {reply_len} | od -An -tx1 | tr -d ' \n'); echo reply:$r.
-printf '\033]7501;state=blocked:kind=question\033\\'; read x
-printf '\033]7501;state=done\007'; read y"
-    );
-    let mut child = start(&dir, "s9", &["sh", "-c", &script]);
-    let mut w = Client::attach(&dir, "s9", false);
-    let mut a = Client::attach(&dir, "s9", true);
-    let want: String = dine_guest::program_status::REPLY
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    a.until(|t, _| t.contains(&format!("reply:{want}.")));
-    w.until(|_, f| f.contains(&TermFrame::Status(AgentStatus::NeedsInput)));
-    a.send(TermFrame::Data(b"\n".to_vec()));
-    w.until(|_, f| f.contains(&TermFrame::Status(AgentStatus::Idle)));
-    child.kill().unwrap();
-    child.wait().unwrap();
-}
-
-#[test]
 fn watchers_that_ask_get_the_screens_last_line_as_it_changes() {
     let dir = tempdir();
     let script = "echo step one; read x; printf 'step two\r'; printf 'step three'; read y";
@@ -779,7 +754,7 @@ fn codexs_notify_of_a_turn_that_asks_the_person_is_needs_input() {
     child.wait().unwrap();
 }
 
-/// Pi's status sequence says only that its turn ended. A turn whose last
+/// Pi's turn-end hook says only that its turn ended. A turn whose last
 /// message, in Pi's session file, asks the person is needs input, and the
 /// agent is never shown idle on the way there.
 #[test]
@@ -788,12 +763,12 @@ fn pis_turn_that_ends_asking_the_person_is_needs_input() {
     let home = dir.join("home");
     let work = dir.join("film");
     std::fs::create_dir_all(&work).unwrap();
-    let script = r"printf '\033]7501;state=working\033\\'; read x; printf '\033]7501;state=done\033\\'; read y";
+    let script = format!("{BIN} hook working; read x; {BIN} hook pi-idle; read y");
     let mut child = Command::new(BIN)
         .env("DINE_RUN", &dir)
         .env("HOME", &home)
         .current_dir(&work)
-        .args(["session", "run", "s13", "--", "sh", "-c", script])
+        .args(["session", "run", "s13", "--", "sh", "-c", &script])
         .spawn()
         .unwrap();
     let sock = dir.join("s13.sock");
@@ -936,6 +911,45 @@ fn the_replay_carries_the_size_each_part_was_written_at() {
     let back = seen.iter().rposition(|x| x == "175x52").unwrap();
     assert!(at("two") < back && back < at("three"), "{seen:?}");
     assert_eq!(seen.last().map(String::as_str), Some("100x40"), "{seen:?}");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+/// The status a watcher that attaches now is told first.
+fn status_now(dir: &Path, id: &str) -> AgentStatus {
+    let mut w = Client::attach(dir, id, false);
+    let (_, frames) = w.until(|_, f| f.iter().any(|f| matches!(f, TermFrame::Status(_))));
+    frames
+        .into_iter()
+        .find_map(|f| match f {
+            TermFrame::Status(s) => Some(s),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// Text the agent merely prints or shows (a README, a web page, a log)
+/// may hold a Program Status sequence (OSC 7501). It sets nothing: only
+/// the hooks dine installs, over the session's socket, report status.
+#[test]
+fn printed_status_sequences_do_not_change_status() {
+    let dir = tempdir();
+    let script = format!(
+        r"printf '\033]7501;state=blocked:kind=question\033\\\033]7501;state=blocked\007'; echo shown; read x
+{BIN} hook needs_input
+printf '\033]7501;state=working\033\\\033]7501;state=idle\007'; echo after; read y"
+    );
+    let mut child = start(&dir, "s20", &["sh", "-c", &script]);
+    let mut a = Client::attach(&dir, "s20", true);
+    a.until(|t, _| t.contains("shown"));
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(status_now(&dir, "s20"), AgentStatus::Working);
+
+    // The hook says it waits; printed sequences after it do not hide that.
+    a.send(TermFrame::Data(b"\n".to_vec()));
+    a.until(|t, _| t.contains("after"));
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(status_now(&dir, "s20"), AgentStatus::NeedsInput);
     child.kill().unwrap();
     child.wait().unwrap();
 }
