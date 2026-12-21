@@ -119,7 +119,7 @@ Each machine must have dine where `install.sh` (or `scripts/deploy-receive.sh`) 
    scripts/release-key.sh
    ```
 
-   It makes a P-256 key pair, pipes the private key straight into the `DINE_RELEASE_SIGNING_KEY` Actions secret (never written to disk or printed), adds the public key to `crates/dine/release-key.pem`, commits and pushes. Until that secret exists, CI's `publish` job prints a notice and publishes nothing. The push it makes is the first build that trusts the key, and CI publishes it as `edge`.
+   It sets up the `release` environment ([The signing key](#the-signing-key)), makes a P-256 key pair, pipes the private key straight into that environment's `DINE_RELEASE_SIGNING_KEY` secret (never written to disk or printed), adds the public key to `crates/dine/release-key.pem`, commits and pushes. Until the key is there and nowhere else, CI's `publish` job says why and publishes nothing. The push it makes is the first build that trusts the key, and CI publishes it as `edge`.
 2. **Once, a read-only token** (while the repository is private): a fine-grained GitHub token for this repository only, with the "Contents: Read-only" permission (Settings, Developer settings, Fine-grained tokens).
 3. **On each machine, one last time by the old path**, install that first build (the current playbook deploy, or `scripts/deploy.sh`). Then:
 
@@ -131,6 +131,18 @@ Each machine must have dine where `install.sh` (or `scripts/deploy-receive.sh`) 
 
    A credential with this variable is not given to sandboxes unless you grant it. `dine update --now` says "up to date" when the machine already runs the newest edge build.
 4. Stop the per-push deploy (the watcher that runs the playbook on every push). With self-update each machine takes the newest build at most once per gap, so a burst of pushes restarts dined once, not once per push, one machine at a time.
+
+### The signing key
+
+Whoever can read `DINE_RELEASE_SIGNING_KEY` can install code on every machine with self-update on, so it is kept where only `main`'s own workflow code reaches it:
+
+- It is a secret of the `release` GitHub environment, not of the repository. A repository secret is readable by a workflow on any branch, so before signing, the `release-guard` job of `ci.yml` and `release-sign.yml` checks that it cannot read the key and that the environment lets exactly one branch deploy, `main` (`scripts/release-guard.sh`). If either is not so, nothing is signed or published and the run says why. `scripts/ci/signing-jobs.py` (in CI's `scripts` job) fails if a workflow job reads the key outside that environment, without waiting for the guard, or in a workflow a tag starts.
+- `edge`: CI's `publish` job signs each push to `main` that passed.
+- `stable`: `release.yml` runs the tag's own code, so it never holds the key. When it has published the release it starts `release-sign.yml` on `main`, which signs only if the tag's commit is in `main`'s history (`scripts/release-ancestry.sh`) and the files are the ones that tag's passed `release.yml` run built. A tag pushed on a side branch gets no signature and no serial ahead of `main`, and the website's install command does not serve its installer.
+- So anyone who can push to `main` can still ship a signed build. These settings are the owner's, in the repository's settings; dine's workflows do not change them:
+  - **Branch protection or a ruleset on `main`** (pull requests with review, no force push), if pushes to `main` should need a second person.
+  - **Required reviewers on the `release` environment**, if each signing should wait for a person's approval (every `edge` build would then wait too). `release-guard` mentions when there are none.
+  - **A tag ruleset** so only admins create or move `v*` tags, and **immutable releases**, so a published release's files cannot be replaced.
 
 ### Rotating the key
 
@@ -171,7 +183,7 @@ A tag `v<version>` runs `.github/workflows/release.yml`, which publishes the Git
 - `install.sh`, with the SHA-256 of both dine tarballs written in: the one installer for Linux and Macs. Publishing the release runs `pages.yml`, which copies it to `https://dinery.aktech.app/install.sh` after checking it against `SHA256SUMS` (`scripts/site-installer.sh`), so the short install command installs this release on either.
 - `SHA256SUMS`, listing every file above.
 - A build provenance attestation for each file (only while the repository is public).
-- `dine-update.json`, the signed manifest the `stable` channel installs, when the `DINE_RELEASE_SIGNING_KEY` secret is set. It names the Linux tarball and the web tarball: self-update is Linux only, a Mac runs `install.sh` again.
+- `dine-update.json`, the signed manifest the `stable` channel installs, added a few minutes later by `release-sign.yml` from `main` when the signing key is set up ([The signing key](#the-signing-key)). It names the Linux tarball and the web tarball: self-update is Linux only, a Mac runs `install.sh` again. A tag whose commit is not on `main` fails the run.
 
 The Linux desktop app (`.deb`, AppImage) is not in the release: `scripts/build-desktop.sh` builds it inside a microsandbox VM, which the release runners do not set up.
 
@@ -181,10 +193,10 @@ The release is created last, so a failed run publishes no release (the web image
 
 The version is already 0.2.0 in `Cargo.toml`, `desktop/Cargo.toml`, `desktop/tauri.conf.json` and the iPhone app; the workflow fails when `Cargo.toml` or `desktop/Cargo.toml` differs from the tag.
 
-1. **Optional, once: the release signing key**, for `dine-update.json` (self-update's `stable` channel and `scripts/web-pull.sh`). Without it the release has no `dine-update.json` and the run prints a notice. It commits the public key, so do it before tagging:
+1. **Optional, once: the release signing key**, for `dine-update.json` (self-update's `stable` channel and `scripts/web-pull.sh`). Without it the release has no `dine-update.json` and `release-sign.yml` says why. It commits the public key, so do it before tagging:
 
    ```sh
-   scripts/release-key.sh   # needs gh signed in as a repository admin; sets the DINE_RELEASE_SIGNING_KEY secret
+   scripts/release-key.sh   # needs gh signed in as a repository admin; sets the release environment's DINE_RELEASE_SIGNING_KEY secret
    ```
 
 2. **The changelog.** In `CHANGELOG.md`, rename `## [Unreleased]` to `## [0.2.0] - <the date you tag, YYYY-MM-DD>`, add an empty `## [Unreleased]` above it, and change the links at the bottom to:
@@ -228,7 +240,7 @@ If a job fails for a reason outside the code, re-run the failed jobs from the ru
 
 - A newer push to the same branch or pull request cancels the run it supersedes (`concurrency`), so a slow runner never builds up a queue; on `main` the newest commit is the one published.
 - `changes` decides which suites a change needs, with a few API calls: a change under `web/` alone skips the Rust suite, a docs-only change skips both. Changes to `crates/dine-proto`, `crates/dine-web`, `Cargo.lock`, the toolchain or the workflows run both.
-- Linux jobs run on GitHub's hosted `ubuntu-24.04` runner and Mac jobs on `macos-15`, in this repository and in a fork, so a fork's CI runs with nothing to set up. A fork publishes nothing until it sets its own `DINE_RELEASE_SIGNING_KEY` secret.
+- Linux jobs run on GitHub's hosted `ubuntu-24.04` runner and Mac jobs on `macos-15`, in this repository and in a fork, so a fork's CI runs with nothing to set up. A fork publishes nothing until it runs `scripts/release-key.sh` for itself.
 - The `LINUX_RUNNER` repository variable, when set, names the runner label the Linux jobs of `ci`, `chaos`, `pages` and `release` use instead (for example a larger GitHub-hosted runner). `e2e-fresh` and `quickstart` always use a fresh `ubuntu-24.04`. Do not point it at a self-hosted runner while the repository is public: pull requests from forks would run their code on it.
 - Every job has a timeout. npm's download cache and the Cargo caches are kept between runs.
 

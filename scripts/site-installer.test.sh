@@ -18,6 +18,8 @@ case "\$1 \$2" in
 	500) echo "gh: Server Error (HTTP 500)" >&2; exit 1 ;;
 	*) echo "\$FAKE_LATEST" ;;
 	esac ;;
+"api repos/o/r/compare/main...\$FAKE_LATEST")
+	echo "\${FAKE_COMPARE:-behind}" ;;
 "release download")
 	[ "\$3" = "\$FAKE_LATEST" ] || { echo "gh: no release \$3" >&2; exit 1; }
 	shift 3; dir=. files=
@@ -60,5 +62,15 @@ echo "ok: no release fails the build and says so"
 
 if FAKE_LATEST=500 run "$t/site"; then fail "an API error passed"; fi
 echo "ok: an API error fails"
+
+# A release whose tag is not on main (pushed by anyone who can push a tag) is never served.
+(cd "$t/release" && printf '#!/bin/sh\nVERSION=0.2.0\n' >install.sh && sha256sum dine.tar.gz install.sh >SHA256SUMS)
+for status in diverged ahead; do
+	if FAKE_COMPARE=$status run "$t/site"; then fail "served the installer of a tag that is $status of main"; fi
+	[ ! -e "$t/site/install.sh" ] || fail "an off-main installer was left in the site"
+	grep -q "not on main" "$t/out" || { cat "$t/out"; fail "does not say the tag is not on main"; }
+done
+FAKE_COMPARE=identical run "$t/site" || { cat "$t/out"; fail "a tag at main's head was refused"; }
+echo "ok: serves only a release whose tag is on main"
 
 echo "site-installer tests passed"

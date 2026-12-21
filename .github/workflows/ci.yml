@@ -477,6 +477,12 @@ jobs:
         run: python3 -I plugins/python/dine_plugin_test.py
       - name: CI job times tests
         run: python3 -I scripts/ci/job_times_test.py
+      - name: Signing key reach (workflows), release guard and tag ancestry tests
+        run: |
+          python3 -I scripts/ci/signing_jobs_test.py
+          scripts/release-guard.test.sh
+          scripts/release-ancestry.test.sh
+          python3 -I scripts/ci/release_key_docs_test.py
 
   rust:
     needs: [changes, fmt, clippy, macos-check, test-build, test-build-bins, test-build-it, test-build-it-deps, test, guest, desktop, scripts]
@@ -776,10 +782,41 @@ jobs:
       this-run: ${{ (needs.release-dine.result == 'success' && needs.guest.result == 'success') && 'true' || 'false' }}
     secrets: inherit
 
+  # Whether the signing key is out of reach of every branch but main
+  # (scripts/release-guard.sh, docs/deploy.md "The signing key"). Until it
+  # is, nothing is signed or published.
+  release-guard:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      ready: ${{ steps.guard.outputs.ready }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY_OUTSIDE_ENVIRONMENT: ${{ secrets.DINE_RELEASE_SIGNING_KEY }}
+        run: |
+          if scripts/release-guard.sh; then
+            echo ready=true >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Not signed or published: the release signing key is not locked to main (above; docs/deploy.md, The signing key)"
+          fi
+
   publish:
-    needs: [changes, fmt, clippy, test-build, test-build-bins, test-build-it, test-build-it-deps, test, guest, desktop, scripts, web, chat-layout, release-dine]
+    needs: [changes, fmt, clippy, test-build, test-build-bins, test-build-it, test-build-it-deps, test, guest, desktop, scripts, web, chat-layout, release-dine, release-guard]
+    # The signing key is a secret of this environment, which only main may
+    # deploy to.
+    environment: release
     if: >-
       always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      && needs.release-guard.outputs.ready == 'true'
       && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
       && needs.release-dine.result == 'success' && needs.guest.result == 'success'
       && needs.web.result == 'success'

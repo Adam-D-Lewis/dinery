@@ -65,6 +65,18 @@ jobs:
             --jq '.data.repository.object.history.totalCount')
           [[ $n =~ ^[0-9]+$ ]]
           echo "serial=$n" | tee -a "$GITHUB_OUTPUT"
+      # A tag off main publishes nothing. (release-sign.yml makes the same
+      # check from main's own code before it signs: a tag's own release.yml
+      # could leave this step out.)
+      - name: The tag is on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --jq .status)
+          case $status in
+            identical|behind) ;;
+            *) echo "::error::$GITHUB_REF_NAME ($GITHUB_SHA) is not on main (compare: $status): tag a commit of main"; exit 1 ;;
+          esac
       - name: Web app
         env:
           # The same pin as .github/actions/web-pkg.
@@ -276,8 +288,8 @@ jobs:
           path: target/desktop/*.dmg
           retention-days: 3
 
-  # One install.sh for both platforms, checksums, the signed manifest and
-  # attestations, then the release itself.
+  # One install.sh for both platforms, checksums and attestations, then the
+  # release itself, then release-sign.yml for the signed manifest.
   publish:
     needs: [web, release, macos, macos-app]
     runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
@@ -311,21 +323,6 @@ jobs:
           if grep -n '@[A-Z0-9_]*@' install.sh; then echo "install.sh has an unfilled placeholder"; exit 1; fi
           sha256sum "$linux" "$mac" "$web" "$dmg" install.sh > SHA256SUMS
           cat SHA256SUMS
-      # The stable channel of self-update reads the newest release's
-      # dine-update.json (docs/deploy.md). Self-update is for Linux only
-      # (a Mac runs install.sh again), so it names the Linux build and the
-      # web app.
-      - name: Sign for self-update
-        env:
-          DINE_RELEASE_SIGNING_KEY: ${{ secrets.DINE_RELEASE_SIGNING_KEY }}
-          SERIAL: ${{ needs.web.outputs.serial }}
-        run: |
-          if [ -z "$DINE_RELEASE_SIGNING_KEY" ]; then
-            echo "::notice::No dine-update.json: the DINE_RELEASE_SIGNING_KEY secret is not set (scripts/release-key.sh)"
-            exit 0
-          fi
-          version=${GITHUB_REF_NAME#v}
-          scripts/release-manifest.sh stable "$GITHUB_SHA" "$SERIAL" "$version" "dist/dine-$version-x86_64-linux.tar.gz" "dist/dine-web-$version.tar.gz" > dist/dine-update.json
       # Provenance goes through Sigstore's public transparency log, which answers 500 at times
       # (three times on 2026-12-11). Three tries, minutes apart; the last one fails the job, so a
       # release is never published without its provenance.
@@ -364,7 +361,12 @@ jobs:
         run: |
           command -v gh >/dev/null || { sudo apt-get -o DPkg::Lock::Timeout=600 update -qq && sudo apt-get -o DPkg::Lock::Timeout=600 install -y -qq gh; }
           notes="Install on Linux (x86_64) or an Apple-silicon Mac: curl -fsSL https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/install.sh | sh"
-          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.dmg dist/install.sh dist/SHA256SUMS $(ls dist/dine-update.json 2>/dev/null) --title "dine $GITHUB_REF_NAME" --notes "$notes"
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.dmg dist/install.sh dist/SHA256SUMS --title "dine $GITHUB_REF_NAME" --notes "$notes"
           # A release made with this job's token starts no other workflow, so pages.yml's release
           # trigger never fires (v0.2.0's site kept install.sh a 404): start the site build directly.
           gh workflow run pages.yml -R "$GITHUB_REPOSITORY" --ref main
+          # The stable channel of self-update reads the newest release's dine-update.json
+          # (docs/deploy.md). This workflow runs the tag's own code and never holds the signing
+          # key: release-sign.yml, run from main, checks the tag is on main and that this run
+          # built the files, then signs them.
+          gh workflow run release-sign.yml -R "$GITHUB_REPOSITORY" --ref main -f tag="$GITHUB_REF_NAME" -f run="$GITHUB_RUN_ID"
