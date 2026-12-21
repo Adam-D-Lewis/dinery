@@ -12,9 +12,14 @@
 //! Read-only allows get, list and watch, and no port-forward or proxy,
 //! which reach past the API. Impersonation headers are refused: the real
 //! credential might be allowed to impersonate. Under any limits, exec and
-//! attach are refused, and a workload an agent writes may not mount or
-//! read a Secret or a service account token, and runs with the token off
-//! (`workload_body`).
+//! attach are refused, and so are the API server's proxies to nodes,
+//! services and pods, RBAC writes and PersistentVolume writes
+//! (`reaches_the_node`). A workload an agent writes (any kind with a pod
+//! template, created, replaced or patched) may use only emptyDir,
+//! configMap, persistentVolumeClaim, ephemeral and downwardAPI volumes,
+//! may not read a Secret or a service account token, and must meet the
+//! "restricted" Pod Security Standard; dine fills in its safe settings
+//! where the agent left them out (`workload_body`).
 //!
 //! Revoking a grant (`Proxy::set` without it) refuses its placeholder from
 //! then on and cuts its open watches, log streams and exec sessions.
@@ -228,6 +233,27 @@ fn hands_back_credentials(i: &Info) -> Option<String> {
     }
 }
 
+/// Requests that reach past a workload to the node or the cluster's
+/// rights, under any limits: the API server's proxies (to a node's
+/// kubelet, a service, a pod), RBAC writes, and PersistentVolumes (which
+/// can be a directory on the node for a claim to mount).
+fn reaches_the_node(i: &Info) -> Option<String> {
+    let core = i.group.as_deref() == Some("");
+    let reads = matches!(i.verb.as_str(), "get" | "list" | "watch");
+    match (i.resource.as_deref(), i.subresource.as_deref()) {
+        (Some("nodes" | "services" | "pods"), Some("proxy")) | (Some("proxy"), _) if core => {
+            Some("the API server's proxy reaches past the API, to a node or into a pod".into())
+        }
+        (Some("persistentvolumes"), _) if core && !reads && i.verb != "delete" => {
+            Some("a PersistentVolume can be a directory on the node".into())
+        }
+        (Some(r), _) if i.group.as_deref() == Some("rbac.authorization.k8s.io") && !reads => Some(
+            format!("changing {r} would give lasting rights on the cluster"),
+        ),
+        _ => None,
+    }
+}
+
 /// Resources whose objects hold a pod spec.
 fn holds_pods(i: &Info) -> bool {
     matches!(
@@ -249,20 +275,119 @@ pub fn writes_pods(i: &Info) -> bool {
         && matches!(i.verb.as_str(), "create" | "update" | "patch")
 }
 
-/// Why pod spec `spec` would bring a Secret or a token into reach, if it would.
+/// Volume types a workload may use: none reaches the node, a Secret or a
+/// token. Anything else (hostPath, nfs, a CSI driver, a Secret, a
+/// projected token) is refused.
+const VOLUMES: &[&str] = &[
+    "emptyDir",
+    "configMap",
+    "persistentVolumeClaim",
+    "ephemeral",
+    "downwardAPI",
+];
+
+/// Where request `i`'s body holds its pod spec, as a JSON pointer.
+fn pod_spec_at(i: &Info) -> &'static str {
+    match i.resource.as_deref() {
+        Some("pods") => "/spec",
+        Some("podtemplates") => "/template/spec",
+        Some("cronjobs") => "/spec/jobTemplate/spec/template/spec",
+        _ => "/spec/template/spec",
+    }
+}
+
+/// Why a `securityContext` (a pod's or a container's) breaks Kubernetes'
+/// "restricted" Pod Security Standard, if it does.
+fn security_context_problem(sc: &serde_json::Value) -> Option<String> {
+    let bad = |pointer: &str, value: serde_json::Value| sc.pointer(pointer) == Some(&value);
+    let unconfined = |pointer: &str| {
+        sc.pointer(pointer)
+            .and_then(|v| v.as_str())
+            .is_some_and(|t| t.eq_ignore_ascii_case("Unconfined"))
+    };
+    if bad("/privileged", true.into()) {
+        return Some("a privileged container".into());
+    }
+    if bad("/allowPrivilegeEscalation", true.into()) {
+        return Some("a container allowed to escalate its privileges".into());
+    }
+    if bad("/runAsNonRoot", false.into()) || bad("/runAsUser", 0.into()) {
+        return Some("a container running as root".into());
+    }
+    if unconfined("/seccompProfile/type") || unconfined("/appArmorProfile/type") {
+        return Some("a container without its seccomp or AppArmor profile".into());
+    }
+    if sc
+        .pointer("/procMount")
+        .is_some_and(|v| v.as_str() != Some("Default"))
+    {
+        return Some("a container with /proc unmasked".into());
+    }
+    if bad("/windowsOptions/hostProcess", true.into()) {
+        return Some("a Windows host process".into());
+    }
+    let added = sc
+        .pointer("/capabilities/add")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if let Some(cap) = added
+        .iter()
+        .find(|c| c.as_str() != Some("NET_BIND_SERVICE"))
+    {
+        return Some(format!("a container adding capability {cap}"));
+    }
+    if let Some(se) = sc.get("seLinuxOptions") {
+        let ok_type = se.get("type").and_then(|t| t.as_str()).is_none_or(|t| {
+            matches!(
+                t,
+                "" | "container_t" | "container_init_t" | "container_kvm_t"
+            )
+        });
+        if !ok_type || se.get("user").is_some() || se.get("role").is_some() {
+            return Some("a container with its own SELinux options".into());
+        }
+    }
+    if sc
+        .get("sysctls")
+        .and_then(|v| v.as_array())
+        .is_some_and(|a| !a.is_empty())
+    {
+        return Some("a pod setting sysctls".into());
+    }
+    None
+}
+
+/// Why pod spec `spec` would reach the node, a Secret or a token, if it
+/// would: a volume not in `VOLUMES`, a host namespace or port, or a pod or
+/// container that breaks the "restricted" Pod Security Standard.
 fn pod_spec_problem(spec: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
     let arr = |v: Option<&serde_json::Value>| -> Vec<serde_json::Value> {
         v.and_then(|v| v.as_array()).cloned().unwrap_or_default()
     };
     for v in arr(spec.get("volumes")) {
-        if v.get("secret").is_some() {
-            return Some("a pod mounting a Secret".into());
+        let kinds: Vec<&String> = v
+            .as_object()
+            .map(|m| {
+                m.keys()
+                    .filter(|k| *k != "name" && !k.starts_with('$'))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(k) = kinds.iter().find(|k| !VOLUMES.contains(&k.as_str())) {
+            return Some(format!("a pod mounting a {k} volume"));
         }
-        for src in arr(v.pointer("/projected/sources")) {
-            if src.get("secret").is_some() || src.get("serviceAccountToken").is_some() {
-                return Some("a pod mounting a Secret or a service account token".into());
-            }
+    }
+    for k in ["hostNetwork", "hostPID", "hostIPC"] {
+        if spec.get(k) == Some(&serde_json::Value::Bool(true)) {
+            return Some(format!("a pod sharing the node's namespaces ({k})"));
         }
+    }
+    if let Some(why) = spec
+        .get("securityContext")
+        .and_then(security_context_problem)
+    {
+        return Some(why);
     }
     for key in ["containers", "initContainers", "ephemeralContainers"] {
         for c in arr(spec.get(key)) {
@@ -275,62 +400,157 @@ fn pod_spec_problem(spec: &serde_json::Map<String, serde_json::Value>) -> Option
             {
                 return Some("a container reading a Secret into its environment".into());
             }
+            if arr(c.get("ports"))
+                .iter()
+                .any(|p| p.get("hostPort").and_then(|h| h.as_u64()).unwrap_or(0) != 0)
+            {
+                return Some("a container on a port of the node (hostPort)".into());
+            }
+            if let Some(why) = c.get("securityContext").and_then(security_context_problem) {
+                return Some(why);
+            }
         }
     }
     if spec.get("automountServiceAccountToken") == Some(&serde_json::Value::Bool(true)) {
         return Some("a pod mounting its service account's token".into());
     }
-    None
+    patch_directive_problem(&serde_json::Value::Object(spec.clone()))
 }
 
-/// Checks every pod spec in `v` and turns its service account token off.
-fn fix_pod_specs(v: &mut serde_json::Value) -> Result<(), String> {
+/// Strategic merge patch directives that would strip the safe settings dine
+/// fills in (`$retainKeys`, `$deleteFromPrimitiveList`, `$patch: delete` on
+/// anything but a list item).
+fn patch_directive_problem(v: &serde_json::Value) -> Option<String> {
     match v {
         serde_json::Value::Object(m) => {
-            let spec = ["containers", "initContainers", "volumes"]
-                .iter()
-                .any(|k| m.contains_key(*k));
-            if spec {
-                if let Some(why) = pod_spec_problem(m) {
-                    return Err(why);
-                }
-                m.insert(
-                    "automountServiceAccountToken".into(),
-                    serde_json::Value::Bool(false),
-                );
+            if m.keys()
+                .any(|k| k == "$retainKeys" || k.starts_with("$deleteFromPrimitiveList"))
+                || (m.get("$patch").and_then(|p| p.as_str()) == Some("delete")
+                    && !m.contains_key("name"))
+            {
+                return Some("a patch directive removing a pod's settings".into());
             }
-            m.values_mut().try_for_each(fix_pod_specs)
+            m.values().find_map(patch_directive_problem)
         }
-        serde_json::Value::Array(a) => a.iter_mut().try_for_each(fix_pod_specs),
-        _ => Ok(()),
+        serde_json::Value::Array(a) => a.iter().find_map(patch_directive_problem),
+        _ => None,
     }
 }
 
-/// A body writing a pod spec (`writes_pods`), as it goes on: refused when
-/// it would bring a Secret or a service account token within the agent's
-/// reach (mounted, in a container's environment, or the token mounted by
-/// default and read by a command the agent chose), else with every pod
-/// spec in it running without its service account's token.
-pub fn workload_body(content_type: &str, body: &[u8]) -> Result<Vec<u8>, String> {
+/// Why a pod's annotations turn off its AppArmor or seccomp profile, if
+/// they do.
+fn annotations_problem(meta: Option<&serde_json::Value>) -> Option<String> {
+    let notes = meta?.get("annotations")?.as_object()?;
+    notes
+        .iter()
+        .any(|(k, v)| {
+            (k.contains("apparmor.security.beta.kubernetes.io")
+                || k.contains("seccomp.security.alpha.kubernetes.io"))
+                && v.as_str()
+                    .is_some_and(|v| v.to_ascii_lowercase().contains("unconfined"))
+        })
+        .then(|| "a pod without its AppArmor or seccomp profile".into())
+}
+
+/// Member `key` of object `v`, made an empty object if it is missing or
+/// not an object (a patch's `null`, which would remove it).
+fn object_at<'a>(
+    v: &'a mut serde_json::Value,
+    key: &str,
+) -> &'a mut serde_json::Map<String, serde_json::Value> {
+    let m = v.as_object_mut().expect("an object");
+    let slot = m
+        .entry(key)
+        .or_insert_with(|| serde_json::Value::Object(Default::default()));
+    if !slot.is_object() {
+        *slot = serde_json::Value::Object(Default::default());
+    }
+    slot.as_object_mut().expect("an object")
+}
+
+/// Fills in what the "restricted" standard asks where `spec` leaves it
+/// out: no service account token, a non-root user, the runtime's default
+/// seccomp profile, and in every container no privilege escalation and
+/// every capability dropped.
+fn fix_pod_spec(spec: &mut serde_json::Value) {
+    let m = spec.as_object_mut().expect("an object");
+    m.insert(
+        "automountServiceAccountToken".into(),
+        serde_json::Value::Bool(false),
+    );
+    let sc = object_at(spec, "securityContext");
+    sc.entry("runAsNonRoot")
+        .or_insert(serde_json::Value::Bool(true));
+    sc.entry("seccompProfile")
+        .or_insert_with(|| serde_json::json!({"type": "RuntimeDefault"}));
+    for key in ["containers", "initContainers", "ephemeralContainers"] {
+        let Some(list) = spec.get_mut(key).and_then(|v| v.as_array_mut()) else {
+            continue;
+        };
+        for c in list.iter_mut().filter(|c| c.is_object()) {
+            if c.get("$patch").is_some() {
+                continue;
+            }
+            let sc = object_at(c, "securityContext");
+            sc.entry("allowPrivilegeEscalation")
+                .or_insert(serde_json::Value::Bool(false));
+            let caps = sc
+                .entry("capabilities")
+                .or_insert_with(|| serde_json::json!({}));
+            if !caps.is_object() {
+                *caps = serde_json::json!({});
+            }
+            let drop = caps
+                .as_object_mut()
+                .expect("an object")
+                .entry("drop")
+                .or_insert_with(|| serde_json::json!([]));
+            if !drop.is_array() {
+                *drop = serde_json::json!([]);
+            }
+            let drop = drop.as_array_mut().expect("an array");
+            if !drop.iter().any(|d| d.as_str() == Some("ALL")) {
+                drop.push("ALL".into());
+            }
+        }
+    }
+}
+
+/// A body writing a pod spec (`writes_pods`) of request `i`, as it goes
+/// on: refused when the pod would reach the node, a Secret or a service
+/// account token (`pod_spec_problem`), else with the safe settings filled
+/// in (`fix_pod_spec`). A JSON patch may not touch the pod spec at all.
+pub fn workload_body(i: &Info, content_type: &str, body: &[u8]) -> Result<Vec<u8>, String> {
     let refused = |why: String| {
-        format!("{why} would bring a credential within the agent's reach; dine does not allow it")
+        format!(
+            "{why} would reach the node or bring a credential within the agent's reach; dine does not allow it"
+        )
     };
+    let at = pod_spec_at(i);
     if content_type.starts_with("application/json-patch+json") {
         let ops: Vec<serde_json::Value> = serde_json::from_slice(body)
             .map_err(|_| "dine reads JSON patches only as JSON".to_string())?;
+        // One path holds the other: the op writes into the pod spec, or
+        // replaces something holding it.
+        let overlaps = |p: &str| {
+            let p = p.replace("~1", "/").replace("~0", "~");
+            p == at
+                || p.is_empty()
+                || at.starts_with(&format!("{p}/"))
+                || p.starts_with(&format!("{at}/"))
+        };
         for op in &ops {
-            let path = op["path"].as_str().unwrap_or("").to_ascii_lowercase();
-            for part in [
-                "/containers",
-                "/initcontainers",
-                "/ephemeralcontainers",
-                "/volumes",
-                "/automountserviceaccounttoken",
-                "/serviceaccount",
-            ] {
-                if path.contains(part) {
-                    return Err(refused(format!("a JSON patch to {path}")));
-                }
+            let path = op["path"].as_str().unwrap_or("");
+            let from = op["from"].as_str();
+            if overlaps(path) || from.is_some_and(overlaps) {
+                return Err(refused(format!("a JSON patch to {path}")));
+            }
+            if op["value"]
+                .to_string()
+                .to_ascii_lowercase()
+                .contains("unconfined")
+            {
+                return Err(refused(format!("a JSON patch to {path}")));
             }
         }
         return Ok(body.to_vec());
@@ -338,7 +558,22 @@ pub fn workload_body(content_type: &str, body: &[u8]) -> Result<Vec<u8>, String>
     let mut v: serde_json::Value = serde_json::from_slice(body).map_err(|_| {
         "dine reads workloads only as JSON: send this one as JSON (kubectl does)".to_string()
     })?;
-    fix_pod_specs(&mut v).map_err(refused)?;
+    let meta_at = at.strip_suffix("/spec").map(|m| format!("{m}/metadata"));
+    if let Some(why) = annotations_problem(meta_at.as_deref().and_then(|m| v.pointer(m))) {
+        return Err(refused(why));
+    }
+    if let Some(spec) = v.pointer_mut(at) {
+        if spec.is_null() {
+            *spec = serde_json::Value::Object(Default::default());
+        }
+        let Some(m) = spec.as_object() else {
+            return Err(refused("a pod spec that is not an object".into()));
+        };
+        if let Some(why) = pod_spec_problem(m) {
+            return Err(refused(why));
+        }
+        fix_pod_spec(spec);
+    }
     serde_json::to_vec(&v).map_err(|e| e.to_string())
 }
 
@@ -349,6 +584,9 @@ pub fn allowed(limits: &Limits, i: &Info) -> Result<(), String> {
     }
     if let Some(why) = hands_back_credentials(i) {
         return Err(why);
+    }
+    if let Some(why) = reaches_the_node(i) {
+        return Err(format!("{why}; dine does not allow it"));
     }
     // A command run in a pod reads what the pod holds: its service
     // account's token, its mounted Secrets.
@@ -577,7 +815,10 @@ impl Proxy {
                             .and_then(|v| v.to_str().ok())
                             .unwrap_or("application/json")
                             .to_ascii_lowercase();
-                        workload_body(&ct, &b.to_bytes())
+                        match info.as_ref() {
+                            Some(i) => workload_body(i, &ct, &b.to_bytes()),
+                            None => Err("dine could not read this request".into()),
+                        }
                     }
                     Err(_) => Err(format!(
                         "dine reads at most {MAX_WORKLOAD} bytes of a workload"

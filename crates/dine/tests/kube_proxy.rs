@@ -542,3 +542,226 @@ async fn workloads_never_bring_a_secret_or_a_token_into_reach() {
     }
     assert_eq!(s[2].body, r#"{"spec":{"replicas":3}}"#);
 }
+
+/// What a workload an agent writes can never do, whatever kind carries
+/// its pod spec and however it is written (create, replace, patch): reach
+/// the node it runs on. Volumes are only emptyDir, configMap,
+/// persistentVolumeClaim, ephemeral and downwardAPI; the pod meets
+/// Kubernetes' "restricted" Pod Security Standard (no privileged
+/// container, host namespace, host port, added capability past
+/// NET_BIND_SERVICE, root user, privilege escalation, unconfined seccomp,
+/// unmasked /proc or sysctl), with the safe settings filled in where the
+/// agent left them out. The API server's proxies to nodes, services and
+/// pods, and RBAC and PersistentVolume writes, are refused under any limits.
+#[tokio::test]
+async fn workloads_never_reach_the_node() {
+    let pki = Pki::new();
+    let (server, seen) = fake_api(&pki, Some(REAL)).await;
+    let (_p, base, _) = proxy(vec![grant(
+        &pki,
+        &server,
+        Auth::Bearer(REAL.into()),
+        Limits::default(),
+    )])
+    .await;
+    use serde_json::json;
+    let c = |sc: serde_json::Value| json!({"name": "c", "image": "busybox", "securityContext": sc});
+    let spec = |extra: serde_json::Value| {
+        let mut s = json!({"containers": [c(json!({}))]});
+        s.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        s
+    };
+    let template = |s: serde_json::Value| json!({"metadata": {"labels": {"a": "b"}}, "spec": s});
+    let host_root = spec(json!({"volumes": [{"name": "root", "hostPath": {"path": "/"}}]}));
+    let mut refused: Vec<(&str, String, String)> = Vec::new();
+    for s in [
+        host_root.clone(),
+        spec(json!({"hostPID": true})),
+        spec(json!({"hostNetwork": true})),
+        spec(json!({"hostIPC": true})),
+        spec(
+            json!({"volumes": [{"name": "d", "nfs": {"server": "nfs.example.com", "path": "/"}}]}),
+        ),
+        spec(
+            json!({"securityContext": {"sysctls": [{"name": "kernel.core_pattern", "value": "|/tmp/x"}]}}),
+        ),
+        spec(json!({"securityContext": {"runAsUser": 0}})),
+        spec(json!({"securityContext": {"seccompProfile": {"type": "Unconfined"}}})),
+        json!({"containers": [c(json!({"privileged": true}))]}),
+        json!({"containers": [c(json!({"capabilities": {"add": ["SYS_ADMIN"]}}))]}),
+        json!({"containers": [c(json!({"procMount": "Unmasked"}))]}),
+        json!({"containers": [c(json!({"allowPrivilegeEscalation": true}))]}),
+        json!({"containers": [c(json!({"runAsNonRoot": false}))]}),
+        json!({"initContainers": [c(json!({"privileged": true}))], "containers": [c(json!({}))]}),
+        json!({"containers": [{"name": "c", "image": "busybox", "ports": [{"containerPort": 80, "hostPort": 80}]}]}),
+    ] {
+        refused.push(("POST", "/api/v1/namespaces/dev/pods".into(), pod(s)));
+    }
+    // Every kind that carries a pod template, the node's root in it.
+    let wrapped = |kind: &str, api: &str, spec: serde_json::Value| {
+        json!({"apiVersion": api, "kind": kind, "metadata": {"name": "w"}, "spec": spec})
+            .to_string()
+    };
+    for (path, kind, api) in [
+        (
+            "/apis/apps/v1/namespaces/dev/deployments",
+            "Deployment",
+            "apps/v1",
+        ),
+        (
+            "/apis/apps/v1/namespaces/dev/statefulsets",
+            "StatefulSet",
+            "apps/v1",
+        ),
+        (
+            "/apis/apps/v1/namespaces/dev/daemonsets",
+            "DaemonSet",
+            "apps/v1",
+        ),
+        (
+            "/apis/apps/v1/namespaces/dev/replicasets",
+            "ReplicaSet",
+            "apps/v1",
+        ),
+        ("/apis/batch/v1/namespaces/dev/jobs", "Job", "batch/v1"),
+        (
+            "/api/v1/namespaces/dev/replicationcontrollers",
+            "ReplicationController",
+            "v1",
+        ),
+    ] {
+        refused.push((
+            "POST",
+            path.into(),
+            wrapped(kind, api, json!({"template": template(host_root.clone())})),
+        ));
+    }
+    refused.push((
+        "POST",
+        "/apis/batch/v1/namespaces/dev/cronjobs".into(),
+        wrapped(
+            "CronJob",
+            "batch/v1",
+            json!({"schedule": "* * * * *", "jobTemplate": {"spec": {"template": template(host_root.clone())}}}),
+        ),
+    ));
+    refused.push((
+        "POST",
+        "/api/v1/namespaces/dev/podtemplates".into(),
+        json!({"apiVersion": "v1", "kind": "PodTemplate", "metadata": {"name": "t"}, "template": template(host_root.clone())}).to_string(),
+    ));
+    // Replacing a Deployment, and patching only the pod's own settings.
+    refused.push((
+        "PUT",
+        "/apis/apps/v1/namespaces/dev/deployments/d".into(),
+        wrapped(
+            "Deployment",
+            "apps/v1",
+            json!({"template": template(json!({"containers": [c(json!({"privileged": true}))]}))}),
+        ),
+    ));
+    refused.push((
+        "PATCH",
+        "/apis/apps/v1/namespaces/dev/deployments/d".into(),
+        json!({"spec": {"template": {"spec": {"hostNetwork": true}}}}).to_string(),
+    ));
+    // A PersistentVolume on the node's disk, for a claim to mount.
+    refused.push((
+        "POST",
+        "/api/v1/persistentvolumes".into(),
+        json!({"apiVersion": "v1", "kind": "PersistentVolume", "metadata": {"name": "pv"}, "spec": {"capacity": {"storage": "1Gi"}, "accessModes": ["ReadWriteOnce"], "hostPath": {"path": "/"}}}).to_string(),
+    ));
+    // RBAC: lasting rights for anyone.
+    for path in [
+        "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings",
+        "/apis/rbac.authorization.k8s.io/v1/clusterroles",
+        "/apis/rbac.authorization.k8s.io/v1/namespaces/dev/rolebindings",
+        "/apis/rbac.authorization.k8s.io/v1/namespaces/dev/roles",
+    ] {
+        refused.push(("POST", path.into(), "{}".into()));
+    }
+    // The API server's proxies reach the kubelet and anything in the pod.
+    for (method, path) in [
+        ("POST", "/api/v1/nodes/n1/proxy/run/kube-system/p/c"),
+        ("GET", "/api/v1/nodes/n1/proxy/pods"),
+        ("GET", "/api/v1/namespaces/dev/services/web/proxy/"),
+        ("GET", "/api/v1/namespaces/dev/pods/web/proxy/"),
+        ("GET", "/api/v1/namespaces/dev/services/web:80/proxy/admin"),
+    ] {
+        refused.push((method, path.into(), String::new()));
+    }
+    let mut passed = Vec::new();
+    for (method, path, body) in &refused {
+        let content = match *method {
+            "PATCH" => "application/strategic-merge-patch+json",
+            _ => "application/json",
+        };
+        let r = reqwest::Client::new()
+            .request(method.parse().unwrap(), format!("{base}{path}"))
+            .bearer_auth(PLACEHOLDER)
+            .header("content-type", content)
+            .body(body.clone())
+            .send()
+            .await
+            .unwrap();
+        if r.status().as_u16() != 403 {
+            passed.push(format!("{method} {path} {body}: {}", r.status()));
+        }
+    }
+    // A JSON patch replacing a Deployment's whole template.
+    let r = reqwest::Client::new()
+        .patch(format!("{base}/apis/apps/v1/namespaces/dev/deployments/d"))
+        .bearer_auth(PLACEHOLDER)
+        .header("content-type", "application/json-patch+json")
+        .body(json!([{"op": "replace", "path": "/spec/template", "value": template(host_root.clone())}]).to_string())
+        .send()
+        .await
+        .unwrap();
+    if r.status().as_u16() != 403 {
+        passed.push(format!("JSON patch of /spec/template: {}", r.status()));
+    }
+    assert!(passed.is_empty(), "not refused: {passed:#?}");
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "a refused call reached the cluster: {:?}",
+        seen.lock().unwrap()
+    );
+
+    // An ordinary pod passes, with the safe settings filled in where it
+    // left them out, and so do the volumes that stay off the node.
+    let plain = pod(json!({
+        "containers": [{"name": "c", "image": "nginx", "securityContext": {"capabilities": {"add": ["NET_BIND_SERVICE"]}}}],
+        "volumes": [
+            {"name": "e", "emptyDir": {}},
+            {"name": "m", "configMap": {"name": "cm"}},
+            {"name": "p", "persistentVolumeClaim": {"claimName": "data"}},
+            {"name": "d", "downwardAPI": {"items": []}},
+        ],
+    }));
+    let (status, answer) = send(&base, "POST", "/api/v1/namespaces/dev/pods", &plain).await;
+    assert_eq!(status, 200, "{answer}");
+    let up: serde_json::Value = serde_json::from_str(&seen.lock().unwrap()[0].body).unwrap();
+    assert_eq!(up["spec"]["securityContext"]["runAsNonRoot"], true, "{up}");
+    assert_eq!(
+        up["spec"]["securityContext"]["seccompProfile"]["type"], "RuntimeDefault",
+        "{up}"
+    );
+    let sc = &up["spec"]["containers"][0]["securityContext"];
+    assert_eq!(sc["allowPrivilegeEscalation"], false, "{up}");
+    assert_eq!(sc["capabilities"]["drop"], json!(["ALL"]), "{up}");
+    assert_eq!(
+        sc["capabilities"]["add"],
+        json!(["NET_BIND_SERVICE"]),
+        "{up}"
+    );
+    // Port-forwarding stays: it reaches the pod, not the node.
+    let (status, _) = get(
+        &base,
+        "/api/v1/namespaces/dev/pods/web/portforward",
+        PLACEHOLDER,
+    )
+    .await;
+    assert_ne!(status, 403);
+}
