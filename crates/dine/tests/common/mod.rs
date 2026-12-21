@@ -644,10 +644,14 @@ pub fn state_db(home: &std::path::Path) -> std::sync::Arc<dine::state::Db> {
     std::sync::Arc::new(dine::state::Db::open(&home.join("data/state.db"), key).unwrap())
 }
 
-/// The UDP ports process `pid` listens on, from /proc.
+/// The UDP ports process `pid` listens on, from /proc. None for a dined
+/// that has just exited on its own (its role in the fleet changed) and is
+/// not reaped yet: its /proc entry refuses to be read.
 pub fn udp_ports(pid: u32) -> Vec<u16> {
-    let inodes: Vec<String> = std::fs::read_dir(format!("/proc/{pid}/fd"))
-        .unwrap()
+    let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+        return Vec::new();
+    };
+    let inodes: Vec<String> = fds
         .flatten()
         .filter_map(|e| std::fs::read_link(e.path()).ok())
         .filter_map(|l| {

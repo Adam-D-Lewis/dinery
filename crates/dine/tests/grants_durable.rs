@@ -198,29 +198,18 @@ async fn a_grant_of_the_owners_own_credential_survives_restarts_handovers_and_ru
     )
     .await;
 
-    // The one way it goes: alice revokes it, once the restarted machine
-    // serves her again.
-    let until = Instant::now() + Duration::from_secs(30);
-    while matches!(
-        as_person(&device, &f.worker.d, f.keys[1], ALICE, &Request::List).await,
-        Response::Error { .. }
-    ) {
-        assert!(Instant::now() < until, "{}", logs(&f));
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-    let r = as_person(
-        &device,
-        &f.worker.d,
-        f.keys[1],
-        ALICE,
-        &Request::UpdatePolicy {
+    // The one way it goes: an explicit revoke, here by the owner at that
+    // machine (the control plane now).
+    let r = f
+        .worker
+        .d
+        .request(Request::UpdatePolicy {
             workspace: agent.workspace.clone(),
             change: dine_proto::PolicyChange::Revoke {
                 credential: own.clone(),
             },
-        },
-    )
-    .await;
+        })
+        .await;
     assert!(!matches!(r, Response::Error { .. }), "{r:?}\n{}", logs(&f));
     keeps(&f.worker.d, &agent, &[], "the revoke", || logs(&f)).await;
 }
