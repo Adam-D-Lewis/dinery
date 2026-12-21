@@ -6,7 +6,12 @@
 //! tokens, the SMTP password, connector client secrets) are sealed one by
 //! one with XChaCha20-Poly1305 under a key kept outside the data directory
 //! (`key`). Each sealed value is bound to its row, so a value copied into
-//! another row does not open. Names, hosts and settings stay readable.
+//! another row does not open. Names, hosts and settings stay readable, but
+//! what decides where a secret goes is bound under the same key: each
+//! credential's meta (its kind, hosts, headers), each document (the fleet's
+//! settings, the mail server among them) and each Chrome profile's meta
+//! carry a tag (`bound`) over their exact text, so a writer of the data
+//! directory without the key cannot point a stored token at another host.
 //!
 //! The connection sits behind a std mutex. Every method takes it for one
 //! short, synchronous piece of work and never across an `.await`.
@@ -125,12 +130,22 @@ const MIGRATIONS: &[&str] = &[
     // 4: a transcript its owner deleted is kept as a mark with nothing in
     // it, so its sandbox's later captures do not bring it back.
     "ALTER TABLE transcripts ADD COLUMN erased INTEGER NOT NULL DEFAULT 0;",
+    // 5: the tag binding each row's readable part to the key (`Db::tag`).
+    // An older dine ignores it; rows it wrote have none until `Db::bind`.
+    "ALTER TABLE credentials ADD COLUMN bound BLOB;
+    ALTER TABLE documents ADD COLUMN bound BLOB;
+    ALTER TABLE chrome_profiles ADD COLUMN bound BLOB;",
 ];
 
 mod transcripts;
 pub use transcripts::{TranscriptRow, TranscriptWrite};
 
 const KEY_CHECK: &[u8] = b"dine control plane key check v1";
+/// The key check of a database whose every row is bound (`Db::bind`): from
+/// then on a row without its tag is refused. Changing it back needs a
+/// sealed copy of the old check, so only an older copy of the same database
+/// could undo it.
+const KEY_CHECK_BOUND: &[u8] = b"dine control plane key check v1, rows bound";
 
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
@@ -157,6 +172,8 @@ pub type Result<T> = std::result::Result<T, DbError>;
 pub struct Db {
     conn: Mutex<Connection>,
     cipher: XChaCha20Poly1305,
+    /// Every row carries its tag (`KEY_CHECK_BOUND`).
+    bound: std::sync::atomic::AtomicBool,
 }
 
 /// A conflict found while importing another machine's state: both versions
@@ -199,6 +216,7 @@ impl Db {
         let db = Db {
             conn: Mutex::new(conn),
             cipher: XChaCha20Poly1305::new(&key.0.into()),
+            bound: std::sync::atomic::AtomicBool::new(false),
         };
         db.check_key()?;
         Ok(db)
@@ -216,17 +234,79 @@ impl Db {
                 r.get(0)
             })
             .optional()?;
-        match have {
+        let bound = match have {
             Some(s) => match self.open_sealed(&s, "key_check") {
-                Ok(v) if v == KEY_CHECK => Ok(()),
-                _ => Err(DbError::WrongKey),
+                Ok(v) if v == KEY_CHECK => false,
+                Ok(v) if v == KEY_CHECK_BOUND => true,
+                _ => return Err(DbError::WrongKey),
             },
+            // A new database: bound from its first row.
             None => {
-                let s = self.seal(KEY_CHECK, "key_check");
+                let s = self.seal(KEY_CHECK_BOUND, "key_check");
                 c.execute("INSERT INTO key_check (id, sealed) VALUES (1, ?1)", [s])?;
-                Ok(())
+                true
+            }
+        };
+        self.bound
+            .store(bound, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// The tag binding `text`, the readable part of row `key` of `table`,
+    /// to this database's key.
+    fn tag(&self, table: &str, key: &str, text: &str) -> Vec<u8> {
+        self.seal(b"", &format!("bound:{table}:{key}\n{text}"))
+    }
+
+    /// Refuses `text` unless `tag` binds it; a row with no tag passes only
+    /// in a database not bound yet (one an older dine wrote).
+    fn check_tag(&self, table: &str, key: &str, text: &str, tag: Option<&[u8]>) -> Result<()> {
+        let what = || DbError::Tampered(format!("{table} {key}"));
+        match tag {
+            Some(t) => match self.open_sealed(t, &format!("bound:{table}:{key}\n{text}")) {
+                Ok(v) if v.is_empty() => Ok(()),
+                _ => Err(what()),
+            },
+            None if self.bound.load(std::sync::atomic::Ordering::SeqCst) => Err(what()),
+            None => Ok(()),
+        }
+    }
+
+    /// Tags every row an older dine left without one, then marks the
+    /// database bound, so a row without its tag is refused from then on.
+    /// Run once a new build has outlived an update's health check
+    /// (`state::seal_after`): an older build put back reads the rows still.
+    pub fn bind(&self) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        for (table, key) in [
+            ("credentials", "name"),
+            ("documents", "name"),
+            ("chrome_profiles", "id"),
+        ] {
+            let text = if table == "documents" { "body" } else { "meta" };
+            let rows: Vec<(String, String)> = {
+                let mut st = tx.prepare(&format!(
+                    "SELECT {key}, {text} FROM {table} WHERE bound IS NULL"
+                ))?;
+                st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<std::result::Result<_, _>>()?
+            };
+            for (k, t) in rows {
+                tx.execute(
+                    &format!("UPDATE {table} SET bound = ?2 WHERE {key} = ?1"),
+                    params![k, self.tag(table, &k, &t)],
+                )?;
             }
         }
+        tx.execute(
+            "UPDATE key_check SET sealed = ?1 WHERE id = 1",
+            [self.seal(KEY_CHECK_BOUND, "key_check")],
+        )?;
+        tx.commit()?;
+        self.bound
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
     }
 
     /// `aad` binds the sealed bytes to where they are kept.
@@ -283,19 +363,23 @@ impl Db {
             oauth: None,
             ..c.clone()
         };
+        let meta = serde_json::to_string(&meta)?;
         conn.execute(
-            "INSERT INTO credentials (name, meta, secret) VALUES (?1, ?2, ?3)
-             ON CONFLICT (name) DO UPDATE SET meta = excluded.meta, secret = excluded.secret",
+            "INSERT INTO credentials (name, meta, secret, bound) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (name) DO UPDATE SET meta = excluded.meta, secret = excluded.secret,
+             bound = excluded.bound",
             params![
                 c.name,
-                serde_json::to_string(&meta)?,
-                self.seal(&secret, &format!("credential:{}", c.name))
+                meta,
+                self.seal(&secret, &format!("credential:{}", c.name)),
+                self.tag("credentials", &c.name, &meta)
             ],
         )?;
         Ok(())
     }
 
-    fn join(&self, name: &str, meta: &str, secret: &[u8]) -> Result<Credential> {
+    fn join(&self, name: &str, meta: &str, secret: &[u8], tag: Option<&[u8]>) -> Result<Credential> {
+        self.check_tag("credentials", name, meta, tag)?;
         let mut c: Credential = serde_json::from_str(meta)?;
         let s: CredentialSecret =
             serde_json::from_slice(&self.open_sealed(secret, &format!("credential:{name}"))?)?;
@@ -310,26 +394,30 @@ impl Db {
     }
 
     fn get_credential(&self, conn: &Connection, name: &str) -> Result<Option<Credential>> {
-        let row: Option<(String, Vec<u8>)> = conn
+        let row: Option<(String, Vec<u8>, Option<Vec<u8>>)> = conn
             .query_row(
-                "SELECT meta, secret FROM credentials WHERE name = ?1",
+                "SELECT meta, secret, bound FROM credentials WHERE name = ?1",
                 [name],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        row.map(|(m, s)| self.join(name, &m, &s)).transpose()
+        row.map(|(m, s, t)| self.join(name, &m, &s, t.as_deref()))
+            .transpose()
     }
 
     /// Every credential, by name.
     pub fn credentials(&self) -> Result<Vec<Credential>> {
-        let rows: Vec<(String, String, Vec<u8>)> = {
+        type Row = (String, String, Vec<u8>, Option<Vec<u8>>);
+        let rows: Vec<Row> = {
             let conn = self.conn.lock().unwrap();
-            let mut st =
-                conn.prepare("SELECT name, meta, secret FROM credentials ORDER BY name")?;
-            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            let mut st = conn
+                .prepare("SELECT name, meta, secret, bound FROM credentials ORDER BY name")?;
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
                 .collect::<std::result::Result<_, _>>()?
         };
-        rows.iter().map(|(n, m, s)| self.join(n, m, s)).collect()
+        rows.iter()
+            .map(|(n, m, s, t)| self.join(n, m, s, t.as_deref()))
+            .collect()
     }
 
     pub fn credential_remove(&self, name: &str) -> Result<bool> {
@@ -382,12 +470,15 @@ impl Db {
     /// Every Chrome profile, by id, without its archive.
     pub fn chrome_profiles(&self) -> Result<Vec<(String, ChromeProfile)>> {
         let conn = self.conn.lock().unwrap();
-        let mut st = conn.prepare("SELECT id, meta FROM chrome_profiles ORDER BY id")?;
-        let rows: Vec<(String, String)> = st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        let mut st = conn.prepare("SELECT id, meta, bound FROM chrome_profiles ORDER BY id")?;
+        let rows: Vec<(String, String, Option<Vec<u8>>)> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<std::result::Result<_, _>>()?;
         rows.into_iter()
-            .map(|(id, m)| Ok((id, serde_json::from_str(&m)?)))
+            .map(|(id, m, t)| {
+                self.check_tag("chrome_profiles", &id, &m, t.as_deref())?;
+                Ok((id, serde_json::from_str(&m)?))
+            })
             .collect()
     }
 
@@ -427,19 +518,21 @@ impl Db {
         archive: Option<&[u8]>,
     ) -> Result<()> {
         let meta = serde_json::to_string(meta)?;
+        let tag = self.tag("chrome_profiles", id, &meta);
         match archive {
             Some(a) => {
                 let sealed = self.seal(a, &format!("chrome-profile:{id}"));
                 conn.execute(
-                    "INSERT INTO chrome_profiles (id, meta, data) VALUES (?1, ?2, ?3)
-                     ON CONFLICT (id) DO UPDATE SET meta = excluded.meta, data = excluded.data",
-                    params![id, meta, sealed],
+                    "INSERT INTO chrome_profiles (id, meta, data, bound) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT (id) DO UPDATE SET meta = excluded.meta, data = excluded.data,
+                     bound = excluded.bound",
+                    params![id, meta, sealed, tag],
                 )?;
             }
             None => {
                 conn.execute(
-                    "UPDATE chrome_profiles SET meta = ?2 WHERE id = ?1",
-                    params![id, meta],
+                    "UPDATE chrome_profiles SET meta = ?2, bound = ?3 WHERE id = ?1",
+                    params![id, meta, tag],
                 )?;
             }
         }
@@ -501,11 +594,11 @@ impl Db {
     // Documents: the profile and the fleet's settings, one JSON each.
 
     pub fn doc_get<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>> {
-        get_doc(&self.conn.lock().unwrap(), name)
+        self.get_doc(&self.conn.lock().unwrap(), name)
     }
 
     pub fn doc_put<T: Serialize>(&self, name: &str, v: &T) -> Result<()> {
-        put_doc(&self.conn.lock().unwrap(), name, v)
+        self.put_doc(&self.conn.lock().unwrap(), name, v)
     }
 
     // Blobs: the profile's file contents, by SHA-256.
@@ -711,11 +804,11 @@ impl Import<'_> {
     }
 
     pub fn doc_get<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>> {
-        get_doc(self.tx, name)
+        self.db.get_doc(self.tx, name)
     }
 
     pub fn doc_put<T: Serialize>(&self, name: &str, v: &T) -> Result<()> {
-        put_doc(self.tx, name, v)
+        self.db.put_doc(self.tx, name, v)
     }
 
     pub fn blob_put(&self, bytes: &[u8]) -> Result<FileRef> {
@@ -744,15 +837,19 @@ impl Import<'_> {
 
     /// Chrome profile `id`, what anyone sees of it and its archive opened.
     pub fn chrome_get(&self, id: &str) -> Result<Option<(ChromeProfile, Vec<u8>)>> {
-        let meta: Option<String> = self
+        let row: Option<(String, Option<Vec<u8>>)> = self
             .tx
             .query_row(
-                "SELECT meta FROM chrome_profiles WHERE id = ?1",
+                "SELECT meta, bound FROM chrome_profiles WHERE id = ?1",
                 [id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let Some(meta) = meta else { return Ok(None) };
+        let Some((meta, tag)) = row else {
+            return Ok(None);
+        };
+        self.db
+            .check_tag("chrome_profiles", id, &meta, tag.as_deref())?;
         let archive = self
             .db
             .get_chrome_archive(self.tx, id)?
@@ -843,22 +940,32 @@ fn save_schedules(conn: &Connection, g: &ScheduleSync) -> Result<()> {
     Ok(())
 }
 
-fn get_doc<T: DeserializeOwned>(conn: &Connection, name: &str) -> Result<Option<T>> {
-    let body: Option<String> = conn
-        .query_row("SELECT body FROM documents WHERE name = ?1", [name], |r| {
-            r.get(0)
-        })
-        .optional()?;
-    Ok(body.map(|b| serde_json::from_str(&b)).transpose()?)
-}
+impl Db {
+    fn get_doc<T: DeserializeOwned>(&self, conn: &Connection, name: &str) -> Result<Option<T>> {
+        let row: Option<(String, Option<Vec<u8>>)> = conn
+            .query_row(
+                "SELECT body, bound FROM documents WHERE name = ?1",
+                [name],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((body, tag)) = row else {
+            return Ok(None);
+        };
+        self.check_tag("documents", name, &body, tag.as_deref())?;
+        Ok(Some(serde_json::from_str(&body)?))
+    }
 
-fn put_doc<T: Serialize>(conn: &Connection, name: &str, v: &T) -> Result<()> {
-    conn.execute(
-        "INSERT INTO documents (name, body, updated_ms) VALUES (?1, ?2, ?3)
-         ON CONFLICT (name) DO UPDATE SET body = excluded.body, updated_ms = excluded.updated_ms",
-        params![name, serde_json::to_string(v)?, now_ms() as i64],
-    )?;
-    Ok(())
+    fn put_doc<T: Serialize>(&self, conn: &Connection, name: &str, v: &T) -> Result<()> {
+        let body = serde_json::to_string(v)?;
+        conn.execute(
+            "INSERT INTO documents (name, body, updated_ms, bound) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (name) DO UPDATE SET body = excluded.body,
+             updated_ms = excluded.updated_ms, bound = excluded.bound",
+            params![name, body, now_ms() as i64, self.tag("documents", name, &body)],
+        )?;
+        Ok(())
+    }
 }
 
 fn put_blob(conn: &Connection, bytes: &[u8]) -> Result<FileRef> {

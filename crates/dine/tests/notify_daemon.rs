@@ -31,8 +31,7 @@ fn home(name: &str) -> PathBuf {
     let data = home.join("data");
     std::fs::create_dir_all(&data).unwrap();
     let key = iroh::SecretKey::generate();
-    let hex: String = key.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
-    std::fs::write(data.join("identity"), hex).unwrap();
+    crate::common::plant_identity(&home, &key);
     let fleet = dine::fleet::Fleet::genesis(&key, "lab", "https://relay.example.net", 1);
     std::fs::write(data.join("fleet.json"), serde_json::to_vec(&fleet).unwrap()).unwrap();
     let msb = home.join("msb");

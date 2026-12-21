@@ -264,7 +264,14 @@ impl Daemon {
                     })?,
             ),
         };
-        let keys = crate::update::sign::Keys::trusted(&data.join(update::KEYS_FILE))?;
+        if data.join(update::KEYS_FILE).exists() {
+            tracing::warn!(
+                "{} is not read: extra release keys are trusted only from {}",
+                data.join(update::KEYS_FILE).display(),
+                update::keys_file(&data).display()
+            );
+        }
+        let keys = crate::update::sign::Keys::trusted(&update::keys_file(&data))?;
         let gh = update::Github::new(&s, token, &self.github).map_err(|e| e.to_string())?;
         let (m, assets) = update::newest(&gh, &s, &keys, &self.update_manifest).await?;
         let running = update::running(&state);

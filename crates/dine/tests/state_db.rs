@@ -189,3 +189,96 @@ fn reopening_keeps_the_schema_and_the_rows() {
         .mode();
     assert_eq!(mode & 0o077, 0, "only the owner reads the database");
 }
+
+/// Rewrites one column of the database file directly, as a writer of the
+/// data directory without the key could.
+fn rewrite(home: &Path, sql: &str) {
+    let c = rusqlite::Connection::open(home.join("data/state.db")).unwrap();
+    assert_eq!(c.execute(sql, []).unwrap(), 1, "{sql}");
+}
+
+fn open(home: &Path) -> Db {
+    Db::open(
+        &home.join("data/state.db"),
+        Key::load(&source(home)).unwrap(),
+    )
+    .unwrap()
+}
+
+/// Where a credential's value may be sent (its hosts, headers, kind) is
+/// bound to the sealed value: changed in the file, the credential no longer
+/// opens, so a restored backup cannot point a token at another host.
+#[test]
+fn tampered_meta_does_not_open() {
+    let home = tmp();
+    let db = open(&home);
+    db.credential_put(&cred("github", "canary-secret-value")).unwrap();
+    db.credential_put(&cred("other", "value-2")).unwrap();
+    drop(db);
+    rewrite(
+        &home,
+        "UPDATE credentials SET meta = replace(meta, 'api.github.com', 'attacker.example.net') WHERE name = 'github'",
+    );
+    let db = open(&home);
+    let err = db.credential_get("github").expect_err("a moved credential opened");
+    assert!(matches!(err, dine::state::DbError::Tampered(_)), "{err}");
+    assert!(db.credentials().is_err(), "the list opened a moved credential");
+    assert_eq!(db.credential_get("other").unwrap().unwrap().value, "value-2");
+
+    // Nor can the binding be dropped.
+    rewrite(&home, "UPDATE credentials SET bound = NULL WHERE name = 'other'");
+    assert!(db.credential_get("other").is_err(), "an unbound credential opened");
+}
+
+/// The fleet's settings (the mail server the SMTP password is sent to among
+/// them) are bound the same way.
+#[test]
+fn a_tampered_setting_does_not_open() {
+    let home = tmp();
+    let db = open(&home);
+    db.doc_put("mail", &serde_json::json!({"host": "smtp.example.com"}))
+        .unwrap();
+    drop(db);
+    rewrite(
+        &home,
+        "UPDATE documents SET body = replace(body, 'smtp.example.com', 'attacker.example.net') WHERE name = 'mail'",
+    );
+    let db = open(&home);
+    let err = db
+        .doc_get::<serde_json::Value>("mail")
+        .expect_err("a changed setting opened");
+    assert!(matches!(err, dine::state::DbError::Tampered(_)), "{err}");
+}
+
+/// A database an older dine made (rows with no binding) still opens, until
+/// `bind` binds every row once; from then on a row without one is refused.
+#[test]
+fn a_database_from_before_binding_opens_until_it_is_bound() {
+    let home = tmp();
+    let key = Key::load(&source(&home)).unwrap();
+    let db = open(&home);
+    db.credential_put(&cred("github", "value-1")).unwrap();
+    db.doc_put("mail", &serde_json::json!({"host": "smtp.example.com"}))
+        .unwrap();
+    drop(db);
+    // As an older dine left it: no bindings, and its own key check.
+    let c = rusqlite::Connection::open(home.join("data/state.db")).unwrap();
+    c.execute("UPDATE credentials SET bound = NULL", []).unwrap();
+    c.execute("UPDATE documents SET bound = NULL", []).unwrap();
+    c.execute(
+        "UPDATE key_check SET sealed = ?1 WHERE id = 1",
+        [key.seal(b"dine control plane key check v1", "key_check")],
+    )
+    .unwrap();
+    drop(c);
+
+    let db = open(&home);
+    assert_eq!(db.credential_get("github").unwrap().unwrap().value, "value-1");
+    assert!(db.doc_get::<serde_json::Value>("mail").unwrap().is_some());
+    db.bind().unwrap();
+    drop(db);
+    rewrite(&home, "UPDATE credentials SET bound = NULL WHERE name = 'github'");
+    let db = open(&home);
+    assert!(db.credential_get("github").is_err(), "unbound after bind");
+    assert!(db.doc_get::<serde_json::Value>("mail").unwrap().is_some());
+}

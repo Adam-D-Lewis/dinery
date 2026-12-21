@@ -546,7 +546,7 @@ pub async fn run(
             std::time::Duration::from_secs(10 * 60),
         )),
         saves: Saves::default(),
-        push: Mutex::new(notify::PushState::load(&paths.data.join("push.json"))),
+        push: Mutex::new(notify::PushState::load(&paths.data, &sealed)),
         notifier: notify::Notifier::open(&paths.data, db.clone()),
         tunnel_slots: Arc::new(tokio::sync::Semaphore::new(streams::MAX_TUNNELS)),
         lan_addr,
@@ -661,13 +661,21 @@ pub async fn run(
     // A worker holds its sandboxes' credentials at once from its sealed
     // copy, so their services answer before the control plane does.
     d.load_held();
-    // Keys an older dine left in the clear are sealed once this build has
-    // outlived an update's health check (`state::seal_after`).
+    // What an older dine kept unbound or in the clear is bound, or
+    // removed, once this build has outlived an update's health check
+    // (`state::seal_after`): an older build put back still reads it until
+    // then. The control plane's rows get their tags; the clear copy of the
+    // push key goes.
     tokio::spawn({
-        let (sealed, data) = (d.sealed.clone(), d.data_dir.clone());
+        let d = d.clone();
         async move {
             tokio::time::sleep(crate::state::seal_after()).await;
-            sealed.seal_left_in_clear(&crate::state::Sealed::private_files(&data));
+            if let Some(db) = &d.db
+                && let Err(e) = db.bind()
+            {
+                tracing::warn!("binding the control plane's rows to its key: {e}");
+            }
+            d.push.lock().unwrap().retire_legacy();
         }
     });
     // The control plane's grant ledger; a worker reports its sandboxes to

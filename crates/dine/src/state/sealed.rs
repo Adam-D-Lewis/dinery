@@ -6,8 +6,10 @@
 //! starts as the same machine.
 //!
 //! A sealed file starts with `MAGIC`, then `Key::seal` output bound to the
-//! file's path under the data directory. A file without it is one an older
-//! dine left in the clear: it is sealed in place the first time it is read.
+//! file's path under the data directory. A file without it is refused:
+//! every dine since the first release seals these files, so one in the
+//! clear was put there by something else (a planted identity would let
+//! whoever chose it act as this machine).
 
 use super::{Key, KeySource};
 use iroh::SecretKey;
@@ -92,30 +94,12 @@ impl Sealed {
                         self.from
                     )
                 }),
-            // Left in the clear by an older dine: `seal_left_in_clear`
-            // seals it once this build has run a while.
-            None => Ok(Some(raw)),
-        }
-    }
-
-    /// Seals each of `files` an older dine left in the clear. Not at once
-    /// on the first start of a new build: an update that fails its health
-    /// check puts the previous build back, which reads only the clear
-    /// files, so dined waits until no such rollback can come
-    /// (`SEAL_AFTER`) before sealing them.
-    pub fn seal_left_in_clear(&self, files: &[PathBuf]) {
-        for f in files {
-            let Ok(raw) = std::fs::read(f) else { continue };
-            if Sealed::is_sealed(&raw) {
-                continue;
-            }
-            match self.write(f, &raw) {
-                Ok(()) => tracing::info!(
-                    "sealed {}, which an older dine kept in the clear",
-                    f.display()
-                ),
-                Err(e) => tracing::warn!("sealing {}: {e:#}", f.display()),
-            }
+            None => Err(anyhow::anyhow!(
+                "{} is not sealed: dine keeps it only sealed with {}, so a file in the clear \
+                 was put there by something other than dine and is not used",
+                path.display(),
+                self.from
+            )),
         }
     }
 
@@ -212,9 +196,9 @@ pub const PRIVATE_FILES: &[&str] = &[
     "connect-callback/key.der",
 ];
 
-/// How long a new build runs before sealing what an older one left in
-/// the clear: past an update's health check, so a put-back build still
-/// finds them. `DINE_SEAL_AFTER_MS` overrides it.
+/// How long a new build runs before binding the control plane's rows an
+/// older one wrote (`Db::bind`): past an update's health check, so a
+/// put-back build still reads them. `DINE_SEAL_AFTER_MS` overrides it.
 pub fn seal_after() -> std::time::Duration {
     std::env::var("DINE_SEAL_AFTER_MS")
         .ok()

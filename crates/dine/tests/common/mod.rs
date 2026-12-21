@@ -639,6 +639,16 @@ pub fn machine_key(home: &std::path::Path) -> iroh::SecretKey {
     sealed(home).identity().unwrap()
 }
 
+/// Makes `key` the identity of the machine at `home`, sealed as dined
+/// keeps it (it refuses one in the clear).
+pub fn plant_identity(home: &std::path::Path, key: &iroh::SecretKey) {
+    let hex: String = key.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    std::fs::create_dir_all(home.join("data")).unwrap();
+    sealed(home)
+        .write(&home.join("data/identity"), hex.as_bytes())
+        .unwrap();
+}
+
 /// The sealed files of the machine at `home` (`DINE_HOME`: its key is `db.key` there).
 pub fn sealed(home: &std::path::Path) -> dine::state::Sealed {
     dine::state::Sealed::with_key_file(&home.join("db.key"), &home.join("data")).unwrap()

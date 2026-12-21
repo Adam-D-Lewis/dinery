@@ -292,7 +292,7 @@ impl World {
 pub fn offline_fleet(home: &Path) {
     let data = home.join("data");
     std::fs::create_dir_all(&data).unwrap();
-    let key = dine::net::load_or_create_identity(&data.join("identity")).unwrap();
+    let key = crate::common::machine_key(&home);
     let fleet = dine::fleet::Fleet::genesis(&key, "test", "https://relay.example.invalid./", 1);
     std::fs::write(data.join("fleet.json"), serde_json::to_vec(&fleet).unwrap()).unwrap();
     // A machine set up by this build, whose owner added a service of their own.

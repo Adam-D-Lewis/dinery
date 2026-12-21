@@ -103,8 +103,7 @@ fn prepare() -> PathBuf {
     std::fs::create_dir_all(&data).unwrap();
     // Its identity and fleet are written first, so it never waits for a relay.
     let key = iroh::SecretKey::generate();
-    let hex: String = key.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
-    std::fs::write(data.join("identity"), hex).unwrap();
+    crate::common::plant_identity(&home, &key);
     let fleet = dine::fleet::Fleet::genesis(&key, "m", "https://relay.example.net", 1);
     std::fs::write(data.join("fleet.json"), serde_json::to_vec(&fleet).unwrap()).unwrap();
     let store = Store::open(data.join("workspaces")).unwrap();

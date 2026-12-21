@@ -50,8 +50,21 @@ pub(super) struct PushState {
     /// Whose settings each subscription follows, by endpoint. Missing: the
     /// owner's (subscriptions made before people had settings).
     subjects: BTreeMap<String, String>,
+    /// `push.sealed`, sealed with the data directory's other secrets
+    /// (`state::Sealed`): the signing key and the subscriptions' auth
+    /// secrets would let a copy of the data directory send the owner pushes.
     path: PathBuf,
+    sealed: crate::state::Sealed,
+    /// `push.json`, where an older dine kept the same in the clear. Kept up
+    /// to date until `retire_legacy`, so an older build put back by a
+    /// failed update still finds it.
+    legacy: Option<PathBuf>,
 }
+
+/// The sealed push state, in the data directory.
+pub(super) const PUSH_FILE: &str = "push.sealed";
+/// Where an older dine kept it in the clear.
+const LEGACY_PUSH_FILE: &str = "push.json";
 
 #[derive(Serialize, Deserialize)]
 struct PushFile {
@@ -62,10 +75,20 @@ struct PushFile {
 }
 
 impl PushState {
-    pub(super) fn load(path: &Path) -> PushState {
-        let file: Option<PushFile> = std::fs::read(path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok());
+    pub(super) fn load(data: &Path, sealed: &crate::state::Sealed) -> PushState {
+        let path = data.join(PUSH_FILE);
+        let legacy = data.join(LEGACY_PUSH_FILE);
+        let bytes = match sealed.read(&path) {
+            Ok(Some(b)) => Some(b),
+            // Never written sealed yet: what an older dine kept, if any.
+            Ok(None) => std::fs::read(&legacy).ok(),
+            Err(e) => {
+                tracing::warn!("{e:#}; making a new push key (browsers subscribe again)");
+                None
+            }
+        };
+        let file: Option<PushFile> = bytes.and_then(|b| serde_json::from_slice(&b).ok());
+        let legacy = legacy.exists().then_some(legacy);
         let restored =
             file.and_then(|f| Some((VapidKey::from_b64(&f.vapid).ok()?, f.subs, f.subjects)));
         let state = match restored {
@@ -76,13 +99,17 @@ impl PushState {
                     .map(|(s, c)| (s, c.and_then(|c| c.parse().ok())))
                     .collect(),
                 subjects,
-                path: path.into(),
+                path,
+                sealed: sealed.clone(),
+                legacy,
             },
             None => PushState {
                 vapid: VapidKey::generate(),
                 subs: Vec::new(),
                 subjects: BTreeMap::new(),
-                path: path.into(),
+                path,
+                sealed: sealed.clone(),
+                legacy,
             },
         };
         let _ = state.save();
@@ -99,7 +126,24 @@ impl PushState {
                 .collect(),
             subjects: self.subjects.clone(),
         };
-        Ok(write_private(&self.path, &serde_json::to_vec(&file)?)?)
+        let bytes = serde_json::to_vec(&file)?;
+        self.sealed.write(&self.path, &bytes)?;
+        if let Some(legacy) = &self.legacy {
+            write_private(legacy, &bytes)?;
+        }
+        Ok(())
+    }
+
+    /// Removes the copy an older dine kept in the clear, once this build has
+    /// outlived an update's health check (`state::seal_after`).
+    pub(super) fn retire_legacy(&mut self) {
+        if let Some(legacy) = self.legacy.take() {
+            match std::fs::remove_file(&legacy) {
+                Ok(()) => tracing::info!("removed {}: the push key is sealed now", legacy.display()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => tracing::warn!("removing {}: {e}", legacy.display()),
+            }
+        }
     }
 
     pub(super) fn private_b64(&self) -> String {

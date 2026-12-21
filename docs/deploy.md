@@ -11,7 +11,7 @@ Every push to `main` that passes CI is built once, signed, and published as the 
 
    The serial is `main`'s commit count, so it only grows. A tag `v*` (`release.yml`) signs the same way for the `stable` channel, which is the newest non-prerelease release. The newest three edge builds' files are kept.
 2. **Each machine's dined** (`crates/dine/src/update`, `daemon/update.rs`) checks every interval (2 min by default) when self-update is on:
-   - It reads `dine-update.json` from the channel's release through the GitHub API and verifies it against the public keys built into the binary (`crates/dine/release-key.pem`), plus any in `~/.local/share/dine/update-keys.pem` on that machine. A build signed by no trusted key, with a serial not above the running one, or for another channel, is not installed. An old signed build can never replace a newer one.
+   - It reads `dine-update.json` from the channel's release through the GitHub API and verifies it against the public keys built into the binary (`crates/dine/release-key.pem`), plus any in `~/.config/dine/update-keys.pem` (beside the database key, never in the data directory) on that machine. A build signed by no trusted key, with a serial not above the running one, or for another channel, is not installed. An old signed build can never replace a newer one.
    - It skips a build that failed its health check on any machine of the fleet.
    - It waits while another machine holds a live update claim, and for 2 minutes after another machine finished updating (see below).
    - It installs at most one build per gap (`min_gap_secs`, 2 min by default, an hour at most), counted from its own last update, kept or put back, so a burst of pushes restarts dined once. A build that is ready also waits while anyone typed into an attached terminal in the last 60 s (keystrokes only, not resizes), but at most `max_wait_secs` (2 min by default, an hour at most) from when it was first ready (`crates/dine/src/update/pace.rs`). The next check comes when the hold ends. `dine update --now` skips both.
@@ -146,7 +146,7 @@ Whoever can read `DINE_RELEASE_SIGNING_KEY` can install code on every machine wi
 
 ### Rotating the key
 
-Run `scripts/release-key.sh` again: it replaces the secret and adds the new public key to `release-key.pem`, keeping the old one. Machines trust builds signed by the new key once they run a build that has it, which the old key signed. Remove the old key from `release-key.pem` after every machine has updated. A machine can also trust a key before any build does: put the PEM in `~/.local/share/dine/update-keys.pem`.
+Run `scripts/release-key.sh` again: it replaces the secret and adds the new public key to `release-key.pem`, keeping the old one. Machines trust builds signed by the new key once they run a build that has it, which the old key signed. Remove the old key from `release-key.pem` after every machine has updated. A machine can also trust a key before any build does: put the PEM in `~/.config/dine/update-keys.pem`.
 
 ## A separately hosted web app
 

@@ -834,7 +834,7 @@ Sends the command's requests to another machine of the fleet over iroh on the cl
 
 ### `dine device key`
 
-Signs this machine's CLI in as a device of the fleet, as `dine device add` does for the app's key. The first time it makes the key (0600, `cli-device.key` in dinery's state directory, `~/.local/share/dine`, which no sandbox may mount) and admits it through this machine, which tells the control plane at once. It prints the public key, and is safe to run again.
+Signs this machine's CLI in as a device of the fleet, as `dine device add` does for the app's key. The first time it makes the key (0600, `cli-device.key` in dinery's state directory, `~/.local/share/dine`, which no sandbox may mount, sealed with the database key like the machine's own keys; one in the clear is used only if it is already a device of the fleet) and admits it through this machine, which tells the control plane at once. It prints the public key, and is safe to run again.
 
 From then on the CLI signs granting requests (`new`, `update_policy`, `chrome_profile_sign_in`, `db_test`) as the app does. On a worker, `dine new --cred X` and `dine cred grant` work under the same grant-ledger rules as the app: the control plane checks the signature and grants only what the request asked. Without a key, they are refused on a worker with the message in section 4. A key file another user owns, a link, or one others may read is refused.
 

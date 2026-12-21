@@ -18,8 +18,19 @@ use std::time::Duration;
 
 pub const SETTINGS_FILE: &str = "update.json";
 pub const STATE_FILE: &str = "update-state.json";
-/// Release keys this machine trusts beyond the built-in ones.
+/// Release keys this machine trusts beyond the built-in ones, in the
+/// directory of the database key (`keys_file`).
 pub const KEYS_FILE: &str = "update-keys.pem";
+
+/// Where this machine's extra release keys are: beside the database key
+/// (`~/.config/dine/update-keys.pem` by default), outside the data
+/// directory `data`, so a copy of the data directory restored or synced
+/// from elsewhere cannot add a key whose builds this machine installs.
+pub fn keys_file(data: &Path) -> PathBuf {
+    crate::state::KeySource::from_env(data)
+        .file
+        .with_file_name(KEYS_FILE)
+}
 /// The signed description of a build, one asset of each release.
 pub const RELEASE_ASSET: &str = "dine-update.json";
 /// The unit dined runs in, as install.sh writes it.

@@ -16,7 +16,9 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::PathBuf;
 
 /// In dined's own directory, which no sandbox may mount
-/// (`check_host_path`) and only this user reads.
+/// (`check_host_path`) and only this user reads, sealed like the machine's
+/// own keys (`state::Sealed`): a copy of the data directory alone does not
+/// hold a device's key.
 pub fn path(paths: &Paths) -> PathBuf {
     paths.data.join("cli-device.key")
 }
@@ -30,6 +32,9 @@ fn parse(hex: &[u8], at: &std::path::Path) -> anyhow::Result<SecretKey> {
 
 /// The key, when `dine device key` made one. A link, a file of another
 /// user's, or one others may read is refused, as ssh refuses such a key.
+/// One an older dine kept in the clear is taken only if it is already a
+/// device of this machine's fleet log (so a key planted in the data
+/// directory is never admitted by `dine device key`), and sealed in place.
 pub fn load(paths: &Paths) -> anyhow::Result<Option<SecretKey>> {
     use std::io::Read;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -54,7 +59,25 @@ pub fn load(paths: &Paths) -> anyhow::Result<Option<SecretKey>> {
     }
     let mut bytes = Vec::new();
     f.read_to_end(&mut bytes)?;
-    parse(&bytes, &at).map(Some)
+    let sealed = crate::state::Sealed::for_data(&paths.data)?;
+    if crate::state::Sealed::is_sealed(&bytes) {
+        let plain = sealed.read(&at)?.unwrap_or_default();
+        return parse(&plain, &at).map(Some);
+    }
+    let key = parse(&bytes, &at)?;
+    let admitted = std::fs::read_to_string(paths.data.join("fleet.json"))
+        .ok()
+        .and_then(|s| crate::fleet::Fleet::from_json(&s).ok())
+        .is_some_and(|f| f.is_client(&key.public()));
+    if !admitted {
+        anyhow::bail!(
+            "{} is in the clear and is no device of this fleet: dine keeps it sealed, so it was not \
+             made by dine. Remove it and run dine device key",
+            at.display()
+        );
+    }
+    sealed.write(&at, &bytes)?;
+    Ok(Some(key))
 }
 
 /// The key, made the first time (0600).
@@ -68,7 +91,8 @@ pub fn load_or_make(paths: &Paths) -> anyhow::Result<SecretKey> {
         .create(&paths.data)?;
     let at = path(paths);
     let hex = data_encoding::HEXLOWER.encode(&SecretKey::generate().to_bytes());
-    crate::fsutil::create_once(&at, hex.as_bytes())?;
+    let sealed = crate::state::Sealed::for_data(&paths.data)?;
+    sealed.read_or_make(&at, || Ok(hex.into_bytes()))?;
     load(paths)?.ok_or_else(|| anyhow::anyhow!("{} vanished", at.display()))
 }
 

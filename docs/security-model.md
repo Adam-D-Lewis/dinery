@@ -66,16 +66,16 @@ A fleet is a list of machines and devices that trust each other: an append-only 
 - **On the machine itself**, the CLI talks over a Unix socket that only your user can open (mode 0600, checked with `SO_PEERCRED`).
 - **A new device** makes its own key pair and is let in in one of two ways: someone approves the code its sign-in screen shows (on a device already signed in, or with `dine device approve CODE` at the machine), or the owner runs `dine device add KEY` at the machine. Either way a machine appends the device's key to the fleet log. [pairing.md](pairing.md)
 - **A new machine** joins with a one-time invite from a member (`dine invite`, `dine join TOKEN`): single use, 10 minutes, 128 random bits stored as a hash; wrong guesses spoil no open code.
-- **What a device cannot do.** Devices control agents, but anything that gives lasting access to a machine is for the owner at that machine: adding a device by key, creating invites, joining a fleet, mounting host folders, choosing the control plane, the relay or update settings. A device may approve another device's code, and the devices it approved leave the fleet with it. A lost phone therefore cannot widen its own reach.
+- **What a device cannot do.** Devices control agents, but anything that gives lasting access to a machine is for the owner at that machine: adding a device by key, creating invites, joining a fleet, mounting host folders, choosing the control plane, the relay or update settings (a device may only turn self-update on, resume it and check now, and the owner is told). A device may approve another device's code, and the devices it approved leave the fleet with it. A lost phone therefore cannot widen its own reach.
 - **Granting a credential needs proof.** A request that gives a sandbox a credential is signed by the device that asked. The control plane checks the signature and the signer's rights before it hands a worker any value, so a compromised worker cannot grant itself credentials ([control-plane.md](control-plane.md#the-grant-ledger)).
 - **Revoking** (`dine revoke KEY`) is permanent. It closes the key's connections on that machine at once and on every other machine at the next fleet sync, within seconds.
 
 ## Other controls
 
-- **Secrets at rest are sealed.** A copy of the data directory alone opens no secret and cannot connect as the machine.
+- **Secrets at rest are sealed.** A copy of the data directory alone opens no secret and cannot connect as the machine. Where each secret may be sent is bound to it under the same key, and a private key file in the clear is refused, so a changed copy cannot redirect a credential or plant an identity either.
 - **Previews run on another origin**, with a key that opens one port of one sandbox for 12 hours.
 - **No open port by default.** iroh needs no inbound port. The optional self-hosted relay and LAN-open mode open ports, and say so ([security.md](security.md#an-attacker-on-the-internet)).
-- **Supply chain.** Exact version pins, committed lockfiles, `cargo audit` and `npm audit` in CI, GitHub Actions pinned by commit, and every download in the installer checked against a SHA-256 written into it.
+- **Supply chain.** Exact version pins, committed lockfiles, `cargo audit` (a vulnerable, yanked or unsound crate fails it) and `npm audit` in CI, a crate or npm package a change adds must be a week old (`scripts/lock-age.py`), GitHub Actions pinned by commit, and every download in the installer checked against a SHA-256 written into it.
 - **No telemetry.** dinery sends no usage data anywhere ([security.md](security.md#no-telemetry)).
 
 ## Known limits

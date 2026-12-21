@@ -84,7 +84,7 @@ identity                iroh secret key, sealed, 0600
 fleet.json              signed fleet log
 workspaces/<id>.json    workspace spec, policy and agents (JSON, atomic rename)
 machine.json            this machine's settings: LAN hosts, memory ceiling, stall window, networks
-push.json               VAPID key pair and push subscriptions
+push.sealed             VAPID key pair and push subscriptions, sealed
 state.db                the control plane only: the fleet's state, secrets sealed
 ```
 

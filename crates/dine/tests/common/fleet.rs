@@ -132,8 +132,7 @@ fn fleet_keys(
         };
         let data = home.join("data");
         std::fs::create_dir_all(&data).unwrap();
-        let hex: String = key.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
-        std::fs::write(data.join("identity"), hex).unwrap();
+        crate::common::plant_identity(&home, &key);
         std::fs::write(data.join("fleet.json"), serde_json::to_vec(log).unwrap()).unwrap();
     };
     let start = |name: &str,

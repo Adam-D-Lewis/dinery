@@ -69,7 +69,7 @@ On every machine, workers and the control plane alike, and why:
 | Hardware facts: LAN hosts sandboxes may reach, the auto-grow memory ceiling, the stall window (`machine.json`), CPUs and memory | They describe this machine's network and hardware, which differ per machine. |
 | Its identity key, the fleet log, the relay URL | They are how the machine proves who it is and finds the others; the control plane is found through them. |
 | Preview grants (`grants.json`) and LAN preview links | Each names one port of one sandbox on this machine, is checked on every preview connection here, and expires in 12 hours; asking the control plane each time would break previews of running agents while it is down. |
-| Web Push keys and subscriptions (`push.json`), the notification outbox and inbox | Each machine signs and sends the pushes for its own agents' events. |
+| Web Push keys and subscriptions (`push.sealed`), the notification outbox and inbox | Each machine signs and sends the pushes for its own agents' events. |
 | Files dropped into the app (`files/`) | Held only until placed in a sandbox here; a schedule's files are fetched from where they were dropped. |
 | Self-update settings and state (`updates/`) | They are about the binary installed on this machine. |
 

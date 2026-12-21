@@ -169,66 +169,173 @@ async fn a_copied_data_directory_starts_as_the_machine_only_with_its_key() {
     let _ = std::fs::remove_dir_all(stolen);
 }
 
-/// An identity an older dine left in the clear is sealed in place once the
-/// new build has run past an update's health check (here at once), and
-/// stays the machine's identity.
+/// A private key file in the clear is never taken: not the identity (whoever
+/// chose it could act as this machine), and not a key dine can make again,
+/// which is made anew.
+#[test]
+fn a_key_file_in_the_clear_is_refused() {
+    let dir = common::TempDir::new("sealed-clear");
+    let data = dir.0.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let chosen = iroh::SecretKey::generate();
+    let hex: String = chosen.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    std::fs::write(data.join("identity"), &hex).unwrap();
+    std::fs::write(data.join("service-key"), "chosen-service-key").unwrap();
+    let sealed = dine::state::Sealed::with_key_file(&dir.0.join("db.key"), &data).unwrap();
+    let err = sealed.identity().expect_err("a planted identity was taken");
+    assert!(err.to_string().contains("not sealed"), "{err:#}");
+    assert_eq!(std::fs::read_to_string(data.join("identity")).unwrap(), hex, "left as found");
+    let remade = sealed
+        .read_or_remake(&data.join("service-key"), || Ok(b"made-by-dine".to_vec()))
+        .unwrap();
+    assert_eq!(remade, b"made-by-dine");
+}
+
+/// dined does not start as an identity planted in the clear.
 #[tokio::test]
-async fn an_identity_left_in_the_clear_is_sealed_in_place() {
-    let key = iroh::SecretKey::generate();
-    let hex: String = key.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+async fn dined_never_runs_as_an_identity_planted_in_the_clear() {
+    let chosen = iroh::SecretKey::generate();
+    let hex: String = chosen.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
     let env = vec![
         ("DINE_GUEST".to_owned(), guest().display().to_string()),
         ("DINE_BACKEND".to_owned(), "msb".to_owned()),
         ("DINE_MSB".to_owned(), "/bin/false".to_owned()),
         ("DINE_SEAL_AFTER_MS".to_owned(), "0".to_owned()),
     ];
-    let mut d = common::Dine::start_with(env, |home| {
-        let data = home.join("data");
-        std::fs::create_dir_all(&data).unwrap();
-        std::fs::write(data.join("identity"), &hex).unwrap();
-        let fleet = dine::fleet::Fleet::genesis(&key, "lab", "https://relay.example.net", 1);
-        std::fs::write(data.join("fleet.json"), serde_json::to_vec(&fleet).unwrap()).unwrap();
-    });
-    assert_eq!(d.machine().await.id, key.public().to_string());
+    let home = common::TempDir::new("sealed-planted");
+    let data = home.0.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("identity"), &hex).unwrap();
+    let log = home.0.join("dined.log");
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_dine"))
+        .arg("daemon")
+        .env("DINE_HOME", &home.0)
+        .envs(env)
+        .stdout(std::fs::File::create(&log).unwrap())
+        .stderr(std::fs::File::create(home.0.join("dined.err")).unwrap())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("dined kept running with a planted identity");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(!status.success(), "dined started");
+    let err = std::fs::read_to_string(home.0.join("dined.err")).unwrap()
+        + &std::fs::read_to_string(&log).unwrap();
+    assert!(err.contains("not sealed"), "{err}");
+    assert_eq!(std::fs::read_to_string(data.join("identity")).unwrap(), hex);
+}
+
+/// Every file under `dir`, its bytes.
+fn every_file(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_owned()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            match e.file_type() {
+                Ok(t) if t.is_dir() => todo.push(p),
+                Ok(t) if t.is_file() => out.push((p.clone(), std::fs::read(&p).unwrap_or_default())),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// The Web Push signing key and the browsers' subscriptions (whose auth
+/// secrets let anyone send to them) are sealed like the private keys: a
+/// copy of the data directory cannot send the owner a fake "approve this
+/// device". One an older dine kept in the clear is taken over, then removed.
+#[tokio::test]
+async fn the_push_signing_key_and_subscriptions_are_sealed() {
+    let old = dine::push::VapidKey::generate().to_b64();
+    let planted = serde_json::json!({"vapid": old, "subs": [], "subjects": {}});
+    let mut d = common::Dine::start_with(
+        vec![
+            ("DINE_GUEST".to_owned(), guest().display().to_string()),
+            ("DINE_BACKEND".to_owned(), "msb".to_owned()),
+            ("DINE_MSB".to_owned(), "/bin/false".to_owned()),
+            ("DINE_SEAL_AFTER_MS".to_owned(), "0".to_owned()),
+        ],
+        |home| {
+            common::fake::offline_fleet(home);
+            std::fs::write(home.join("data/push.json"), planted.to_string()).unwrap();
+        },
+    );
+    d.machine().await;
+    let data = d.home.join("data");
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !dine::state::Sealed::is_sealed(&std::fs::read(d.home.join("data/identity")).unwrap()) {
-        assert!(Instant::now() < deadline, "never sealed\n{}", d.log());
+    while data.join("push.json").exists() {
+        assert!(Instant::now() < deadline, "push.json was never removed\n{}", d.log());
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     d.crash();
-    let raw = std::fs::read(d.home.join("data/identity")).unwrap();
-    assert!(dine::state::Sealed::is_sealed(&raw));
-    assert!(!String::from_utf8_lossy(&raw).contains(&hex));
-    let back = dine::state::Sealed::new(&source(&d.home))
+    let raw = std::fs::read(data.join("push.sealed")).unwrap();
+    assert!(dine::state::Sealed::is_sealed(&raw), "push.sealed is in the clear");
+    let opened = common::sealed(&d.home)
+        .read(&data.join("push.sealed"))
         .unwrap()
-        .identity()
         .unwrap();
-    assert_eq!(back.public(), key.public());
+    let kept: serde_json::Value = serde_json::from_slice(&opened).unwrap();
+    assert_eq!(kept["vapid"], old, "the key an older dine kept was not taken over");
+    for (f, bytes) in every_file(&data) {
+        assert!(
+            !bytes.windows(old.len()).any(|w| w == old.as_bytes()),
+            "{} holds the push signing key in the clear",
+            f.display()
+        );
+    }
 }
 
-/// Right after an update, an identity in the clear stays as it was: if the
-/// update fails its health check, the build put back reads only that.
+/// The CLI's own device key (`dine device key`) is sealed like the
+/// machine's keys, and a key planted in the clear is never admitted as a
+/// device by the next `dine device key`.
 #[tokio::test]
-async fn a_new_build_leaves_the_clear_identity_readable_while_an_update_could_still_go_back() {
-    let key = iroh::SecretKey::generate();
-    let hex: String = key.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
-    let env = vec![
-        ("DINE_GUEST".to_owned(), guest().display().to_string()),
-        ("DINE_BACKEND".to_owned(), "msb".to_owned()),
-        ("DINE_MSB".to_owned(), "/bin/false".to_owned()),
-    ];
-    let mut d = common::Dine::start_with(env, |home| {
-        let data = home.join("data");
-        std::fs::create_dir_all(&data).unwrap();
-        std::fs::write(data.join("identity"), &hex).unwrap();
-        let fleet = dine::fleet::Fleet::genesis(&key, "lab", "https://relay.example.net", 1);
-        std::fs::write(data.join("fleet.json"), serde_json::to_vec(&fleet).unwrap()).unwrap();
-    });
-    assert_eq!(d.machine().await.id, key.public().to_string());
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    d.crash();
-    assert_eq!(
-        std::fs::read_to_string(d.home.join("data/identity")).unwrap(),
-        hex
-    );
+async fn the_cli_device_key_is_sealed_and_a_planted_one_is_never_admitted() {
+    let mut w = World::start_activated_with(seal_now());
+    let at = w.d.home.join("data/cli-device.key");
+    let o = w.d.cli(&["device", "key"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let first = String::from_utf8_lossy(&o.stdout).trim().to_owned();
+    let raw = std::fs::read(&at).unwrap();
+    assert!(dine::state::Sealed::is_sealed(&raw), "cli-device.key is in the clear");
+    // The same key again: it opens.
+    let o = w.d.cli(&["device", "key"]);
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), first);
+
+    let chosen = iroh::SecretKey::generate();
+    let hex: String = chosen.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    std::fs::remove_file(&at).unwrap();
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&at)
+            .unwrap();
+        f.write_all(hex.as_bytes()).unwrap();
+    }
+    let o = std::process::Command::new(common::BIN)
+        .args(["device", "key"])
+        .env("DINE_HOME", &w.d.home)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!o.status.success(), "a planted key was used");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("in the clear"), "{}", String::from_utf8_lossy(&o.stderr));
+    let fleet = std::fs::read_to_string(w.d.home.join("data/fleet.json")).unwrap();
+    let fleet = dine::fleet::Fleet::from_json(&fleet).unwrap();
+    assert!(!fleet.is_client(&chosen.public()), "the planted key was admitted");
+    w.d.crash();
 }

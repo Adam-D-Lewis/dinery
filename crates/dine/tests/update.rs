@@ -919,7 +919,7 @@ fn dined_installs_a_newer_signed_build_and_puts_back_one_that_does_not_come_up()
         ("DINE_DEPLOY_SMOKE".into(), "1".into()),
     ];
     let m = Machine::with(&gh.url, env, |_| {});
-    std::fs::write(m.home.join("data/update-keys.pem"), &public).unwrap();
+    std::fs::write(m.home.join("update-keys.pem"), &public).unwrap();
     let publish = |commit: &str, serial: u64, dine: &[u8]| {
         publish(&gh, &dir, &private, commit, serial, dine);
     };
@@ -966,6 +966,22 @@ fn dined_installs_a_newer_signed_build_and_puts_back_one_that_does_not_come_up()
     );
     let s = m.cli(&["update", "--now"]);
     assert!(s.contains("up to date"), "{s}");
+}
+
+/// Extra release keys are trusted only from beside the database key, never
+/// from the data directory: a restored or synced copy of the data directory
+/// cannot make a machine install a build its author signed.
+#[test]
+fn a_release_key_dropped_into_the_data_directory_is_not_trusted() {
+    let dir = scratch("data-key");
+    let (private, public) = keypair(&dir);
+    let gh = github::Github::start();
+    let m = Machine::with(&gh.url, Vec::new(), |_| {});
+    std::fs::write(m.home.join("data/update-keys.pem"), &public).unwrap();
+    publish(&gh, &dir, &private, "1111111111111111111111111111111111111111", 10, b"#!/bin/sh\nexit 1\n");
+    let s = m.cli(&["update", "--now"]);
+    assert!(s.contains("does not match any trusted release key"), "{s}");
+    assert!(!m.home.join(".local/lib/dine-1111111111111111111111111111111111111111").exists());
 }
 
 #[test]
@@ -1156,7 +1172,7 @@ fn an_update_under_which_an_agents_program_ended_is_put_back_and_the_owner_told(
         |_| {},
     );
     let msb = m.home.join("msb");
-    std::fs::write(m.home.join("data/update-keys.pem"), &public).unwrap();
+    std::fs::write(m.home.join("update-keys.pem"), &public).unwrap();
     m.cli_with(
         &["cred", "add", "anthropic", "--preset", "anthropic"],
         "placeholder-test-value\n",
@@ -1274,7 +1290,7 @@ async fn a_build_marked_bad_on_another_machine_is_not_installed() {
     let other = SecretKey::generate();
     let m = Machine::with(&gh.url, Vec::new(), |home| {
         let data = home.join("data");
-        let key = dine::net::load_or_create_identity(&data.join("identity")).unwrap();
+        let key = crate::common::machine_key(&home);
         let relay = "https://relay.example.invalid./";
         let mut fleet = dine::fleet::Fleet::genesis(&key, "test", relay, 1);
         fleet
@@ -1282,7 +1298,7 @@ async fn a_build_marked_bad_on_another_machine_is_not_installed() {
             .unwrap();
         std::fs::write(data.join("fleet.json"), serde_json::to_vec(&fleet).unwrap()).unwrap();
     });
-    std::fs::write(m.home.join("data/update-keys.pem"), &public).unwrap();
+    std::fs::write(m.home.join("update-keys.pem"), &public).unwrap();
     let commit = "5555555555555555555555555555555555555555";
     publish(
         &gh,

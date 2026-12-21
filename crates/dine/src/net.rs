@@ -5,9 +5,6 @@ use crate::authz::Principal;
 use crate::daemon::Daemon;
 use iroh::endpoint::{Connection, QuicTransportConfig, presets};
 use iroh::{Endpoint, RelayMode, RelayUrl, SecretKey};
-use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
 use std::sync::Arc;
 
 pub const CLIENT_ALPN: &[u8] = b"dine/client/1";
@@ -57,25 +54,6 @@ pub fn check_fleet_relay(url: &str) -> anyhow::Result<RelayUrl> {
         anyhow::bail!("a fleet relay is an https:// URL, such as https://relay.example.com");
     }
     Ok(parsed)
-}
-
-/// A key kept in the clear, as dine before sealing kept a machine's
-/// identity: dined seals such a file in place at its start
-/// (`crate::state::Sealed`). Tests make machines with it.
-pub fn load_or_create_identity(path: &Path) -> anyhow::Result<SecretKey> {
-    if let Ok(hex) = std::fs::read_to_string(path) {
-        return Ok(hex.trim().parse()?);
-    }
-    let key = SecretKey::generate();
-    let hex: String = key.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
-    let mut f = std::fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(path)?;
-    f.write_all(hex.as_bytes())?;
-    f.sync_all()?;
-    Ok(key)
 }
 
 /// Binds the endpoint without any address lookup service: clients learn

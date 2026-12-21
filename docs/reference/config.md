@@ -32,7 +32,7 @@ dinery has no single config file. Most settings are made with a `dine` command o
 | `~/.config/systemd/user/dined.service.d/control-plane.conf` | `dine machine set --control-plane` | The drop-in that hands the key to `dined` through systemd's `LoadCredential=`. |
 | `<data>/machine.json` | `dine machine set`, Settings > Machines | This machine's settings for new sandboxes: Pi's extra models (`pi_models`) and default model (`pi_default_model`), hosts on its network sandboxes may reach on TCP 443 (`lan_hosts`), the memory a sandbox may grow to after an out-of-memory kill (`memory_grow_max_mib`), the stall window (`stall_minutes`, default 3), and the private networks it is on (`networks`). |
 | `<data>/update.json` | `dine update` | Self-update: on or off (default off), channel (`edge` or `stable`), how often to check (default 120 s), paused, the GitHub repository and API, the credential that reads releases, and the gap and wait between installs (default 120 s each). |
-| `<data>/update-keys.pem` | by hand | Extra public keys self-update accepts, besides the one built into the binary. |
+| `~/.config/dine/update-keys.pem` (beside the database key) | by hand | Extra public keys self-update accepts, besides the one built into the binary. Never read from the data directory. |
 | `<data>/token-providers.json` | `dine connect provider add` | API token services of your own. Read when `dined` starts. [connectors.md](../connectors.md#a-service-of-your-own) |
 | `<data>/lan-app` | `dine lan-app on` | Whether the web app is also served on the machine's private address. |
 | `<data>/relay/` | `dine relay enable` | The fleet's own relay on this host: the pinned `iroh-relay` binary, `iroh-relay.toml` and its certificates. [relay.md](../relay.md) |
@@ -48,7 +48,7 @@ You never edit these. They are listed so you know what a backup holds.
 | `fleet.json` | The signed fleet log: machines, devices, revocations, the fleet relay, the control plane claim. |
 | `state.db` | On the control plane only: the fleet's state (credentials, connectors, the agent profile, workflows, schedules and their runs). Every secret in it is sealed on its own. |
 | `workspaces/<id>.json` | Each sandbox's spec, policy and agents. |
-| `push.json` | The fleet's Web Push key pair and push subscriptions. Not sealed. |
+| `push.sealed` | The fleet's Web Push key pair and push subscriptions, sealed. |
 | `checkpoints/<workspace>/` | The host's copy of each project's checkpoints and the agents' session files. [recovery.md](../recovery.md) |
 | `failures/` | The last failure log of each sandbox (`dine logs`). |
 | `lan-gateway` | The LAN gateway key, with `--lan-open` only. Sealed. |
