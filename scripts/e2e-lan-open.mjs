@@ -25,7 +25,10 @@ function termFrame(kind, payload) {
 /** One request stream: send `req`, collect frames, then raw bytes once `raw` is set. */
 function open(req, { from = origin, machine } = {}) {
 	const target = machine ? `${url}?machine=${encodeURIComponent(machine)}` : url;
-	const ws = new WebSocket(target, from ? { headers: { Origin: from } } : {});
+	// The sign-in proxy's secret, which dined requires of every connection.
+	const headers = { "X-Dine-Proxy-Secret": process.env.DINE_LAN_PROXY_SECRET ?? "" };
+	if (from) headers.Origin = from;
+	const ws = new WebSocket(target, { headers });
 	ws.binaryType = "arraybuffer";
 	let buf = Buffer.alloc(0);
 	let wake = () => {};

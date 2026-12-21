@@ -3,7 +3,7 @@
 
 use super::Daemon;
 use crate::authz::Principal;
-use dine_proto::profile::{ProfileChange, Role, normalize_email};
+use dine_proto::profile::{Role, normalize_email};
 use dine_proto::{Request, Response, WorkspaceId, WorkspaceInfo};
 use std::sync::Arc;
 use std::time::Duration;
@@ -40,9 +40,10 @@ pub(super) fn tag_free(
 
 impl Daemon {
     /// Who a `--lan-open` connection is, from the email the proxy put in
-    /// `X-Auth-Request-Email`. With nobody listed yet, the first person the
-    /// proxy names becomes the owner; with no email at all and nobody
-    /// listed, the connection works as it did before users existed.
+    /// `X-Auth-Request-Email`. With nobody listed yet, a person is refused
+    /// (the first owner is listed at the machine, `dine user add`); with no
+    /// email at all and nobody listed, the connection works as it did
+    /// before users existed.
     /// `picture`, from `X-Auth-Request-Picture`, is the picture the sign-in
     /// provider gave; a listed person's new one is kept for their avatar.
     pub fn lan_principal(
@@ -75,18 +76,11 @@ impl Daemon {
             (None, false) => Err(format!(
                 "{NOT_LISTED}: the sign-in proxy did not say who you are; ask the owner to add you"
             )),
-            (Some(email), true) => {
-                self.profile_update(ProfileChange::SetUser {
-                    email: email.clone(),
-                    role: Role::Owner,
-                })
-                .map_err(|e| format!("could not record the owner: {e:#}"))?;
-                tracing::info!("{email} is the owner: the first person the proxy named");
-                Ok(Principal::User {
-                    email,
-                    role: Role::Owner,
-                })
-            }
+            // Never from a header: the owner at the machine lists the
+            // first person (`dine user add`).
+            (Some(_), true) => Err(format!(
+                "{NOT_LISTED}: nobody is listed yet; at the control plane, the owner runs: dine user add <email> --role owner"
+            )),
             (Some(email), false) => self.listed_person(&email),
         }
     }

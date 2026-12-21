@@ -16,7 +16,9 @@ for (const [type, device, name] of [
 	[webkit, devices["iPhone 15"], "iphone-webkit"],
 ]) {
 	const browser = await type.launch();
-	const page = await (await browser.newContext({ ...device })).newPage();
+	// As the sign-in proxy does: dined refuses a connection without it.
+	const extraHTTPHeaders = { "X-Dine-Proxy-Secret": process.env.DINE_LAN_PROXY_SECRET ?? "" };
+	const page = await (await browser.newContext({ ...device, extraHTTPHeaders })).newPage();
 	page.on("pageerror", (e) => console.log(`[${name}] page error: ${e.message}`));
 	try {
 		await page.goto(app);

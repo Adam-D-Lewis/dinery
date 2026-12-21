@@ -77,82 +77,22 @@ impl Drop for Open {
     }
 }
 
-/// What a connection's `X-Dine-Proxy-Secret` makes of it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProxyCheck {
-    /// The right secret: the sign-in proxy.
-    Proxy,
-    /// No secret, while the proxy has never sent one: taken as before the
-    /// secret existed, and the owner is warned.
-    Unproven,
-    /// No secret, while the proxy has never sent one, on a network the
-    /// owner said to trust (`DINE_LAN_TRUST_NETWORK=1`): taken, no warning.
-    Trusted,
-    /// No secret once the proxy has proven itself, or a wrong one.
-    Refused,
-}
-
-/// What dined does with a connection without the secret before the proxy
-/// has ever sent it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Unproven {
-    /// Take it and warn the owner (the default).
-    Warn,
-    /// Refuse it (`DINE_LAN_REQUIRE_PROXY=1`).
-    Refuse,
-    /// Take it quietly: no proxy, a trusted network (`DINE_LAN_TRUST_NETWORK=1`).
-    Trust,
-}
-
-/// Where the time of the first connection without the proxy's secret is
-/// kept, beside the secret.
-const UNPROVEN_SINCE: &str = "lan-proxy-unproven-since";
-
-/// How long connections without the proxy's secret are taken, from the
-/// first: long enough to set the proxy up after an upgrade, not for good.
-pub const UNPROVEN_GRACE_SECS: u64 = 3 * 24 * 3600;
-
-/// The sign-in proxy's secret, and whether dined insists on it yet. An
-/// upgrade must never lock the owner out of their own app: until a request
-/// has once carried the right secret (or `DINE_LAN_REQUIRE_PROXY=1` says
-/// so), a request without it is taken as before; a wrong one never is.
-/// Once proven, dined insists from then on, across restarts, whatever
-/// `DINE_LAN_TRUST_NETWORK` says: a proxy that sends it is there.
+/// The sign-in proxy's proof: the secret it adds to every request
+/// (`X-Dine-Proxy-Secret`), and, when pinned, the addresses it connects
+/// from. Required of every connection from the first one: no setting, grace
+/// period or trusted network lets one in without it (docs/design/exposure.md).
 pub struct ProxyGuard {
     secret: String,
-    /// Where being proven is kept (beside the secret); `None`: nowhere.
-    proven_file: Option<std::path::PathBuf>,
-    unproven: Unproven,
     /// The proxy's own addresses (`lan-proxy-addresses`); `None`: any.
     addresses: Option<Vec<std::net::IpAddr>>,
-    enforce: std::sync::atomic::AtomicBool,
-    warned: std::sync::atomic::AtomicBool,
 }
 
 impl ProxyGuard {
-    pub fn new(
-        secret: String,
-        proven_file: Option<std::path::PathBuf>,
-        unproven: Unproven,
-    ) -> Self {
-        let proven = proven_file.as_ref().is_some_and(|f| f.exists());
+    pub fn new(secret: String) -> Self {
         ProxyGuard {
             secret,
-            proven_file,
-            unproven,
             addresses: None,
-            enforce: (unproven == Unproven::Refuse || proven).into(),
-            warned: false.into(),
         }
-    }
-
-    pub fn enforcing(&self) -> bool {
-        self.enforce.load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    /// Taking connections without the secret quietly, for now.
-    pub fn trusting(&self) -> bool {
-        self.unproven == Unproven::Trust && !self.enforcing()
     }
 
     /// Takes connections only from these addresses, whatever they carry.
@@ -161,84 +101,27 @@ impl ProxyGuard {
         self
     }
 
-    /// `peer` is the address the connection came from, `got` its secret.
-    pub fn check(&self, peer: std::net::IpAddr, got: Option<&str>) -> ProxyCheck {
-        use std::sync::atomic::Ordering::SeqCst;
+    /// Whether a connection from `peer` carrying `got` is the proxy's.
+    pub fn check(&self, peer: std::net::IpAddr, got: Option<&str>) -> bool {
         if let Some(a) = &self.addresses
             && !a.contains(&peer.to_canonical())
         {
-            return ProxyCheck::Refused;
-        }
-        match got {
-            Some(g) => {
-                let same: bool =
-                    subtle::ConstantTimeEq::ct_eq(g.as_bytes(), self.secret.as_bytes()).into();
-                if !same {
-                    return ProxyCheck::Refused;
-                }
-                if !self.enforce.swap(true, SeqCst) {
-                    if let Some(f) = &self.proven_file
-                        && let Err(e) = crate::fsutil::write_private(f, b"1")
-                    {
-                        tracing::warn!("keeping that the sign-in proxy proved itself: {e:#}");
-                    }
-                    tracing::info!(
-                        "the sign-in proxy sent X-Dine-Proxy-Secret: from now on LAN-open takes only connections through it"
-                    );
-                }
-                ProxyCheck::Proxy
-            }
-            None if self.enforcing() => ProxyCheck::Refused,
-            None if self.unproven == Unproven::Trust => ProxyCheck::Trusted,
-            None if self.grace_over() => ProxyCheck::Refused,
-            None => ProxyCheck::Unproven,
-        }
-    }
-
-    /// Whether the 3 days that connections without the secret are taken
-    /// for, from the first one (kept beside the secret), are over.
-    fn grace_over(&self) -> bool {
-        let Some(f) = self
-            .proven_file
-            .as_ref()
-            .map(|p| p.with_file_name(UNPROVEN_SINCE))
-        else {
             return false;
-        };
-        let now = crate::daemon::now();
-        let since = match std::fs::read_to_string(&f)
-            .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-        {
-            Some(t) => t,
-            None => {
-                if let Err(e) = crate::fsutil::write_private(&f, now.to_string().as_bytes()) {
-                    tracing::warn!("noting when LAN-open first went unproven: {e:#}");
-                }
-                now
-            }
-        };
-        now.saturating_sub(since) > UNPROVEN_GRACE_SECS
+        }
+        got.is_some_and(|g| {
+            !self.secret.is_empty()
+                && bool::from(subtle::ConstantTimeEq::ct_eq(
+                    g.as_bytes(),
+                    self.secret.as_bytes(),
+                ))
+        })
     }
-
-    /// True the first time a connection came without the secret.
-    pub fn first_unproven(&self) -> bool {
-        !self.warned.swap(true, std::sync::atomic::Ordering::SeqCst)
-    }
-}
-
-/// What the owner is told while the proxy sends no secret.
-pub fn unproven_text(secret_file: &str) -> String {
-    format!(
-        "Your sign-in proxy does not send X-Dine-Proxy-Secret, so anyone on your network who reaches port {PORT} could act as any person. dine keeps accepting it for 3 days from the first such connection, then refuses every connection without it. Set it: have the proxy add the header `X-Dine-Proxy-Secret` with the contents of {secret_file} on this machine to every request it passes to port {PORT} (docs/users.md). Once dine has seen it, it refuses every connection without it."
-    )
 }
 
 /// Where the sign-in proxy's files are: beside the database key, never in
 /// the data directory.
 struct ProxyFiles {
     secret: std::path::PathBuf,
-    proven: std::path::PathBuf,
     /// The proxy's own addresses, one per line, written by `dine lan-proxy`.
     addresses: std::path::PathBuf,
 }
@@ -248,7 +131,6 @@ impl ProxyFiles {
         let key = crate::state::KeySource::from_env(data).file;
         ProxyFiles {
             secret: key.with_file_name("lan-proxy-secret"),
-            proven: key.with_file_name("lan-proxy-proven"),
             addresses: key.with_file_name("lan-proxy-addresses"),
         }
     }
@@ -304,27 +186,23 @@ impl ProxyFiles {
     }
 }
 
-/// The sign-in proxy's guard, from the secret, whether it has proven
-/// itself, and its pinned addresses. `DINE_LAN_TRUST_NETWORK=1` (anyone who
-/// reaches the port is trusted) lasts only until the proxy sends the
-/// secret. Also returns where the secret is, for the owner's warning.
-pub fn proxy_guard(data: &std::path::Path) -> anyhow::Result<(ProxyGuard, String)> {
-    let on = |k: &str| std::env::var(k).is_ok_and(|v| v == "1");
-    let unproven = if on("DINE_LAN_REQUIRE_PROXY") {
-        Unproven::Refuse
-    } else if on("DINE_LAN_TRUST_NETWORK") {
-        Unproven::Trust
-    } else {
-        Unproven::Warn
-    };
+/// The sign-in proxy's guard, from its secret and pinned addresses.
+pub fn proxy_guard(data: &std::path::Path) -> anyhow::Result<ProxyGuard> {
+    for gone in ["DINE_LAN_TRUST_NETWORK", "DINE_LAN_REQUIRE_PROXY"] {
+        if std::env::var_os(gone).is_some() {
+            tracing::warn!(
+                "{gone} is no longer read: LAN-open always requires X-Dine-Proxy-Secret"
+            );
+        }
+    }
     let files = ProxyFiles::new(data);
-    let (secret, where_) = files.secret()?;
-    let mut guard = ProxyGuard::new(secret, Some(files.proven.clone()), unproven);
+    let (secret, _) = files.secret()?;
+    let mut guard = ProxyGuard::new(secret);
     if let Some(a) = files.addresses()? {
         tracing::info!("LAN-open takes connections only from the sign-in proxy at {a:?}");
         guard = guard.from_addresses(a);
     }
-    Ok((guard, where_))
+    Ok(guard)
 }
 
 /// `dine lan-proxy`: pins the sign-in proxy's `addresses` (none: any
@@ -398,8 +276,6 @@ http:
     ))
 }
 
-pub const WARNING: &str = "LAN-open mode: anyone who can reach port 7435 with an allowed Origin controls the agents of every machine in this fleet; put it behind an authenticating proxy";
-
 /// The browser origins whose pages may open a WebSocket. A browser lets any
 /// website connect to a LAN address, so this is what stops another site
 /// from driving the agents.
@@ -428,12 +304,7 @@ impl Origins {
     }
 }
 
-pub async fn serve(
-    d: Arc<Daemon>,
-    listener: TcpListener,
-    origins: Origins,
-    secret: (ProxyGuard, String),
-) {
+pub async fn serve(d: Arc<Daemon>, listener: TcpListener, origins: Origins, guard: ProxyGuard) {
     ON.store(true, std::sync::atomic::Ordering::SeqCst);
     // Work sent from a terminal that never finished (`handoff_http`) is
     // dropped once no token can use it, now and every 5 minutes.
@@ -445,7 +316,7 @@ pub async fn serve(
             sweeper.sweep_uploads();
         }
     });
-    let secret = Arc::new(secret);
+    let guard = Arc::new(guard);
     let slots = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
     let files = Arc::new(tokio::sync::Semaphore::new(
         crate::artifact_http::MAX_AT_ONCE,
@@ -470,10 +341,9 @@ pub async fn serve(
             });
             continue;
         };
-        let (d, origins, secret, files) =
-            (d.clone(), origins.clone(), secret.clone(), files.clone());
+        let (d, origins, guard, files) = (d.clone(), origins.clone(), guard.clone(), files.clone());
         tokio::spawn(async move {
-            if let Err(e) = connection(d, tcp, peer.ip(), &origins, &secret, slot, files).await {
+            if let Err(e) = connection(d, tcp, peer.ip(), &origins, &guard, slot, files).await {
                 tracing::debug!("lan-open connection ended: {e:#}");
             }
         });
@@ -485,7 +355,7 @@ async fn connection(
     mut tcp: TcpStream,
     peer: std::net::IpAddr,
     origins: &Origins,
-    (guard, secret_file): &(ProxyGuard, String),
+    guard: &ProxyGuard,
     slot: tokio::sync::OwnedSemaphorePermit,
     files: Arc<tokio::sync::Semaphore>,
 ) -> anyhow::Result<()> {
@@ -498,15 +368,13 @@ async fn connection(
             tcp.write_all(&status(503, "Service Unavailable")).await?;
             return Ok(());
         };
-        if !proxied(&d, guard, secret_file, peer, &head) {
+        if !guard.check(peer, header(&head, PROXY_HEADER).as_deref()) {
             REFUSED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             tcp.write_all(&status(403, "Forbidden")).await?;
             anyhow::bail!("refused a request that did not come through the sign-in proxy");
         }
-        let proven = matches!(
-            guard.check(peer, header(&head, PROXY_HEADER).as_deref()),
-            ProxyCheck::Proxy
-        );
+        // Through the proxy, as checked above: its X-Real-Ip names the client.
+        let proven = true;
         let from = crate::handoff_http::client(&head, peer, proven);
         let Some(_mine) = d.handoff_client_slot(from) else {
             tcp.write_all(&status(429, "Too Many Requests")).await?;
@@ -533,7 +401,7 @@ async fn connection(
             tcp.write_all(&status(503, "Service Unavailable")).await?;
             return Ok(());
         };
-        if !proxied(&d, guard, secret_file, peer, &head) {
+        if !guard.check(peer, header(&head, PROXY_HEADER).as_deref()) {
             REFUSED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             tcp.write_all(&status(403, "Forbidden")).await?;
             anyhow::bail!("refused a request that did not come through the sign-in proxy");
@@ -545,7 +413,7 @@ async fn connection(
         tcp.write_all(&status(403, "Forbidden")).await?;
         anyhow::bail!("refused a WebSocket from a disallowed origin");
     }
-    if !proxied(&d, guard, secret_file, peer, &head) {
+    if !guard.check(peer, header(&head, PROXY_HEADER).as_deref()) {
         REFUSED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         tcp.write_all(&status(403, "Forbidden")).await?;
         anyhow::bail!("refused a WebSocket that did not come through the sign-in proxy");
@@ -592,29 +460,6 @@ pub(crate) fn spawn_stream(
 
 /// Whether the request came through the sign-in proxy (or may still be
 /// taken without it, with the owners warned once).
-fn proxied(
-    d: &Arc<Daemon>,
-    guard: &ProxyGuard,
-    secret_file: &str,
-    peer: std::net::IpAddr,
-    head: &[u8],
-) -> bool {
-    // Only the sign-in proxy may say who is signed in: anyone else who
-    // reaches the port could name any person.
-    match guard.check(peer, header(head, PROXY_HEADER).as_deref()) {
-        ProxyCheck::Proxy | ProxyCheck::Trusted => true,
-        ProxyCheck::Unproven => {
-            if guard.first_unproven() {
-                let text = unproven_text(secret_file);
-                tracing::warn!("{text}");
-                d.warn_owners("lan-proxy-secret", "Sign-in proxy sends no secret", &text);
-            }
-            true
-        }
-        ProxyCheck::Refused => false,
-    }
-}
-
 /// Copies binary messages into the request stream and its output back out,
 /// until either side ends or the browser goes silent for `IDLE`. dined pings
 /// every `PING_EVERY` and browsers answer by themselves, so a quiet Watch
@@ -784,89 +629,23 @@ impl AsyncWrite for Replay {
 
 #[cfg(test)]
 mod proxy_guard_tests {
-    use super::{ProxyCheck, ProxyGuard, Unproven};
-
-    const LAN: std::net::IpAddr = std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 2));
+    use super::ProxyGuard;
 
     #[test]
-    fn only_the_proxys_addresses_are_taken_once_they_are_set() {
+    fn only_the_secret_from_the_proxys_addresses_is_taken() {
         let proxy: std::net::IpAddr = "10.0.0.105".parse().unwrap();
         let other: std::net::IpAddr = "10.0.0.7".parse().unwrap();
-        let g = ProxyGuard::new("s3cret".into(), None, Unproven::Warn).from_addresses(vec![proxy]);
-        assert_eq!(g.check(other, Some("s3cret")), ProxyCheck::Refused);
-        assert_eq!(g.check(other, None), ProxyCheck::Refused);
-        assert_eq!(g.check(proxy, Some("s3cret")), ProxyCheck::Proxy);
+        let g = ProxyGuard::new("s3cret".into()).from_addresses(vec![proxy]);
+        assert!(!g.check(other, Some("s3cret")));
+        assert!(!g.check(proxy, None));
+        assert!(!g.check(proxy, Some("s3cre")));
+        assert!(g.check(proxy, Some("s3cret")));
         let mapped: std::net::IpAddr = "::ffff:10.0.0.105".parse().unwrap();
-        assert_eq!(g.check(mapped, Some("s3cret")), ProxyCheck::Proxy);
-        let anywhere = ProxyGuard::new("s3cret".into(), None, Unproven::Warn);
-        assert_eq!(anywhere.check(other, Some("s3cret")), ProxyCheck::Proxy);
-    }
-
-    #[test]
-    fn trusting_the_network_ends_once_the_proxy_has_proven_itself() {
-        let dir = std::env::temp_dir().join(format!("dine-guard-trust-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let proven = dir.join("lan-proxy-proven");
-        let _ = std::fs::remove_file(&proven);
-        let g = ProxyGuard::new("s3cret".into(), Some(proven.clone()), Unproven::Trust);
-        assert_eq!(g.check(LAN, None), ProxyCheck::Trusted);
-        assert_eq!(g.check(LAN, Some("guess")), ProxyCheck::Refused);
-        assert_eq!(g.check(LAN, Some("s3cret")), ProxyCheck::Proxy);
-        assert_eq!(g.check(LAN, None), ProxyCheck::Refused);
-        let again = ProxyGuard::new("s3cret".into(), Some(proven), Unproven::Trust);
-        assert_eq!(
-            again.check(LAN, None),
-            ProxyCheck::Refused,
-            "after a restart, still trusting"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn proven_once_it_is_insisted_on_after_a_restart_and_a_setting_insists_from_the_start() {
-        let dir = std::env::temp_dir().join(format!("dine-guard-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let proven = dir.join("lan-proxy-proven");
-        let _ = std::fs::remove_file(&proven);
-        let g = ProxyGuard::new("s3cret".into(), Some(proven.clone()), Unproven::Warn);
-        assert_eq!(g.check(LAN, None), ProxyCheck::Unproven);
-        assert_eq!(g.check(LAN, Some("guess")), ProxyCheck::Refused);
-        assert_eq!(g.check(LAN, Some("s3cret")), ProxyCheck::Proxy);
-        assert_eq!(g.check(LAN, None), ProxyCheck::Refused);
-        let again = ProxyGuard::new("s3cret".into(), Some(proven.clone()), Unproven::Warn);
-        assert_eq!(
-            again.check(LAN, None),
-            ProxyCheck::Refused,
-            "after a restart"
-        );
-        let _ = std::fs::remove_file(&proven);
-        let strict = ProxyGuard::new("s3cret".into(), Some(proven), Unproven::Refuse);
-        assert_eq!(strict.check(LAN, None), ProxyCheck::Refused);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Without the proxy ever proving itself, a connection without the
-    /// secret is taken (loudly) for 3 days from the first one, then refused:
-    /// an upgrade does not lock the owner out, nor leave the port open for good.
-    #[test]
-    fn a_proxy_that_never_proves_itself_is_taken_for_three_days_only() {
-        let dir = std::env::temp_dir().join(format!("dine-guard-grace-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let proven = dir.join("lan-proxy-proven");
-        let since = dir.join("lan-proxy-unproven-since");
-        let _ = std::fs::remove_file(&since);
-        let g = ProxyGuard::new("s3cret".into(), Some(proven.clone()), Unproven::Warn);
-        assert_eq!(g.check(LAN, None), ProxyCheck::Unproven);
-        assert!(since.exists(), "the first one is noted");
-        let day = 24 * 3600;
-        std::fs::write(&since, (crate::daemon::now() - 2 * day).to_string()).unwrap();
-        let g = ProxyGuard::new("s3cret".into(), Some(proven.clone()), Unproven::Warn);
-        assert_eq!(g.check(LAN, None), ProxyCheck::Unproven);
-        std::fs::write(&since, (crate::daemon::now() - 4 * day).to_string()).unwrap();
-        let g = ProxyGuard::new("s3cret".into(), Some(proven.clone()), Unproven::Warn);
-        assert_eq!(g.check(LAN, None), ProxyCheck::Refused);
-        // The proxy proving itself still works, and then nothing else does.
-        assert_eq!(g.check(LAN, Some("s3cret")), ProxyCheck::Proxy);
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(g.check(mapped, Some("s3cret")));
+        let anywhere = ProxyGuard::new("s3cret".into());
+        assert!(anywhere.check(other, Some("s3cret")));
+        assert!(!anywhere.check(other, None));
+        // An empty secret proves nothing.
+        assert!(!ProxyGuard::new(String::new()).check(other, Some("")));
     }
 }

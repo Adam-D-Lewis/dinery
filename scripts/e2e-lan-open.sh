@@ -49,13 +49,16 @@ b_pid=$!
 msb create -q --name "$name" -m 1200M -c 1 "$image"
 msb cp -q "$repo/target/release/dine" "$name:/opt/dine"
 msb cp -q "$repo/scripts/e2e-lan-open.mjs" "$name:/opt/e2e-lan-open.mjs"
-msb exec -d "$name" -- bash -c 'mkdir -p /tmp/dine && DINE_HOME=/tmp/dine DINE_NAME=lan-open-box DINE_GUEST=/opt/no-guest DINE_LAN_ORIGINS=http://127.0.0.1:8080 DINE_LAN_TRUST_NETWORK=1 /opt/dine daemon --lan-open >/tmp/dined.log 2>&1' >/dev/null
+# dined requires the sign-in proxy's secret of every connection; the test
+# client sends it as the proxy would.
+secret=$(openssl rand -hex 32)
+msb exec -d "$name" -- bash -c "mkdir -p /tmp/dine && DINE_HOME=/tmp/dine DINE_NAME=lan-open-box DINE_GUEST=/opt/no-guest DINE_LAN_ORIGINS=http://127.0.0.1:8080 DINE_LAN_PROXY_SECRET=$secret /opt/dine daemon --lan-open >/tmp/dined.log 2>&1" >/dev/null
 # dined listens once its identity and fleet exist, which takes the relay.
 for _ in $(seq 120); do
 	if msb exec "$name" -- bash -c 'exec 3<>/dev/tcp/127.0.0.1/7435' 2>/dev/null; then break; fi
 	sleep 0.5
 done
-drive() { msb exec "$name" -- node /opt/e2e-lan-open.mjs ws://127.0.0.1:7435/ws http://127.0.0.1:8080 "$@"; }
+drive() { msb exec "$name" -- env DINE_LAN_PROXY_SECRET="$secret" node /opt/e2e-lan-open.mjs ws://127.0.0.1:7435/ws http://127.0.0.1:8080 "$@"; }
 drive local
 
 for _ in $(seq 100); do [ -S "$bhome/dined.sock" ] && break; sleep 0.2; done

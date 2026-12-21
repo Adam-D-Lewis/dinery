@@ -70,8 +70,6 @@ Set these in front of the install command, like `curl -fsSL .../install.sh | DIN
 | `DINE_LAN_OPEN` | `1` is the same as `dine daemon --lan-open`. |
 | `DINE_LAN_ORIGINS` | More Origins LAN-open accepts, comma separated. |
 | `DINE_LAN_PROXY_SECRET` | The secret the sign-in proxy must send in `X-Dine-Proxy-Secret`. Without it, `dined` makes one and keeps it in `lan-proxy-secret` beside the database key (`~/.config/dine/`). |
-| `DINE_LAN_REQUIRE_PROXY` | `1`: refuse LAN-open connections without the proxy's secret from the start (instead of a 3 day grace period). |
-| `DINE_LAN_TRUST_NETWORK` | `1`: trust anyone who reaches port 7435, until the proxy first sends its secret. |
 | `DINE_LAN_ADDR`, `DINE_PREVIEW_DOMAIN`, `DINE_PREVIEW_LISTEN`, `DINE_PREVIEW_PROXY` | Previews, as for the installer. |
 | `DINE_RELAY` | Use this relay URL for this machine when the fleet has none set (`dine relay set` wins). Default: n0's public relays. |
 | `DINE_RELAY_ACCESS` | Same as `dine daemon --relay-access ADDR`. |

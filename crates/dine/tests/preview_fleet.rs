@@ -108,6 +108,7 @@ fn two_machines() -> (Fleet, SocketAddr) {
             ("DINE_TEST_GUEST".into(), guest),
         ],
     );
+    f.cp.d.list_owner(ALICE);
     (f, listen)
 }
 
@@ -141,7 +142,9 @@ async fn a_preview_of_a_sandbox_on_another_machine_opens_through_the_proxys_mach
         port: 3000,
     };
     let url =
-        match common::ws::request_on(f.cp.d.lan_addr(), None, Some(&worker), ask.clone()).await {
+        match common::ws::request_on(f.cp.d.lan_addr(), Some(ALICE), Some(&worker), ask.clone())
+            .await
+        {
             Response::LanPreview { url } => url,
             other => panic!("{other:?}\n{}\n{}", f.cp.d.log(), f.worker.d.log()),
         };

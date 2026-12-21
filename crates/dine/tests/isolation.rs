@@ -163,6 +163,7 @@ async fn a_persons_live_stream_never_names_another_persons_sandbox() {
         "DINE_SANDBOX_MEMORY".into(),
         "256M".into(),
     )]);
+    w.d.list_owner("alice@example.com");
     assert!(matches!(
         as_lan(&w, ALICE, Request::Me).await,
         Response::Me { .. }
@@ -269,6 +270,7 @@ async fn the_watchdog_tells_only_the_sandboxs_owner_what_is_wrong_with_it() {
         ("DINE_WATCHDOG_MS".into(), "500".into()),
         ("DINE_WATCHDOG_SANDBOX_MS".into(), "1".into()),
     ]);
+    w.d.list_owner("alice@example.com");
     assert!(matches!(
         as_lan(&w, ALICE, Request::Me).await,
         Response::Me { .. }
@@ -380,6 +382,7 @@ async fn two_owners_never_see_each_others_things() {
         "DINE_SANDBOX_MEMORY".into(),
         "256M".into(),
     )]);
+    w.d.list_owner("alice@example.com");
     assert!(matches!(
         as_lan(&w, ALICE, Request::Me).await,
         Response::Me { .. }
@@ -477,6 +480,7 @@ async fn a_workflow_never_lends_someone_elses_credential() {
         "DINE_SANDBOX_MEMORY".into(),
         "256M".into(),
     )]);
+    w.d.list_owner("alice@example.com");
     assert!(matches!(
         as_lan(&w, ALICE, Request::Me).await,
         Response::Me { .. }
@@ -552,6 +556,7 @@ async fn a_removed_persons_schedule_starts_nothing_as_them() {
         "DINE_SANDBOX_MEMORY".into(),
         "256M".into(),
     )]);
+    w.d.list_owner("alice@example.com");
     assert!(matches!(
         as_lan(&w, ALICE, Request::Me).await,
         Response::Me { .. }
@@ -622,6 +627,7 @@ fn same_tag() -> (String, String) {
 async fn nobody_is_added_whose_credential_prefix_is_someone_elses() {
     let (first, second) = same_tag();
     let w = common::fake::World::start_activated();
+    w.d.list_owner("alice@example.com");
     assert!(matches!(
         as_lan(&w, ALICE, Request::Me).await,
         Response::Me { .. }
@@ -649,6 +655,7 @@ async fn a_removed_persons_open_terminal_and_live_list_end() {
         "DINE_SANDBOX_MEMORY".into(),
         "256M".into(),
     )]);
+    w.d.list_owner("alice@example.com");
     assert!(matches!(
         as_lan(&w, ALICE, Request::Me).await,
         Response::Me { .. }
@@ -724,6 +731,7 @@ async fn a_removed_persons_preview_link_opens_nothing() {
         "DINE_SANDBOX_MEMORY".into(),
         "256M".into(),
     )]);
+    w.d.list_owner("alice@example.com");
     assert!(matches!(
         as_lan(&w, ALICE, Request::Me).await,
         Response::Me { .. }
@@ -821,6 +829,7 @@ async fn two_claude_tokens() -> (common::fake::World, String) {
         "DINE_SANDBOX_MEMORY".into(),
         "256M".into(),
     )]);
+    w.d.list_owner("alice@example.com");
     assert!(matches!(
         as_lan(&w, ALICE, Request::Me).await,
         Response::Me { .. }
@@ -1032,6 +1041,7 @@ async fn the_machine_never_uses_the_owners_own_credentials_but_she_may_lend_them
         "DINE_SANDBOX_MEMORY".into(),
         "256M".into(),
     )]);
+    w.d.list_owner("alice@example.com");
     assert!(matches!(
         as_lan(&w, ALICE, Request::Me).await,
         Response::Me { .. }

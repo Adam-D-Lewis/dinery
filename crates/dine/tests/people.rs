@@ -30,6 +30,7 @@ async fn people() -> World {
         ),
         ("DINE_SANDBOX_MEMORY".into(), "256M".into()),
     ]);
+    w.d.list_owner("alice@example.com");
     // The first person the proxy names is the owner.
     assert!(matches!(
         as_(&w, ALICE, Request::Me).await,
@@ -1285,6 +1286,7 @@ async fn shared_items_never_overwrite_the_recipients_own_and_say_so() {
 #[tokio::test]
 async fn a_members_files_outlive_the_cleanup_of_unnamed_contents() {
     let w = World::start_activated_with(vec![("DINE_PROFILE_KEEP_MS".into(), "0".into())]);
+    w.d.list_owner("alice@example.com");
     assert!(matches!(
         as_(&w, ALICE, Request::Me).await,
         Response::Me { .. }

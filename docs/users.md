@@ -66,12 +66,12 @@ One person needs none of this: `dine app` and signed-in devices reach `dined` di
    systemctl --user restart dined
    ```
 
-5. Open the app through the proxy yourself, first. The first person to connect becomes the **owner**.
+5. List yourself as the owner, on the control plane: `dine user add you@example.com --role owner`. Nobody signs in until someone is listed; no header names an owner.
 6. Add people in **Settings**, **Users**: their email and a role.
 
 **What you should see:** each person signs in and sees only their own agents. Someone not on the list sees "You are not on the list: ask the owner to add you".
 
-Until `dined` has seen the right secret once, connections without it are still accepted for up to 3 days, with a daily warning in the owners' bell, so an upgrade never locks you out. After that, or from the start with `DINE_LAN_REQUIRE_PROXY=1`, every connection without the secret is refused.
+Every connection without the right secret is refused, from the first one, and so is every connection from an address on the internet.
 
 ## Roles
 

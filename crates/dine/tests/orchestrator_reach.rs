@@ -24,7 +24,9 @@ fn fleet() -> Fleet {
         e.extend(extra);
         e
     };
-    fleet_lan_open(env(vec![]), env(vec![]))
+    let f = fleet_lan_open(env(vec![]), env(vec![]));
+    f.cp.d.list_owner(ALICE);
+    f
 }
 
 /// A request from the app of `who`, as the sign-in proxy names them.

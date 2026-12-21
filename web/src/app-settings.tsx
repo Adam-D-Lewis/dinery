@@ -68,7 +68,7 @@ export function Users({ dine }: { dine: Dine }) {
 				{profile && users.length === 0 && (
 					<div class="panel empty-panel">
 						<Icon.users size={20} />
-						<p class="hint">Nobody is listed yet. The first person the sign-in proxy names becomes the owner; open dine through the proxy to claim it.</p>
+						<p class="hint">Nobody is listed yet. The owner lists the first person at the control plane: dine user add EMAIL --role owner.</p>
 					</div>
 				)}
 				{users.length > 0 && (

@@ -324,6 +324,12 @@ impl Dine {
         std::fs::read_to_string(self.home.join("dined.log")).unwrap_or_default()
     }
 
+    /// Lists `email` as an owner of the fleet, at the machine: the one
+    /// way the first person comes to be (`dine user add`).
+    pub fn list_owner(&self, email: &str) {
+        self.cli(&["user", "add", email, "--role", "owner"]);
+    }
+
     pub fn cli(&self, args: &[&str]) -> Output {
         let out = Command::new(BIN)
             .args(args)

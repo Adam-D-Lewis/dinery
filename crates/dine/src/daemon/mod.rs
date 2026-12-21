@@ -731,17 +731,11 @@ pub async fn run(
             None => tokio::net::TcpListener::bind(("0.0.0.0", crate::lan_open::PORT)).await?,
         };
         crate::exposure::check_listen("LAN-open", l.local_addr()?)?;
-        let secret = crate::lan_open::proxy_guard(&paths.data)?;
-        match &secret.0 {
-            g if g.enforcing() => tracing::info!(
-                "LAN-open takes only connections through the sign-in proxy (X-Dine-Proxy-Secret)"
-            ),
-            g if g.trusting() => tracing::warn!("{}", crate::lan_open::WARNING),
-            _ => tracing::info!(
-                "LAN-open takes connections without X-Dine-Proxy-Secret until the sign-in proxy has sent it once"
-            ),
-        }
-        tokio::spawn(crate::lan_open::serve(d.clone(), l, origins, secret));
+        let guard = crate::lan_open::proxy_guard(&paths.data)?;
+        tracing::info!(
+            "LAN-open takes only connections through the sign-in proxy (X-Dine-Proxy-Secret), from private addresses"
+        );
+        tokio::spawn(crate::lan_open::serve(d.clone(), l, origins, guard));
     }
     // The fleet relay's host runs the public connect callback, a process of
     // its own (`connect_callback`): dined empties its inbox.

@@ -57,6 +57,17 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum UserCmd {
+    /// Add EMAIL, or change their role.
+    Add {
+        email: String,
+        /// owner, member or viewer.
+        #[arg(long, default_value = "member")]
+        role: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum Cmd {
     /// Run dined, the per-machine daemon.
     Daemon {
@@ -412,6 +423,13 @@ enum Cmd {
     Device {
         #[command(subcommand)]
         cmd: cli_signin::DeviceCmd,
+    },
+    /// List a person who may sign in through the sign-in proxy, with a
+    /// role: the first owner is listed this way, at the control plane
+    /// (docs/users.md).
+    User {
+        #[command(subcommand)]
+        cmd: UserCmd,
     },
     /// Pin the LAN-open sign-in proxy's address and print the reverse-proxy
     /// config that sends dined its secret.
@@ -1590,6 +1608,28 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             println!("joined the fleet; its devices will see this machine on their next connect");
         }
         Cmd::Device { cmd } => cli_signin::device(&paths, cmd).await?,
+        Cmd::User {
+            cmd: UserCmd::Add { email, role },
+        } => {
+            let role = match role.as_str() {
+                "owner" => dine_proto::profile::Role::Owner,
+                "member" => dine_proto::profile::Role::Member,
+                "viewer" => dine_proto::profile::Role::Viewer,
+                other => anyhow::bail!("{other:?} is not a role: owner, member or viewer"),
+            };
+            let change = dine_proto::profile::ProfileChange::SetUser {
+                email: email.clone(),
+                role,
+            };
+            match connect()
+                .await?
+                .request(&Request::ProfileUpdate { change })
+                .await?
+            {
+                Response::Error { message } => anyhow::bail!(message),
+                _ => println!("{email} may sign in as {role:?}"),
+            }
+        }
         Cmd::LanProxy { address, host } => print!(
             "{}",
             dine::lan_open::setup_proxy(&paths.data, &address, host.as_deref())?

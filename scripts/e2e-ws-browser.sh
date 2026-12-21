@@ -24,7 +24,10 @@ cleanup() {
 }
 trap cleanup EXIT
 msb cp -q "$repo/target/release/dine" "$tester:/opt/dine-ws"
-msb exec -d "$tester" -- bash -c 'rm -rf /tmp/ws-dine && mkdir -p /tmp/ws-dine && DINE_HOME=/tmp/ws-dine DINE_NAME=machine-a DINE_GUEST=/opt/no-guest DINE_LAN_ORIGINS=http://127.0.0.1:8080 DINE_LAN_TRUST_NETWORK=1 /opt/dine-ws daemon --lan-open >/tmp/ws-dined.log 2>&1' >/dev/null
+# dined requires the sign-in proxy's secret of every connection; the
+# browser sends it as the proxy would (web/tests/ws.mjs).
+secret=$(openssl rand -hex 32)
+msb exec -d "$tester" -- bash -c "rm -rf /tmp/ws-dine && mkdir -p /tmp/ws-dine && DINE_HOME=/tmp/ws-dine DINE_NAME=machine-a DINE_GUEST=/opt/no-guest DINE_LAN_ORIGINS=http://127.0.0.1:8080 DINE_LAN_PROXY_SECRET=$secret /opt/dine-ws daemon --lan-open >/tmp/ws-dined.log 2>&1" >/dev/null
 msb exec -d "$tester" -- python3 -m http.server 8080 --bind 127.0.0.1 --directory /src/target/ws-site >/dev/null
 msb exec "$tester" -- bash -c 'for _ in $(seq 120); do (exec 3<>/dev/tcp/127.0.0.1/7435) 2>/dev/null && break; sleep 0.5; done'
 # A second machine joins machine-a's fleet; the app reaches it through machine-a.
@@ -32,4 +35,4 @@ msb exec -d "$tester" -- bash -c 'rm -rf /tmp/ws-dine-b && mkdir -p /tmp/ws-dine
 msb exec "$tester" -- bash -c 'for _ in $(seq 100); do [ -S /tmp/ws-dine-b/dined.sock ] && break; sleep 0.2; done
 token=$(DINE_HOME=/tmp/ws-dine /opt/dine-ws invite | awk "/dine join/ {print \$3}")
 DINE_HOME=/tmp/ws-dine-b /opt/dine-ws join "$token"'
-msb exec "$tester" -- bash -c "cp /src/web/tests/ws.mjs /opt/t/ && cd /opt/t && node ws.mjs http://127.0.0.1:8080/ machine-a machine-b /src/docs/screenshots"
+msb exec "$tester" -- bash -c "cp /src/web/tests/ws.mjs /opt/t/ && cd /opt/t && DINE_LAN_PROXY_SECRET=$secret node ws.mjs http://127.0.0.1:8080/ machine-a machine-b /src/docs/screenshots"

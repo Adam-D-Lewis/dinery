@@ -1237,6 +1237,7 @@ async fn saving_a_sign_in_keeps_what_its_still_running_chrome_signed_in_to() {
 #[tokio::test]
 async fn a_sign_in_saved_from_the_app_with_no_site_yet_is_listed_in_the_app_and_the_cli() {
     let w = World::start_activated();
+    w.d.list_owner("alice@example.com");
     let web = |r: Request| common::ws::request_as(w.d.lan_addr(), "alice@example.com", r);
     let id = match web(Request::ChromeProfileSignIn {
         name: "test-profile".into(),

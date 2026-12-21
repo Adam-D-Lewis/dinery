@@ -178,6 +178,8 @@ mod over_a_real_websocket {
             .env("DINE_GUEST", home.join("no-guest"))
             .env("DINE_LAN_ORIGINS", ORIGIN)
             .env("DINE_LAN_PROXY_SECRET", SECRET)
+            // Once a way to take connections without the secret.
+            .env("DINE_LAN_TRUST_NETWORK", "1")
             .env("DINE_RELAY", "https://relay.example.net")
             .spawn()
             .unwrap();
@@ -269,22 +271,15 @@ mod over_a_real_websocket {
 
     #[tokio::test]
     async fn list_watch_and_the_origin_rule() {
-        if !super::loopback_works().await {
-            eprintln!("skipped: this host intercepts loopback TCP");
-            return;
-        }
         let (_dined, machine) = start();
 
-        // Until the sign-in proxy has once sent its secret, a connection
-        // without it is taken as before the secret existed (an upgrade must
-        // not lock the owner out of their own app); a wrong one never is.
-        let (_, head) = handshake_with(Some(ORIGIN), None).await;
-        assert!(
-            head.starts_with("HTTP/1.1 101"),
-            "unproven, no header: {head}"
-        );
-        let (_, head) = handshake_with(Some(ORIGIN), Some("a-guess")).await;
-        assert!(head.starts_with("HTTP/1.1 403"), "a wrong secret: {head}");
+        // Only the sign-in proxy gets in: from the first connection, one
+        // without its secret, or with a wrong one, is refused. There is no
+        // time it is taken on trust, whatever the environment says.
+        for secret in [None, Some("a-guess"), Some(&SECRET[..SECRET.len() - 1])] {
+            let (_, head) = handshake_with(Some(ORIGIN), secret).await;
+            assert!(head.starts_with("HTTP/1.1 403"), "{secret:?}: {head}");
+        }
 
         let list = request(&Request::List).await;
         assert!(
@@ -335,18 +330,4 @@ mod over_a_real_websocket {
             assert!(head.starts_with("HTTP/1.1 403"), "{secret:?}: {head}");
         }
     }
-}
-
-/// Some sandboxed hosts complete loopback connects without delivering them.
-async fn loopback_works() -> bool {
-    let Ok(l) = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await else {
-        return false;
-    };
-    let addr = l.local_addr().unwrap();
-    let accept = tokio::spawn(async move { l.accept().await.is_ok() });
-    let _c = tokio::net::TcpStream::connect(addr).await;
-    matches!(
-        tokio::time::timeout(std::time::Duration::from_secs(1), accept).await,
-        Ok(Ok(true))
-    )
 }

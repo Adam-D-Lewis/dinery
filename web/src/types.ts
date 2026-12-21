@@ -1029,7 +1029,7 @@ export interface Profile {
 	learn: boolean;
 	/** Claude Code plugins, set by `dine profile plugins add`. Absent when none. */
 	plugins?: Plugins;
-	/** The people who may sign in, by email. Absent until the first person signs in. */
+	/** The people who may sign in, by email. Absent until the owner lists the first person (`dine user add`). */
 	users?: Record<string, Role>;
 	/** Each person's own git identity, by email. */
 	identities?: Record<string, { name: string; email: string }>;

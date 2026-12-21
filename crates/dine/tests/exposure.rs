@@ -385,3 +385,30 @@ async fn by_default_dined_listens_on_loopback_only_and_iroh_refuses_strangers() 
         "a stranger got an answer: {stranger:?}"
     );
 }
+
+/// No header makes anyone the owner: with nobody listed, the person the
+/// sign-in proxy names is refused until the owner at the machine lists
+/// them (`dine user add`).
+#[tokio::test]
+async fn the_first_owner_is_named_at_the_machine_never_by_a_header() {
+    use dine_proto::profile::Role;
+    use dine_proto::{Request, Response};
+    let w = World::start_activated();
+    let alice = "alice@example.com";
+    let r = common::ws::request_as(w.d.lan_addr(), alice, Request::Me).await;
+    assert!(
+        matches!(r, Response::Error { .. }),
+        "named by a header: {r:?}"
+    );
+    let out = w.d.cli(&["user", "add", alice, "--role", "owner"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let r = common::ws::request_as(w.d.lan_addr(), alice, Request::Me).await;
+    assert!(
+        matches!(&r, Response::Me { email: Some(e), role: Role::Owner } if e == alice),
+        "{r:?}"
+    );
+}
