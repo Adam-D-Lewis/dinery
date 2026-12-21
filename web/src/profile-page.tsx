@@ -18,7 +18,7 @@ import { inPlainWords } from "./machine-error";
 import { ownerZone } from "./schedules-view";
 import { ThemePicker } from "./theme-view";
 import { Link } from "./link";
-import { Button, Icon, toast } from "./ui";
+import { Button, Icon, toast, useMedia } from "./ui";
 import { SettingsRow, SettingsRows } from "./settings-row";
 import { AddDevice } from "./add-device";
 
@@ -67,6 +67,8 @@ export function ProfilePage({ dine }: { dine: Dine }) {
 	const thisDevice = dine.signIn?.deviceKey ?? null;
 	/** Removing a device is an owner's right; a device itself is one. */
 	const maySignOut = me?.role === "owner";
+	/** A phone: a row's Sign out is its icon alone, on the row's right, so the row keeps one height. */
+	const phone = useMedia("(max-width: 719px)");
 
 	const revoke = async (id: string, label: string) => {
 		if (!online) return;
@@ -161,8 +163,8 @@ export function ProfilePage({ dine }: { dine: Dine }) {
 											(here ? (
 												<span class="srow-slot" aria-hidden="true" />
 											) : (
-												<ConfirmButton class="btn-quiet" disabled={busy} label={`Sign out ${d.name}`} confirm="Sign out?" onConfirm={() => void revoke(d.id, d.name)} icon={Icon.logout}>
-													Sign out
+												<ConfirmButton class="btn-quiet" disabled={busy} label={`Sign out ${d.name}`} title={phone ? `Sign out ${d.name}` : undefined} confirm="Sign out?" onConfirm={() => void revoke(d.id, d.name)} icon={Icon.logout}>
+													{phone ? undefined : "Sign out"}
 												</ConfirmButton>
 											))
 										}
@@ -223,14 +225,14 @@ export function ProfilePage({ dine }: { dine: Dine }) {
 }
 
 const KIND_ICON: Record<DeviceKind, typeof Icon.monitor> = {
-	phone: Icon.phone,
+	phone: Icon.smartphone,
 	browser: Icon.globe,
 	terminal: Icon.terminal,
 	gateway: Icon.server,
 	desktop: Icon.monitor,
 };
 
-/** A phone for the iPhone app, a globe for a browser, a terminal for the CLI, a server for a LAN gateway. */
+/** A smartphone for the iPhone app, a globe for a browser, a terminal for the CLI, a server for a LAN gateway. */
 function DeviceIcon({ device }: { device: DeviceInfo }) {
 	const Kind = KIND_ICON[deviceKind(device)];
 	return <Kind size={18} />;

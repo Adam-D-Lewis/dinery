@@ -10766,6 +10766,23 @@ a.ag-row-btn {
 	white-space: nowrap;
 }
 
+/* Narrow: Sign out stays on the row's right as its icon alone, not under the details as other settings rows put
+   their buttons, so every row keeps one height. */
+@container (max-width: 560px) {
+	.devices-list .srows:not(.has-toggle) .srow {
+		grid-template-columns: var(--srow-mark) minmax(0, 1fr) auto;
+		grid-template-areas: "mark main actions";
+	}
+
+	.devices-list .srow-actions > .btn {
+		width: auto;
+	}
+
+	.devices-list .srow-slot {
+		display: none;
+	}
+}
+
 .page-head:has(> .head-actions) {
 	display: flex;
 	align-items: flex-start;

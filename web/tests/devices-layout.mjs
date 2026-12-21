@@ -2,9 +2,10 @@
 // and a phone (375 wide), light and dark. It fails on what layout-faults.mjs finds in the list (clipped, spilling,
 // overlapping or touching text and controls, sideways scroll, missing icons, contrast below WCAG AA), and when:
 // - the devices are not in order of last use, most recent first, with those never used last;
-// - a device does not show its kind's icon (a phone for the iPhone app and simulator, a globe for a browser, a terminal
+// - a device does not show its kind's icon (a smartphone for the iPhone app and simulator, a globe for a browser, a terminal
 //   for the CLI, a server for a LAN gateway, a monitor for anything else);
-// - Sign out does not show the log-out icon;
+// - Sign out does not show the log-out icon, or is not on the row's right beside its text (on a phone: the icon alone,
+//   its label and tooltip "Sign out <name>");
 // - this device has no "This device" chip by its name, one never used does not say "Never used", or a last use does not say
 //   "Last used ... ago" with the exact time on hover (its title) and, on a touch screen, after a long press;
 // - a row has more than two lines of detail, or (on a desk) rows differ in height.
@@ -24,12 +25,12 @@ const variants = [
 // The demo's devices (src/demo.ts), in the order they must show, and the icon each must have.
 const WANT = [
 	["iPhone browser", "globe"],
-	["iPhone app", "phone"],
+	["iPhone app", "smartphone"],
 	["CLI on studio", "square-terminal"],
 	["workstation LAN gateway", "server"],
 	["Mac browser", "globe"],
 	["Linux desktop app", "monitor"],
-	["iPhone Simulator (studio)", "phone"],
+	["iPhone Simulator (studio)", "smartphone"],
 ];
 const LIST = ".devices-list";
 
@@ -58,6 +59,13 @@ for (const v of variants) {
 			badge: r.querySelector(".srow-title .you")?.textContent ?? null,
 			icon: [...(r.querySelector(".srow-mark svg")?.classList ?? [])].find((c) => c.startsWith("lucide-"))?.slice(7) ?? null,
 			signOut: [...(r.querySelector(".srow-actions .btn svg")?.classList ?? [])].find((c) => c.startsWith("lucide-"))?.slice(7) ?? null,
+			button: (() => {
+				const b = r.querySelector(".srow-actions .btn");
+				if (!b) return null;
+				const br = b.getBoundingClientRect();
+				const mr = r.querySelector(".srow-main").getBoundingClientRect();
+				return { text: b.textContent.trim(), label: b.getAttribute("aria-label"), title: b.getAttribute("title"), beside: br.left >= mr.right - 1 && br.top < mr.bottom && br.bottom > mr.top };
+			})(),
 			subs: [...r.querySelectorAll(".row-sub")].map((s) => s.textContent),
 			title: r.querySelector("time.row-sub")?.getAttribute("title") ?? null,
 			height: Math.round(r.getBoundingClientRect().height),
@@ -76,6 +84,15 @@ for (const v of variants) {
 	if (first && !first.subs[0]?.startsWith("Last used")) bad.push(`the device in use does not say when it was last used ("${first.subs[0]}")`);
 	if (seen.some((r) => r !== first && r.badge !== null)) bad.push("a device not in use is marked as this one");
 	if (seen.slice(1).some((r) => r.signOut !== "log-out")) bad.push(`Sign out does not show the log-out icon (${seen.map((r) => r.signOut).join(", ")})`);
+	for (const r of seen.slice(1)) {
+		const b = r.button;
+		if (!b) continue;
+		// Sign out stays on the row, at its right, beside the name and details: never under them.
+		if (!b.beside) bad.push(`${r.name}: Sign out is not beside the row's text`);
+		// A phone: the icon alone, named for the device in its label and tooltip.
+		if (v.touch && (b.text !== "" || b.label !== `Sign out ${r.name}` || b.title !== `Sign out ${r.name}`)) bad.push(`${r.name}: on a phone Sign out is not the icon alone named "Sign out ${r.name}" (text "${b.text}", label "${b.label}", title "${b.title}")`);
+		if (!v.touch && b.text !== "Sign out") bad.push(`${r.name}: Sign out reads "${b.text}"`);
+	}
 	const never = seen.find((x) => x.name === "iPhone Simulator (studio)");
 	if (never && never.subs[0] !== "Never used") bad.push(`a device never used says "${never.subs[0]}"`);
 	const app = seen.find((x) => x.name === "iPhone app");

@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, ALargeSmall, Maximize, Minimize, AudioLines, ChevronDown, Mic, MicOff, Building2, ChevronsUpDown, CircleDot, Eye, SearchX, CircleCheck, CircleDashed, CircleX, GitMerge, GitPullRequest, GitPullRequestDraft, MessageSquare, AtSign, Bot, Box, Brain, ChartLine, Cpu, FileText, HardDrive, Hash, KeyRound, KeySquare, Layers, Lock, Mail, Paperclip, Link as LinkIcon, Monitor, Network, Palette, Puzzle, Save, ScrollText, Share2, Shapes, Sparkles, Tag, UserPlus, Users, AppWindow, CalendarClock, Info, ArrowUpRight, Bell, BookMarked, Check, ChevronLeft, Clipboard, ChevronRight, Contrast, Copy, Delete, Download, Ellipsis, EthernetPort, Folder, Gauge, GitBranch, Globe, List, LogOut, Minus, Moon, PanelRight, Pencil, Pause, Phone, PhoneOff, Play, Plug, Plus, Power, RefreshCw, Search, Server, Settings, SlidersHorizontal, Square, SquareDashed, SquareTerminal, Sun, Trash2, TriangleAlert, Unplug, User, Workflow, Waypoints, Database, X, type LucideIcon } from "lucide-preact";
+import { ArrowDown, ArrowUp, ALargeSmall, Maximize, Minimize, AudioLines, ChevronDown, Mic, MicOff, Building2, ChevronsUpDown, CircleDot, Eye, SearchX, CircleCheck, CircleDashed, CircleX, GitMerge, GitPullRequest, GitPullRequestDraft, MessageSquare, AtSign, Bot, Box, Brain, ChartLine, Cpu, FileText, HardDrive, Hash, KeyRound, KeySquare, Layers, Lock, Mail, Paperclip, Link as LinkIcon, Monitor, Network, Palette, Puzzle, Save, ScrollText, Share2, Shapes, Sparkles, Tag, UserPlus, Users, AppWindow, CalendarClock, Info, ArrowUpRight, Bell, BookMarked, Check, ChevronLeft, Clipboard, ChevronRight, Contrast, Copy, Delete, Download, Ellipsis, EthernetPort, Folder, Gauge, GitBranch, Globe, List, LogOut, Minus, Moon, PanelRight, Pencil, Pause, Phone, PhoneOff, Play, Plug, Plus, Power, RefreshCw, Search, Server, Settings, SlidersHorizontal, Smartphone, Square, SquareDashed, SquareTerminal, Sun, Trash2, TriangleAlert, Unplug, User, Workflow, Waypoints, Database, X, type LucideIcon } from "lucide-preact";
 // Shared building blocks: icons, the status pictograms, line badges, stops and the command block.
 
 import type { ComponentChildren, JSX } from "preact";
@@ -32,6 +32,7 @@ export const Icon = {
 	transcript: lucide(ScrollText),
 	phone: lucide(Phone),
 	phoneOff: lucide(PhoneOff),
+	smartphone: lucide(Smartphone),
 	plus: lucide(Plus),
 	minus: lucide(Minus),
 	textSize: lucide(ALargeSmall),
