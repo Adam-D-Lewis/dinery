@@ -96,7 +96,7 @@ async fn a_worker_that_has_not_heard_the_list_of_people_shows_nobody_anything() 
                 .await;
         assert!(!matches!(r, Response::Error { .. }), "{r:?}");
     }
-    let key = device::add(&f).await;
+    let key = device::add_gateway(&f).await;
     // Until the worker has the list, a person is refused; then served.
     let until = Instant::now() + Duration::from_secs(30);
     while listed(&f, &key, BOB, Role::Member).await.is_none() {

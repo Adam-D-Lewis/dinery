@@ -288,6 +288,10 @@ impl Daemon {
         let change = self.hold_contents(change)?;
         let me = self.identity.public().to_string();
         let who = asker.email();
+        let people = matches!(
+            change,
+            ProfileChange::SetUser { .. } | ProfileChange::RemoveUser { .. }
+        );
         self.edit_profile(|p| {
             if let ProfileChange::SetUser { email, .. } = &change {
                 super::users::tag_free(&p.users, email)?;
@@ -295,6 +299,10 @@ impl Daemon {
             let key = p.person_key(who.as_deref());
             Ok(Some(p.apply_as(&key, change, now(), &me)?))
         })?;
+        // A person no longer an owner takes the devices they let in along.
+        if people {
+            self.revoke_orphans();
+        }
         Ok(Response::profile(self.profile_view(asker)))
     }
 

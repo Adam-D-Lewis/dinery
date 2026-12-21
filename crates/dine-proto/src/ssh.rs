@@ -136,6 +136,12 @@ impl SshHost {
         }
     }
 
+    /// Whether a login as any user this entry allows reaches `host` on
+    /// `port` through it.
+    pub fn matches_host(&self, host: &str, port: u16) -> bool {
+        self.matches(self.user.as_deref().unwrap_or("any"), host, port)
+    }
+
     /// The one host a login can name, when this entry is not a range or a
     /// wildcard: what can be scanned for its host key.
     pub fn concrete(&self) -> Option<String> {

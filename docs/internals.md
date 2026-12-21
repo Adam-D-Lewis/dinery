@@ -104,7 +104,10 @@ enum OpKind { Genesis, AddMachine { relay: RelayUrl }, AddClient, Revoke }
 Rules:
 
 - The first machine writes `Genesis` for itself.
-- An op is valid when its signature verifies over the canonical encoding of every other field and its signer is a machine of the fleet. Devices never sign fleet ops; machines sign the adds that `dine device add` and invites create.
+- An op is valid when its signature verifies over the canonical encoding of every other field and its signer is a machine of the fleet. Devices never sign fleet ops.
+- Authority is the control plane's. `AddClient` and `Revoke`, the fleet relay setting and the marks that make a device a sign-in gateway (beside the ops, like the relay) count only when the current control plane signed them, or when the handover that made it control plane sealed them. Any machine may sign `AddMachine` (an invite) and its own self-add (a rename or a relay move). So a worker can neither let a key in nor revoke one, whatever log it syncs.
+- The control plane moves by numbered handovers, beside the ops: handover *n* + 1 counts when the control plane of handover *n* (the genesis machine for the first) signed it, or when its subject signed it with a device's signed request for it (`ControlPlaneSet`, sent to that machine; each such approval moves it once). An approved one wins over one the control plane signed, so a stolen control plane cannot outrun the owner's device. Each handover seals the id (SHA-256 of the signature) of every authority entry that counted, and excludes what its subject signed before while it was not the control plane, so a former control plane, now a worker, signs nothing that counts. A worker's own claim, however late it is dated, counts for nothing; the control plane itself cannot be revoked until it hands its role on.
+- A log from before handovers is read by the old rules (any machine's adds and revokes, the latest claim) until its genesis machine, at its next start, writes the first handover: to the control plane the old rules name, sealing what they accepted, and marking each device named "... LAN gateway" a gateway. Nothing changes for existing devices.
 - Membership is every subject with a valid add, minus every revoked subject. Revocation is permanent. A revoked device that comes back must sign in again with a new key.
 - Revoking a key also drops every member whose only valid add was signed by that key. The CLI and the app show that list before the revoke.
 - Logs merge by union. Ops are ordered by `(at, hash)`. Concurrent ops commute because the rules above depend only on the set.
@@ -117,13 +120,13 @@ Renaming a machine (`dine machine rename <id|name> <new name>`, or from the app)
 
 ### Control plane and workers
 
-One machine of the fleet is the control plane: the first machine, or the latest member that claimed it with a claim it signed (`dine machine set --control-plane`). Claims sit in the fleet log beside the ops, like the fleet relay setting, and merge by union, so every member computes the same answer; a `dine` from before them reads the log and ignores them.
+One machine of the fleet is the control plane: the first machine, or the subject of the latest handover (`dine machine set --control-plane --to MACHINE` on the control plane; see Fleet above). Handovers sit in the fleet log beside the ops, like the fleet relay setting, and merge by union, so every member computes the same answer; a `dine` from before them reads the log and ignores them.
 
 The control plane owns one SQLite database (rusqlite with bundled SQLite; WAL mode, `synchronous=FULL`, foreign keys on, `secure_delete` on, every write in a transaction, the schema migrated in place by `PRAGMA user_version`). It holds credentials and connectors (the Google OAuth client included), the agent profile (git identity, instructions, skills, memory, people and roles, notification and mail settings, default networks, Pi's models and default model), default credential grants, workflows, schedules and their run history. Every secret value in it is sealed on its own with XChaCha20-Poly1305 under a key kept outside the data directory (systemd's `LoadCredential=`, else a 0600 key file), bound to its row.
 
 Workers hold none of it on disk:
 
-- A request for the fleet's state that reaches a worker (from the CLI, a device or the LAN proxy) is passed to the control plane as `ToControlPlane`, with who asked. The control plane checks it again with that person's or device's rights (a device must still be in the fleet) and answers it.
+- A request for the fleet's state that reaches a worker (from the CLI, a device or the LAN proxy) is passed to the control plane as `ToControlPlane`, with who asked and, when it changes anything, their signature (`dine_proto::control::SIGNED_OPS`: a device's, the CLI's device key's, or the worker's sign-in gateway's for a person). The control plane answers a request that changes nothing with the rights of whoever the worker says asked; anything else only with a signature made for that worker, within 10 minutes, once, by a device of the fleet (a person only through a gateway), asking for exactly that, and checks it with the signer's rights. The worker passing it on is the connection's key, never one it names.
 - A worker starting a sandbox asks for the credentials that sandbox is granted, and only those (`CpCredentials`), and keeps them in memory for every msb call on it. OAuth refresh tokens and client secrets never leave the control plane: it refreshes access tokens itself and tells workers (`CredsChanged`), which hand the new token to running sandboxes live.
 - The agent profile reaches workers through the fleet sync, into memory, from the control plane only. A change a worker makes itself (a sign-in picture, learned memory) is passed to the control plane.
 - Schedules fire on the control plane. It picks the machine (the most free memory, from the room each machine reports in the fleet sync) and has that worker boot the run (`RunStart`), asks it how the run goes and gets the result back (`RunCheck`), and has it remove the run's sandbox when the run is no longer kept (`RunCleanup`). A workflow started "here" on a worker is a run the worker boots and the control plane watches.
@@ -180,10 +183,10 @@ This is for a device that reaches the machine over the relay (iroh). A web app r
 
 The app makes its own key pair on first start. It keeps the secret key in the Keychain in the iPhone app and the desktop app, and in the browser's local storage in a browser; the machine list is in local storage. It learns which machine to sign in to from `config.json`, the output of `dine web-config`: the fleet's machines (id, name, relay URL).
 
-Two ways admit the key, and both end with a machine appending `AddClient` for it to the fleet log, signed by the machine:
+Two ways admit the key, and both end with the control plane appending `AddClient` for it to the fleet log, signed by the control plane:
 
 - **A code.** The sign-in screen shows a short code. Someone approves it on a device already signed in (Add a device), or at the machine with `dine device approve CODE`. The new device talks to the machine on `dine/pair/1` meanwhile, as in the OAuth device grant (RFC 8628). [pairing.md](pairing.md) has the details.
-- **The key.** Under "Use a terminal instead", the screen shows `dine device add <key> --name <name>` for the owner to run at the machine.
+- **The key.** Under "Use a terminal instead", the screen shows `dine device add <key> --name <name>` for the owner to run at the control plane.
 
 The app asks the machine every 3 seconds and moves on by itself once admitted.
 

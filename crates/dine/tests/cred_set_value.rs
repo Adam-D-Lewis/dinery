@@ -248,7 +248,7 @@ async fn what_cannot_be_replaced_is_refused_and_left_as_it_was() {
 #[tokio::test]
 async fn replaced_from_a_worker_it_changes_on_the_control_plane_and_reaches_the_workers_sandbox() {
     let f = fleet_with(|_| {}, |_| {});
-    f.worker.add_credential();
+    f.cp.add_credential();
     let id = common::device::new_on_worker(
         &f,
         &[PROMPT, "--agent", common::SHELL, "--cred", "anthropic"],
@@ -265,7 +265,14 @@ async fn replaced_from_a_worker_it_changes_on_the_control_plane_and_reaches_the_
     };
     until_swapped(&vm, ENV, OLD, logs).await;
 
+    // Unsigned, from the worker's own socket: refused, the worker changes
+    // nothing on the control plane for anyone. A device's request, passed
+    // on by the worker, is taken.
     let r = f.worker.d.request(set_value("anthropic", NEW)).await;
+    assert!(matches!(r, Response::Error { .. }), "{r:?}");
+    let device = common::device::add(&f).await;
+    let signed = common::device::signed(&device, f.keys[1], &set_value("anthropic", NEW));
+    let r = common::device::send(&device, &f.worker.d, f.keys[1], &signed).await;
     assert_eq!(r, Response::Ok, "{}", logs());
 
     until_swapped(&vm, ENV, NEW, logs).await;

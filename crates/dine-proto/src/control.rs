@@ -131,9 +131,80 @@ pub struct Status {
 }
 
 /// The ops a device signs before sending them to a machine: the requests
-/// that give a sandbox credentials or Chrome profiles. A worker passes the
-/// signature on to the control plane, which grants only what it proves.
-pub const SIGNED_OPS: &[&str] = &["new", "update_policy", "chrome_profile_sign_in", "db_test"];
+/// that give a sandbox credentials or Chrome profiles, and every request
+/// that changes the fleet's state on the control plane (its credentials and
+/// their hosts, connectors, people, profile, schedules and workflows), lets
+/// a device in, removes a key or moves the control plane. A worker passes
+/// the signature on to the control plane, which grants or changes only what
+/// it proves: a worker cannot sign it, so it cannot ask any of it for
+/// anyone (docs/security-model.md).
+pub const SIGNED_OPS: &[&str] = &[
+    "new",
+    "update_policy",
+    "chrome_profile_sign_in",
+    "db_test",
+    // Credentials and where they go.
+    "cred_add",
+    "cred_remove",
+    "cred_default",
+    "cred_tags",
+    "cred_rename",
+    "cred_set_value",
+    "ssh_key_add",
+    "ssh_key_hosts",
+    "kube_add",
+    "kube_limits",
+    "cloud_add",
+    "db_add",
+    "db_guard",
+    "cred_plugin_add",
+    "ssh_key_pin",
+    "ssh_key_unpin",
+    "cred_add_oauth",
+    "transcript_delete",
+    // Chrome profiles and connectors.
+    "chrome_profile_import",
+    "chrome_profile_set",
+    "chrome_profile_remove",
+    "connector_client_set",
+    "connector_client_rename",
+    "connector_client_remove",
+    "connect_begin",
+    "connect_finish",
+    "github_app_begin",
+    "github_installed",
+    "aws_connect_begin",
+    "azure_app_set",
+    "azure_setup_begin",
+    "azure_setup_cancel",
+    "azure_app_remove",
+    "azure_connect_begin",
+    "azure_connect_finish",
+    "aws_template_set",
+    "token_connect",
+    "connection_rename",
+    // The profile, people, defaults, schedules and workflows.
+    "profile_update",
+    "net_default_set",
+    "schedule_save",
+    "schedule_delete",
+    "schedule_pause",
+    "schedule_run_now",
+    "agent_def_save",
+    "agent_def_remove",
+    "agent_def_start",
+    "notify_set",
+    "smtp_set",
+    "voice_set",
+    "voice_prefs_set",
+    "conflict_dismiss",
+    // Every machine's network audit log, read through one of them.
+    "net_audit",
+    // Who is in the fleet, and which machine holds its state.
+    "pair_decide",
+    "revoke",
+    "control_plane_set",
+];
 
 /// The key a signed request's signature sits under, beside `op`.
 pub const SIGNED_FIELD: &str = "signed";

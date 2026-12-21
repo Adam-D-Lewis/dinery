@@ -110,6 +110,54 @@ impl std::fmt::Debug for Minted {
     }
 }
 
+/// What a credential is, which never changes under one name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Token,
+    OAuth,
+    Ssh,
+    Kube,
+    Db,
+    Plugin,
+    Cloud,
+}
+
+impl std::fmt::Display for Kind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Kind::Token => "a token",
+            Kind::OAuth => "an OAuth sign-in",
+            Kind::Ssh => "an SSH key",
+            Kind::Kube => "a Kubernetes cluster",
+            Kind::Db => "a database",
+            Kind::Plugin => "a plug-in's credential",
+            Kind::Cloud => "a cloud account",
+        })
+    }
+}
+
+impl Credential {
+    pub fn kind(&self) -> Kind {
+        match self {
+            Credential { cloud: Some(_), .. } => Kind::Cloud,
+            Credential { ssh: Some(_), .. } => Kind::Ssh,
+            Credential { kube: Some(_), .. } => Kind::Kube,
+            Credential { db: Some(_), .. } => Kind::Db,
+            Credential {
+                plugin: Some(_), ..
+            } => Kind::Plugin,
+            Credential { oauth: Some(_), .. } => Kind::OAuth,
+            _ => Kind::Token,
+        }
+    }
+
+    /// A value pasted in and sent in a header to its hosts, and nothing
+    /// more: no account, key or connection behind it.
+    pub fn is_plain_token(&self) -> bool {
+        self.kind() == Kind::Token && self.connection.is_none() && !self.brokered()
+    }
+}
+
 /// What a worker gets of `c` for a sandbox it runs: everything but a
 /// cloud account's long-lived secret, of which it gets only what the
 /// control plane minted (`cloud_state`).
@@ -546,6 +594,18 @@ pub enum VaultError {
     BadValue,
     #[error("no credential named {0}")]
     Missing(String),
+    #[error(
+        "{name} is {stored}, and a credential's kind never changes in place: remove it first to store {given} under that name"
+    )]
+    OtherKind {
+        name: String,
+        stored: Kind,
+        given: Kind,
+    },
+    #[error(
+        "{0} is {1}: only a plain token's stored value can be kept while what it is changes; store the new one with its own command"
+    )]
+    KeepsKind(String, Kind),
     #[error("a host key is a line like: ssh-ed25519 AAAA... (Ed25519 or ECDSA P-256)")]
     BadHostKey,
     #[error(
@@ -845,6 +905,18 @@ impl Vault {
         c.hosts = c.hosts.iter().map(|h| h.to_ascii_lowercase()).collect();
         check(&c)?;
         let before = self.get(&c.name).ok();
+        // A credential's kind never changes in place: an account, a key or
+        // a cluster stored under a name is never overwritten by a token of
+        // another kind (or the other way round) without removing it first.
+        if let Some(b) = &before
+            && b.kind() != c.kind()
+        {
+            return Err(VaultError::OtherKind {
+                name: c.name.clone(),
+                stored: b.kind(),
+                given: c.kind(),
+            });
+        }
         if c.grant_by_default.is_none() {
             c.grant_by_default = Some(before.as_ref().is_some_and(|b| b.granted_by_default()));
         }
@@ -907,8 +979,14 @@ impl Vault {
 
     /// Stores `c` with the value already stored under its name (its own is
     /// ignored), to change where a credential goes without pasting it again.
+    /// Only a plain token: the stored secret of anything else (a cloud
+    /// account, an SSH key, a cluster, a database, a plug-in's, an OAuth or
+    /// connected credential) is never turned into a token sent to new hosts.
     pub fn add_keeping_value(&self, mut c: Credential) -> Result<(), VaultError> {
         let before = self.get(&c.name)?;
+        if !before.is_plain_token() {
+            return Err(VaultError::KeepsKind(c.name.clone(), before.kind()));
+        }
         c.value = before.value;
         c.oauth = before.oauth;
         // Which account it is comes from the provider; only its name is the person's.

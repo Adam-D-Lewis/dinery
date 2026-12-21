@@ -80,7 +80,7 @@ async fn a_grant_of_the_owners_own_credential_survives_restarts_handovers_and_ru
             })
             .await;
     assert!(!matches!(r, Response::Error { .. }), "{r:?}");
-    let device = common::device::add(&f).await;
+    let device = common::device::add_gateway(&f).await;
     let until = Instant::now() + Duration::from_secs(30);
     while matches!(
         as_person(&device, &f.worker.d, f.keys[1], ALICE, &Request::List).await,
@@ -144,7 +144,11 @@ async fn a_grant_of_the_owners_own_credential_survives_restarts_handovers_and_ru
 
     // The worker becomes the control plane, and the control plane a worker.
     assert_eq!(
-        f.worker.d.request(Request::ControlPlaneSet).await,
+        f.cp.d
+            .request(Request::ControlPlaneSet {
+                to: Some(f.keys[1].to_string())
+            })
+            .await,
         Response::Ok
     );
     assert!(

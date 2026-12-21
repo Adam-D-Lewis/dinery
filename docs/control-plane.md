@@ -12,15 +12,18 @@ One machine of the fleet is its control plane. It holds everything a person sets
 
 ## Which machine it is
 
-The first machine of a fleet (the one that ran `dine` first and invited the others) is the control plane. To move it, run on the machine that should take it:
+The first machine of a fleet (the one that ran `dine` first and invited the others) is the control plane. To move it, prepare the machine that should take it, then hand the role over on the control plane:
 
 ```
-dine machine set --control-plane
+dine machine set --control-plane                 # on the machine that takes it: makes its key and drop-in
+dine machine set --control-plane --to MACHINE    # on the control plane
 ```
 
-The choice is a claim signed by that machine in the fleet log, so every member reads the same answer. The latest claim by a machine still in the fleet wins; if that machine is removed, the first machine is the control plane again. `dine fleet` marks it.
+The move is a handover the control plane signs in the fleet log, so every member reads the same answer. Only the control plane hands its role on: the owner at a worker is whoever controls that worker, so a worker's own claim moves nothing. When the control plane is gone for good, sign the new machine's CLI in as a device (`dine device key`, admitted earlier) and run the first command there: the device key's signature approves the move. The control plane cannot be removed (`dine revoke`) until it has handed its role on. `dine fleet` marks it.
 
-When the fleet log names another control plane (after `dine machine set --control-plane`, a revoke, or `dine join`, which makes a machine that was its own control plane a worker), `dined` on the old and the new one stops after draining its work and exits with a failure, and systemd (`Restart=on-failure` in the unit the installer writes) starts it again in its new role. Sandboxes keep running through it, as through any `dined` restart. The new control plane then takes in the state of every machine, the old control plane's database included, as below.
+The control plane is also the one machine that lets a device in (`dine device add`, `dine device approve`, or an approval in the app passed on by any machine), revokes a key, sets the fleet relay and marks a machine's LAN gateway as a sign-in gateway. On a worker these commands say to run them on the control plane.
+
+When the fleet log names another control plane (after `dine machine set --control-plane --to`, or `dine join`, which makes a machine that was its own control plane a worker), `dined` on the old and the new one stops after draining its work and exits with a failure, and systemd (`Restart=on-failure` in the unit the installer writes) starts it again in its new role. Sandboxes keep running through it, as through any `dined` restart. The new control plane then takes in the state of every machine, the old control plane's database included, as below.
 
 ## What a host needs
 

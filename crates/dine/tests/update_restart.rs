@@ -97,7 +97,7 @@ async fn a_worker_restart_leaves_sandboxes_holding_the_fleets_and_a_persons_cred
     assert!(!matches!(r, Response::Error { .. }), "{r:?}");
     let add = cli(&f.cp.d, &["cred", "add", "claude"], &format!("{FLEET}\n"));
     assert!(add.status.success(), "{add:?}");
-    let gateway = common::device::add(&f).await;
+    let gateway = common::device::add_gateway(&f).await;
     let r = as_alice(
         &gateway,
         &f.cp.d,

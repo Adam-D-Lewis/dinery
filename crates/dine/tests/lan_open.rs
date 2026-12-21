@@ -303,6 +303,7 @@ mod over_a_real_websocket {
         let add = request(&Request::AddClient {
             key: machine.to_string(),
             name: "laptop".into(),
+            gateway: false,
         })
         .await;
         assert!(

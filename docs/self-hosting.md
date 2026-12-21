@@ -46,7 +46,7 @@ Add a machine (a home server, a cloud VM) with `dine invite` on a machine of the
 
 What each machine does in a fleet:
 
-- The **control plane** (the first machine, unless you move it with `dine machine set --control-plane` on another) holds the fleet's state. It needs no port, certificate or DNS name of its own.
+- The **control plane** (the first machine, unless you hand it on with `dine machine set --control-plane --to MACHINE` there) holds the fleet's state. It needs no port, certificate or DNS name of its own.
 - **Workers** run sandboxes and ask the control plane for exactly the credentials each sandbox is granted. They keep no fleet state on disk beyond a sealed copy of their own sandboxes' credentials.
 - When the control plane is down, running agents keep running everywhere; starting agents, schedules and changing settings wait for it ([control plane](control-plane.md#when-the-control-plane-is-down)).
 - New agents and schedules can run on any machine; the app and `dine new` let you choose, and schedules pick the machine with the most free memory.

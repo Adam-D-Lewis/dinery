@@ -78,7 +78,7 @@ export function AddDevice({ dine, machine, onClose, onAdded }: { dine: Dine; mac
 		setBusy(true);
 		setError(null);
 		try {
-			const r = await dine.request(machine, { op: "pair_decide", code: found.pairing.user_code, approve });
+			const r = await dine.request(machine, { op: "pair_decide", code: found.pairing.user_code, approve, key: found.pairing.key });
 			if (r.result === "error") throw new Error(r.message);
 			toast(approve ? `${found.pairing.name} is signed in` : `Refused ${found.pairing.name}`);
 			if (approve) onAdded();

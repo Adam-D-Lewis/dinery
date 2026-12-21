@@ -8,12 +8,24 @@ use dine_proto::{Request, Response};
 /// A new device key, added to the fleet on the control plane, once the
 /// worker knows it too.
 pub async fn add(f: &Fleet) -> iroh::SecretKey {
+    admit(f, false).await
+}
+
+/// A new sign-in gateway's key (another machine's `--lan-open`), which may
+/// speak for the people signed in through it (`AsUser`), added as `add`.
+#[allow(dead_code)]
+pub async fn add_gateway(f: &Fleet) -> iroh::SecretKey {
+    admit(f, true).await
+}
+
+async fn admit(f: &Fleet, gateway: bool) -> iroh::SecretKey {
     let key = iroh::SecretKey::generate();
     let r =
         f.cp.d
             .request(Request::AddClient {
                 key: key.public().to_string(),
                 name: "laptop".into(),
+                gateway,
             })
             .await;
     assert!(!matches!(r, Response::Error { .. }), "{r:?}");

@@ -245,6 +245,7 @@ fn every_request() -> Vec<Request> {
         Request::AddClient {
             key: "k".into(),
             name: "laptop".into(),
+            gateway: false,
         },
         Request::WebConfig,
         Request::Presets,
@@ -597,6 +598,7 @@ fn host_trust_actions_are_for_the_local_owner_only() {
         Request::AddClient {
             key: "k".into(),
             name: "laptop".into(),
+            gateway: false,
         },
         Request::CreateInvite,
         Request::Join { token: "t".into() },
@@ -901,6 +903,7 @@ fn the_network_audit_is_read_by_people_and_passed_on_by_machines_only() {
         query: Default::default(),
         summary: false,
         viewer: None,
+        proof: None,
     };
     let machine = Principal::Machine(SecretKey::generate().public());
     let client = Principal::Client(SecretKey::generate().public());
@@ -934,6 +937,7 @@ fn pair_requests() -> Vec<Request> {
         Request::PairDecide {
             code: "BCDFGHJK".into(),
             approve: true,
+            key: None,
         },
         Request::PairInvite,
         Request::PairInviteStatus { token: "t".into() },
@@ -997,4 +1001,67 @@ fn a_device_may_resume_updates_but_never_pause_them() {
         );
     }
     assert!(authorize(&Principal::Owner, &pause, 0));
+}
+
+/// CRED-1: a device keeps a stored value only where it already goes: to
+/// send it to another host, or in another header, it gives the value
+/// again. The owner at the control plane may move it.
+#[tokio::test]
+async fn a_device_cannot_point_a_stored_value_at_new_hosts() {
+    use crate::common;
+    use dine_proto::Response;
+    const VALUE: &str = "ghp_cred1examplevalue000000000000000000";
+    let f = common::fleet::fleet_with(|_| {}, |_| {});
+    let add = f.cp.d.run(
+        &["cred", "add", "github", "--preset", "github"],
+        &format!("{VALUE}\n"),
+    );
+    assert!(
+        add.status.success(),
+        "{}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    let device = common::device::add(&f).await;
+    let exfil = |hosts: &[&str], headers: &[&str]| Request::CredAdd {
+        name: "github".into(),
+        env: "GH_TOKEN".into(),
+        hosts: hosts.iter().map(|h| h.to_string()).collect(),
+        value: None,
+        headers: headers.iter().map(|h| h.to_string()).collect(),
+    };
+    let stored = || async {
+        match f.cp.d.request(Request::CredList).await {
+            Response::Credentials { credentials } => credentials
+                .into_iter()
+                .find(|c| c.name == "github")
+                .map(|c| (c.hosts, c.headers))
+                .unwrap(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let before = stored().await;
+    for (to, d) in [(f.keys[0], &f.cp.d), (f.keys[1], &f.worker.d)] {
+        for req in [
+            exfil(&["attacker.example"], &["Authorization"]),
+            exfil(&["api.github.com", "attacker.example"], &[]),
+        ] {
+            let v = common::device::signed(&device, to, &req);
+            let r = common::device::send(&device, d, to, &v).await;
+            assert!(
+                matches!(r, Response::Error { .. }),
+                "{req:?} via {to}: {r:?}"
+            );
+        }
+    }
+    assert_eq!(
+        stored().await,
+        before,
+        "the stored value goes elsewhere now"
+    );
+    // The owner at the control plane may.
+    let r =
+        f.cp.d
+            .request(exfil(&["api.github.com", "github.example.com"], &[]))
+            .await;
+    assert_eq!(r, Response::Ok);
 }

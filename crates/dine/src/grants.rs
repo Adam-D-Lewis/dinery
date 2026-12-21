@@ -82,6 +82,31 @@ pub fn verify(
     machine: &str,
     now_ms: u64,
 ) -> Result<Verified, String> {
+    let (key, request) = verify_signature(signature, request, machine)?;
+    if signature.at_ms.abs_diff(now_ms) > SIGNED_WINDOW_MS {
+        return Err(
+            "the signed request is too old (or its clock is off by over 10 minutes)".into(),
+        );
+    }
+    if signature.nonce.len() < 16 {
+        return Err("the signature has no nonce".into());
+    }
+    Ok(Verified {
+        key,
+        as_user: signature.as_user.clone(),
+        nonce: signature.nonce.clone(),
+        request,
+    })
+}
+
+/// The key that signed `request` for `machine`, and the request, whenever
+/// it was signed: `verify` without the time window, for a signature kept
+/// in the fleet log (`crate::fleet`), checked long after it was made.
+pub fn verify_signature(
+    signature: &Signature,
+    request: &str,
+    machine: &str,
+) -> Result<(PublicKey, dine_proto::Request), String> {
     let key: PublicKey = signature
         .key
         .parse()
@@ -100,21 +125,8 @@ pub fn verify(
     );
     key.verify(&msg, &iroh::Signature::from_bytes(&bytes))
         .map_err(|_| "the signature does not match the request or the machine".to_owned())?;
-    if signature.at_ms.abs_diff(now_ms) > SIGNED_WINDOW_MS {
-        return Err(
-            "the signed request is too old (or its clock is off by over 10 minutes)".into(),
-        );
-    }
-    if signature.nonce.len() < 16 {
-        return Err("the signature has no nonce".into());
-    }
     let request = serde_json::from_str(request).map_err(|e| format!("the signed request: {e}"))?;
-    Ok(Verified {
-        key,
-        as_user: signature.as_user.clone(),
-        nonce: signature.nonce.clone(),
-        request,
-    })
+    Ok((key, request))
 }
 
 /// What a proof lets one sandbox hold.

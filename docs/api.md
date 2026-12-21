@@ -42,7 +42,7 @@ Every transport is either local to the machine (the Unix socket, reachable only 
 
 ### iroh client ALPN
 
-- A device connects on `dine/client/1`. `dined` accepts the connection only if the device's public key is a client of the fleet (admitted with `dine device add KEY --name NAME`, the `add_client` request, at the machine).
+- A device connects on `dine/client/1`. `dined` accepts the connection only if the device's public key is a client of the fleet (admitted with `dine device add KEY --name NAME`, the `add_client` request, at the control plane).
 - Each bidirectional QUIC stream on the connection is one request stream. A connection can carry many streams at once.
 - Revoking a device closes its open connections. On top of that, `api.rs` checks on every request that the key is still a client, and answers `this device was removed from the fleet` if not.
 - Browsers have no UDP, so the web app reaches the machine through its relay.
@@ -146,7 +146,7 @@ For a signed-in person, a request that names a sandbox (`attach`, `screen`, `sto
 
 ### Workers and the control plane
 
-One machine of the fleet is the control plane: it holds the fleet's state (credentials, profile, schedules, workflows, connectors, notifications, voice settings). On a worker, those requests (`for_control_plane` in `daemon/control.rs`) are passed on to the control plane inside `to_control_plane`, which checks them again with the asker's rights.
+One machine of the fleet is the control plane: it holds the fleet's state (credentials, profile, schedules, workflows, connectors, notifications, voice settings). On a worker, those requests (`for_control_plane` in `daemon/control.rs`, and `revoke`) are passed on to the control plane inside `to_control_plane`, which checks them again with the asker's rights. One that changes anything must carry its asker's signature (`proof`, below): the control plane takes the signer as the asker, whoever the worker says asked, and refuses it without one. Only reads, a person's sign-in picture and learned memory go unsigned. `machine` must be the key of the worker's own connection.
 
 ### Signed requests (the grant ledger)
 
@@ -154,7 +154,7 @@ A worker never holds the fleet's credentials. The control plane keeps a grant le
 
 The main proof is a device's signature on the request that asked for the grant:
 
-- `SIGNED_OPS` (`dine-proto/src/control.rs`) = `new`, `update_policy`, `chrome_profile_sign_in`, `db_test`.
+- `SIGNED_OPS` (`dine-proto/src/control.rs`) = `new`, `update_policy`, `chrome_profile_sign_in`, `db_test`, and every request that changes the fleet's state on the control plane (credentials and their hosts, connectors, the profile and people, schedules, workflows, notification, mail and voice settings), plus `pair_decide`, `revoke` and `control_plane_set`. The CLI signs them with its device key on a worker.
 - Before sending one of these, a device calls `sign_request`. It removes any `signed` field, writes the request in canonical form (JSON with every object's keys sorted), and signs with Ed25519 the bytes of `signed_message`:
 
   ```
@@ -177,7 +177,7 @@ So on a worker, a `new` that names credentials or Chrome profiles, or an `update
 
 ### `as_user`
 
-`{"op":"as_user","email":"alice@example.com","role":"member","request":{...}}` runs `request` with that person's role instead of a device's rights. Only a `Client` may send it (in practice another machine's LAN gateway), and it may not be nested.
+`{"op":"as_user","email":"alice@example.com","role":"member","request":{...}}` runs `request` with that person's role instead of a device's rights. Only a sign-in gateway may send it: a `Client` the control plane marked as one in the fleet log (a machine's `--lan-open` key, `dine device add KEY --gateway`). A plain device acts as the owner's, never as a person. It may not be nested, and a signature with `as_user` proves nothing unless a gateway made it.
 
 ## 5. Requests
 
@@ -426,12 +426,12 @@ The orchestrator itself speaks through its sandbox (`dine say`, `dine ask`, `fro
 |---|---|---|---|---|
 | `fleet` | none | `fleet {machines, clients, relay?, control_plane?}` | all | `dine fleet` |
 | `web_config` | none | `web_config {machines, relay?, control_plane?}` | all | `dine web-config` |
-| `add_client` | `key`, `name` | `ok` | local | `dine device add KEY --name NAME` |
+| `add_client` | `key`, `name`, `gateway` (optional) | `ok` | local, on the control plane | `dine device add KEY --name NAME [--gateway]` |
 | `pair_start` | `name` | `pair_started {device_code, user_code, expires_secs, interval_secs}`: on the pair ALPN only; the device shows `user_code` ([pairing.md](pairing.md)). 30 a minute per machine | pair | |
 | `pair_poll` | `device_code` | `pair_status {status}`: `admitted`, or RFC 8628's `authorization_pending`, `slow_down`, `access_denied`, `expired_token`, `invalid_grant` | pair | |
 | `pair_redeem` | `token`, `name` | `pair_started {...}` as `pair_start`, having scanned a code from `pair_invite`, which it uses up | pair | |
 | `pair_lookup` | `code` | `pairing {pairing: {name, key, user_code, age_secs, expires_secs}}`: the device waiting with that code, as typed. 10 codes a minute per person or device that fit no device, then refused | owner, devices, owner-role people | |
-| `pair_decide` | `code`, `approve: bool` | `ok` once the device with that code is in the fleet (or refused); every owner hears of it | owner, devices, owner-role people | |
+| `pair_decide` | `code`, `approve: bool`, `key` (the device's key `pair_lookup` showed; needed on a worker) | `ok` once the device with that code is in the fleet (or refused); every owner hears of it | owner, devices, owner-role people | |
 | `pair_invite` | none | `pair_invited {token, expires_secs}`: a one-time code for a QR code, 5 minutes | owner, devices, owner-role people | |
 | `pair_invite_status` | `token` | `pair_invite_status {pairing?}`: the device that scanned it and waits, to approve with `pair_decide` | owner, devices, owner-role people | |
 | `revoke` | `id` | `ok` | shared (the LAN gateway never forwards a machine's revoke) | `dine revoke ID` |
@@ -442,7 +442,7 @@ The orchestrator itself speaks through its sandbox (`dine say`, `dine ask`, `fro
 | `relay_reach` | `host` | `ok` | local | `dine relay check` |
 | `machine_settings_get` | none | `machine_settings {settings}` | all | `dine machine show` |
 | `machine_settings_set` | `settings: MachineSettings` | `machine_settings` | shared | `dine machine set` |
-| `control_plane_set` | none | `ok` | local | `dine machine set --control-plane` |
+| `control_plane_set` | `to` (optional: the machine taking over, on the control plane) | `ok` | local | `dine machine set --control-plane [--to MACHINE]` |
 | `control_plane_status` | none | `control_plane_status {status}` | all +machine | `dine machine check` |
 | `grant_ledger` | none | `grant_ledger {ledger}` | local | `dine machine grants` |
 | `conflict_list` | none | `conflicts {conflicts}` | all | |
@@ -461,7 +461,7 @@ The orchestrator itself speaks through its sandbox (`dine say`, `dine ask`, `fro
 
 | op | fields | response | who |
 |---|---|---|---|
-| `as_user` | `email`, `role`, `request: Request` | the inner request's | a device only (section 4) |
+| `as_user` | `email`, `role`, `request: Request` | the inner request's | a sign-in gateway only (section 4) |
 
 ### 5.16 Machine to machine
 
@@ -474,7 +474,7 @@ These come only from other machines (or a joining one). Owner, devices, LanOpen 
 | `from_sandbox` | `caller: Caller`, `request: SandboxRequest` | depends on `request` | machine (a sandbox's `dine` command, answered with that sandbox's rights) |
 | `file_blob` | `sha256`, `offset` | `profile_blob` | machine |
 | `notify_relay` | `mails` | `ok` | machine |
-| `to_control_plane` | `from: Forwarded`, `machine`, `request: Request` | the inner request's | worker to control plane |
+| `to_control_plane` | `from: Forwarded`, `machine`, `request: Request`, `proof` (the asker's signature) | the inner request's | worker to control plane |
 | `cp_credentials` | `names?`, `workspace?`, `proofs?: GrantProof[]` | `held_credentials` | worker |
 | `cp_grant_import` | `grants` | `ok` | worker |
 | `cp_aws_sign` | `request: Secret` | `aws_signed` | worker |

@@ -121,6 +121,7 @@ fn forwarded_requests_have_lan_open_rights_and_never_remove_a_machine() {
         Request::AddClient {
             key: w.phone.public().to_string(),
             name: "x".into(),
+            gateway: false,
         },
         Request::CreateInvite,
         Request::Join { token: "t".into() },
@@ -184,6 +185,7 @@ async fn after_an_allowed_attach_bytes_pass_both_ways_unparsed() {
     let sneaky = encode(&Request::AddClient {
         key: "k".into(),
         name: "n".into(),
+        gateway: false,
     });
     app.write_all(&encode(&attach)).await.unwrap();
     app.write_all(&sneaky).await.unwrap();

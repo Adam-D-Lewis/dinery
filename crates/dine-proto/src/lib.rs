@@ -1367,10 +1367,14 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         usage: bool,
     },
-    /// Admits a device key directly, for the owner at the machine.
+    /// Admits a device key directly, for the owner at the control plane.
+    /// `gateway` also marks it as a sign-in gateway, which may speak for
+    /// the people signed in through it (another machine's `--lan-open`).
     AddClient {
         key: String,
         name: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        gateway: bool,
     },
     /// What the web app's config.json needs: the machines to sign in to,
     /// this one first.
@@ -1682,6 +1686,10 @@ pub enum Request {
         summary: bool,
         #[serde(default)]
         viewer: Option<String>,
+        /// The asker's signature on their `NetAudit`: a machine other than
+        /// the control plane is answered only with it, for whoever signed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proof: Option<control::GrantProof>,
     },
     /// Checks every hash chain of this machine's network audit log.
     /// Replies `NetVerified`.
@@ -2657,6 +2665,11 @@ pub enum Request {
     PairDecide {
         code: String,
         approve: bool,
+        /// The key of the device being let in, as `PairLookup` showed it:
+        /// signed with the code, so the control plane admits that key and
+        /// no other when a worker passes the approval on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
     },
     /// A one-time code, for a QR code, that a new device scans to ask to
     /// join, within minutes. Replies `PairInvited`.
@@ -2680,6 +2693,12 @@ pub enum Request {
         from: control::Forwarded,
         machine: String,
         request: Box<Request>,
+        /// The asker's signature on `request` (a device's, the CLI's
+        /// device key's, or the sign-in gateway's for a person): the
+        /// control plane changes nothing for a worker without one
+        /// (`control::SIGNED_OPS`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proof: Option<control::GrantProof>,
     },
     /// A worker asks the control plane for credentials. Without `names`,
     /// every one with no value (to choose a new sandbox's grants). With
@@ -2794,8 +2813,15 @@ pub enum Request {
     ConflictDismiss {
         id: i64,
     },
-    /// Makes this machine the fleet's control plane. Local only.
-    ControlPlaneSet,
+    /// Moves the fleet's control plane. On the control plane, `to` names
+    /// the machine that takes it over; on any other machine (`to` empty or
+    /// that machine), it takes it over itself, which only a device's
+    /// signature on this request allows (the CLI's own device key). Local
+    /// only.
+    ControlPlaneSet {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<String>,
+    },
     /// How the control plane is. Replies `ControlPlaneStatus`.
     ControlPlaneStatus,
 }

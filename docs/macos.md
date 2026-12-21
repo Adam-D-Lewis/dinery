@@ -80,7 +80,7 @@ A Mac that joined a fleet is a worker. Its sandboxes get credentials only when a
 dine device key
 ```
 
-That lets anything running as your user on the Mac grant credentials to the Mac's sandboxes. Do it only if you want that. See [credentials](concepts/credentials.md).
+On a worker that prints the key and the command the owner then runs on the control plane, which alone lets a device in: `dine device add KEY --name 'CLI on mac'`. Once admitted, that lets anything running as your user on the Mac grant credentials to the Mac's sandboxes and change the fleet's credentials, as a device can. Do it only if you want that. See [credentials](concepts/credentials.md).
 
 ## Check a Mac from a checkout
 

@@ -394,8 +394,8 @@ pub fn authorize(p: &Principal, r: &Request, now: u64) -> bool {
         ) => false,
         // Choosing the control plane moves the fleet's secrets: the owner
         // at the machine only.
-        (Principal::Owner, ControlPlaneSet | GrantLedger) => true,
-        (Principal::Client(_) | Principal::LanOpen, ControlPlaneSet | GrantLedger) => false,
+        (Principal::Owner, ControlPlaneSet { .. } | GrantLedger) => true,
+        (Principal::Client(_) | Principal::LanOpen, ControlPlaneSet { .. } | GrantLedger) => false,
         // Adding devices or machines, joining another fleet, and mounting host
         // folders give lasting access to this machine: the local owner only,
         // so a stolen phone cannot widen its reach. Stopping agents and

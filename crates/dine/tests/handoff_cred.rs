@@ -69,7 +69,7 @@ async fn a_handoff_on_a_worker_gets_a_credential_the_control_plane_holds() {
             .await;
     assert!(!matches!(r, dine_proto::Response::Error { .. }), "{r:?}");
     let own = format!("{}claude-work", dine::scope::tag(ALICE));
-    let gateway = common::device::add(&f).await;
+    let gateway = common::device::add_gateway(&f).await;
     let body = serde_json::to_vec(&dine_proto::Request::CredAdd {
         name: "claude-work".into(),
         env: "CLAUDE_CODE_OAUTH_TOKEN".into(),
@@ -89,8 +89,16 @@ async fn a_handoff_on_a_worker_gets_a_credential_the_control_plane_holds() {
     let v: serde_json::Value = serde_json::from_slice(&out[4..]).unwrap();
     let r = common::device::send(&gateway, &f.cp.d, to, &v).await;
     assert!(!matches!(r, dine_proto::Response::Error { .. }), "{r:?}");
+    // The worker's CLI signs in as a device, which the control plane admits.
     let key = run(&f.worker.d, &root, &["device", "key"], "");
-    assert!(key.status.success(), "{key:?}");
+    let key = String::from_utf8_lossy(&key.stdout).trim().to_owned();
+    let added = run(
+        &f.cp.d,
+        &root,
+        &["device", "add", &key, "--name", "CLI on worker"],
+        "",
+    );
+    assert!(added.status.success(), "{added:?}");
 
     let until = Instant::now() + Duration::from_secs(30);
     let out = loop {

@@ -13,7 +13,7 @@ use crate::authz::Principal;
 use crate::handoff_auth::{Pairing, Poll, Who};
 use crate::notify::Audience;
 use dine_proto::notify::EventKind;
-use dine_proto::{PairingInfo, Response};
+use dine_proto::{PairingInfo, Request, Response};
 use iroh::PublicKey;
 use std::sync::Arc;
 
@@ -30,6 +30,20 @@ fn approving_device(p: &Principal) -> Option<PublicKey> {
     match p {
         Principal::Client(k) => Some(*k),
         _ => VOUCHED_BY.try_with(|v| *v).ok().flatten(),
+    }
+}
+
+/// Whose say let a device in: the device and the person (`crate::paired`).
+/// A person signed in on this machine's own LAN-open port came through its
+/// gateway (`here`).
+pub(super) fn approval_by(p: &Principal, here: Option<PublicKey>) -> crate::paired::Approver {
+    let device = approving_device(p).or(match p {
+        Principal::User { .. } | Principal::LanOpen => here,
+        _ => None,
+    });
+    crate::paired::Approver {
+        device,
+        person: p.email(),
     }
 }
 
@@ -158,6 +172,7 @@ impl Daemon {
         p: &Principal,
         code: &str,
         approve: bool,
+        key: Option<&str>,
     ) -> anyhow::Result<Response> {
         let who = approver(p)?;
         let now = super::now_ms();
@@ -169,6 +184,13 @@ impl Daemon {
             }
             return Ok(Response::Ok);
         }
+        // The key the approver saw is the one let in, or none is.
+        if let Some(k) = key {
+            let waiting = self.handoff.codes.lock().unwrap().device_waiting(code, now);
+            if waiting.is_some_and(|w| w.key != k) {
+                anyhow::bail!("another device waits with that code now: look it up again");
+            }
+        }
         let approved = self.handoff.codes.lock().unwrap().approve_device(code, now);
         let ask = match approved {
             Ok(a) => a,
@@ -177,22 +199,64 @@ impl Daemon {
                 anyhow::bail!(e);
             }
         };
-        // Recorded before the key is added, so an approver revoked meanwhile
-        // takes it along; a key never added is forgotten later.
-        let device: Option<PublicKey> = ask.key.parse().ok();
-        if let (Some(device), Some(by)) = (device, approving_device(p)) {
-            self.change_paired_by(|r| r.record(device, by));
-        }
-        let added = self.admit_device(&ask.key, &ask.name).await;
+        let added = match self.is_control_plane() {
+            true => {
+                let by = approval_by(p, self.gateway_key());
+                self.admit_approved(&ask.key, &ask.name, p, by, None).await
+            }
+            // Only the control plane adds a device: it needs the approver's
+            // signature on this code and this key, which the worker cannot
+            // make.
+            false => {
+                let signed = Request::PairDecide {
+                    code: code.to_owned(),
+                    approve: true,
+                    key: Some(ask.key.clone()),
+                };
+                let add = Request::AddClient {
+                    key: ask.key.clone(),
+                    name: ask.name.clone(),
+                    gateway: false,
+                };
+                match self.to_control_plane_signed(add, &signed, p).await {
+                    Ok(Response::Error { message }) => Err(anyhow::anyhow!(message)),
+                    other => other,
+                }
+            }
+        };
         self.handoff
             .codes
             .lock()
             .unwrap()
             .device_added(code, added.is_ok(), super::now_ms());
         added?;
+        self.paired(&ask.key, &ask.name, p, &who);
+        Ok(Response::Ok)
+    }
+
+    /// On the control plane: lets device `key` in on `p`'s approval
+    /// (`by`, through worker `through` when one passed it on), recording
+    /// whose say it was, so it leaves with them.
+    pub(super) async fn admit_approved(
+        self: &Arc<Self>,
+        key: &str,
+        name: &str,
+        p: &Principal,
+        by: crate::paired::Approver,
+        through: Option<&str>,
+    ) -> anyhow::Result<Response> {
+        let device: PublicKey = key
+            .parse()
+            .map_err(|_| anyhow::anyhow!("{key:?} is not a device key"))?;
+        // Recorded before the key is added, so an approver revoked meanwhile
+        // takes it along; a key never added is forgotten later.
+        self.change_paired_by(|r| r.record(device, by));
+        self.admit_device(key, name, false).await?;
         // The approver may have left while the key was added.
         self.revoke_orphans();
-        self.paired(&ask.key, &ask.name, p, &who);
+        if let Some(m) = through {
+            tracing::info!("pairing: {} let device {key} in through {m}", p.describe());
+        }
         Ok(Response::Ok)
     }
 
@@ -268,15 +332,22 @@ impl Daemon {
         self.notice(n, Audience::Owners);
     }
 
-    /// Revokes devices whose approver left the fleet, down the chain.
+    /// On the control plane: revokes devices whose approving device left
+    /// the fleet, or whose approving person is no longer listed as an
+    /// owner, down the chain. Only the control plane revokes.
     pub(super) fn revoke_orphans(&self) {
+        if !self.is_control_plane() {
+            return;
+        }
         loop {
             let orphans = {
                 let members = self.fleet.lock().unwrap().members();
                 let member = |k: &PublicKey| {
                     members.clients.contains_key(k) || members.machines.contains_key(k)
                 };
-                self.paired_by.lock().unwrap().orphans(member)
+                let users = self.profile().users;
+                let owner = |e: &str| users.get(e) == Some(&dine_proto::profile::Role::Owner);
+                self.paired_by.lock().unwrap().orphans(member, owner)
             };
             if orphans.is_empty() {
                 break;
@@ -289,7 +360,7 @@ impl Daemon {
                         .revoke(&self.identity, device, super::now());
                 match revoked {
                     Ok(()) => tracing::warn!(
-                        "pairing: revoked device {device}: the device that let it in left the fleet"
+                        "pairing: revoked device {device}: the device or person that let it in left the fleet"
                     ),
                     Err(e) => {
                         tracing::error!("revoking device {device} after its approver: {e}");

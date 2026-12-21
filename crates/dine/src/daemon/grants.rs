@@ -60,6 +60,9 @@ impl Daemon {
         }
         Ok(Some(match v.as_user {
             None => Principal::Client(v.key),
+            Some(_) if !self.is_gateway(&v.key) => {
+                return Err("only a sign-in gateway signs for a person".into());
+            }
             Some(email) => match self.profile().users.get(&email) {
                 Some(role) => Principal::User { role: *role, email },
                 None => return Err(format!("{email} may not sign in to this fleet")),
@@ -81,6 +84,21 @@ impl Daemon {
             db.doc_put(crate::grants::DOC, &l)?;
         }
         Ok(out)
+    }
+
+    /// The ledger row of sandbox `w` on `machine`.
+    pub(super) fn grant_row(
+        &self,
+        machine: &str,
+        w: &WorkspaceId,
+    ) -> anyhow::Result<Option<crate::grants::Row>> {
+        self.ledger_edit(|l| l.row(machine, w).cloned())
+    }
+
+    /// Takes a signature's nonce, once: `false` when it was used already.
+    pub(super) fn ledger_use_nonce(&self, nonce: &str) -> anyhow::Result<bool> {
+        let now = super::now_ms();
+        self.ledger_edit(|l| l.use_nonce(nonce, now))
     }
 
     /// On the control plane at start: the machines of the fleet now may
@@ -221,6 +239,10 @@ impl Daemon {
         }
         let p = match &v.as_user {
             None => Principal::Client(v.key),
+            // A plain device acts as the owner's, never as a person.
+            Some(_) if !self.is_gateway(&v.key) => {
+                return Err("only a sign-in gateway signs for a person".into());
+            }
             Some(email) => match self.profile().users.get(email) {
                 Some(role) => Principal::User {
                     email: email.clone(),

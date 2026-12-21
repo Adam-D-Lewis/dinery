@@ -112,7 +112,9 @@ Delete `~/.config/dine/lan-proxy-secret` on `dined`'s machine and restart `dined
 
 ## Limits
 
-- Roles apply only to the LAN-open port. A device signed in with `dine device add` and the machine's own command line keep full rights.
+- Roles apply only to the LAN-open port. A device signed in with `dine device add` and the machine's own command line keep full rights, as the fleet's owner; a device never speaks for another person.
+- LAN-open on a worker: its gateway key passes people's requests to the other machines and the control plane, so the control plane must admit it as a sign-in gateway first. `dined` logs the command at start (`dine device add KEY --name '... LAN gateway' --gateway`, run on the control plane). That machine can then act for everyone signed in through it; on the control plane itself nothing more is needed.
+- A device a person let in leaves the fleet when that person is removed or is no longer an owner.
 - After a worker restarts, it refuses signed-in people until the control plane's list of people reaches it again.
 
 ## Related

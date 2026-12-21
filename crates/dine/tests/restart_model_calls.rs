@@ -208,7 +208,7 @@ async fn model_calls_keep_the_real_token_across_restarts_while_the_control_plane
     let token = format!("sk-ant-oat01-test-{}-{nanos}", std::process::id());
     let env = vec![("DINE_WATCHDOG_MS".into(), "150".into())];
     let mut f = fleet_env(env, |_| {}, |_| {});
-    let add = f.worker.d.run(
+    let add = f.cp.d.run(
         &["cred", "add", "claude", "--preset", "claude"],
         &format!("{token}\n"),
     );

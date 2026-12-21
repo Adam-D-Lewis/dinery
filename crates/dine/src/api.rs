@@ -60,8 +60,12 @@ pub async fn serve(
         if let Principal::Client(k) = &p {
             vouched_by = Some(*k);
         }
-        if !matches!(p, Principal::Client(_)) || matches!(*request, Request::AsUser { .. }) {
-            let message = "not allowed".to_owned();
+        // Only a device the control plane marked as a sign-in gateway speaks
+        // for a person: a plain device acts as the owner's, never as
+        // anyone else.
+        let gateway = matches!(&p, Principal::Client(k) if d.is_gateway(k));
+        if !gateway || matches!(*request, Request::AsUser { .. }) {
+            let message = "not allowed: only a sign-in gateway speaks for a person".to_owned();
             return write_frame(&mut s, &Response::Error { message }).await;
         }
         p = match d.listed_person_now(&email, profile_head).await {
@@ -75,6 +79,14 @@ pub async fn serve(
         return write_frame(&mut s, &Response::Error { message }).await;
     }
     if let Err(message) = d.member_scope(&p, &req) {
+        return write_frame(&mut s, &Response::Error { message }).await;
+    }
+    // A worker passes requests on as itself: what it signs for, and where
+    // "here" is, is the machine on the other end, never one it names.
+    if let Request::ToControlPlane { machine, .. } = &req
+        && remote.map(|k| k.to_string()).as_ref() != Some(machine)
+    {
+        let message = "a worker passes requests on as itself only".to_owned();
         return write_frame(&mut s, &Response::Error { message }).await;
     }
     // Once the role the fleet log gives this machine moved, nothing is
@@ -137,11 +149,14 @@ pub async fn serve(
         } => return d.propose_stream(s, text, catalog, &p).await,
         // A worker relaying an app's streamed ask: streamed back, with the
         // rights of whoever asked the worker.
-        Request::ToControlPlane { from, request, .. }
-            if matches!(*request, Request::Propose { stream: true, .. }) =>
-        {
-            let asker = match d.worker_asker(from, &request) {
-                Ok(p) => p,
+        Request::ToControlPlane {
+            from,
+            request,
+            machine,
+            ..
+        } if matches!(*request, Request::Propose { stream: true, .. }) => {
+            let asker = match d.worker_asker(from, &machine, &request, None) {
+                Ok((p, _)) => p,
                 Err(e) => {
                     let message = format!("{e:#}");
                     return write_frame(&mut s, &Response::Error { message }).await;
@@ -170,7 +185,8 @@ pub async fn serve(
             from,
             machine,
             request,
-        } => d.from_worker(from, machine, *request).await,
+            proof,
+        } => d.from_worker(from, machine, *request, proof).await,
         // A device's signature on a request that grants travels with it,
         // for the control plane to check (`crate::grants`).
         other => {

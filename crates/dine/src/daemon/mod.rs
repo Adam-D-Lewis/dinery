@@ -430,6 +430,11 @@ pub async fn run(
             Fleet::genesis(&identity, &name, &access::home_relay(&endpoint), now())
         }
     };
+    // The first machine gives a log from before handovers its first one:
+    // from then on only the control plane adds devices or revokes keys.
+    if let Err(e) = fleet.migrate(&identity, now()) {
+        tracing::debug!("fleet handovers: {e}");
+    }
     // A machine keeps the name the fleet knows it by, renamed or not.
     let name = fleet
         .members()
@@ -1479,7 +1484,9 @@ impl Daemon {
                 project,
                 path,
             } => self.diff(&workspace, &project, &path).await?,
-            Request::AddClient { key, name } => self.admit_device(&key, &name).await?,
+            Request::AddClient { key, name, gateway } => {
+                self.admit_device(&key, &name, gateway).await?
+            }
             Request::WebConfig => self.web_config(),
             Request::LanApp { on } => self.lan_app(on).await?,
             Request::ProfileGet => Response::profile(self.profile_view(p)),
@@ -1831,7 +1838,7 @@ impl Daemon {
                 keys,
                 from,
             } => {
-                self.ssh_key_visible(&name, p)?;
+                self.ssh_key_pin_allowed(&name, &host, port, p)?;
                 self.vault.pin(&name, &host, port, &keys, from)?;
                 Response::Ok
             }
@@ -1885,7 +1892,8 @@ impl Daemon {
                 query,
                 summary,
                 viewer,
-            } => self.net_audit_peer(&query, summary, viewer),
+                proof,
+            } => self.net_audit_peer(&query, summary, viewer, proof.as_ref(), p),
             Request::NetVerify => self.net_verify(),
             Request::FailureLog { workspace } => {
                 self.require(&workspace)?;
@@ -1936,7 +1944,9 @@ impl Daemon {
             Request::PairPoll { device_code } => self.pair_poll(&device_code)?,
             Request::PairRedeem { token, name } => self.pair_start(p, &name, Some(&token))?,
             Request::PairLookup { code } => self.pair_lookup(p, &code)?,
-            Request::PairDecide { code, approve } => self.pair_decide(p, &code, approve).await?,
+            Request::PairDecide { code, approve, key } => {
+                self.pair_decide(p, &code, approve, key.as_deref()).await?
+            }
             Request::PairInvite => self.pair_invite(p)?,
             Request::PairInviteStatus { token } => self.pair_invite_status(p, &token)?,
             // Streams, answered in `api::serve`.
@@ -2107,7 +2117,7 @@ impl Daemon {
             }
             Request::ConflictList => self.conflict_list()?,
             Request::ConflictDismiss { id } => self.conflict_dismiss(id)?,
-            Request::ControlPlaneSet => self.control_plane_set()?,
+            Request::ControlPlaneSet { to } => self.control_plane_set(to.as_deref()).await?,
             Request::ControlPlaneStatus => self.control_plane_status().await?,
             Request::CredAddOauth {
                 name,

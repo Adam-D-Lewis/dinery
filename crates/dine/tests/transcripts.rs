@@ -453,7 +453,7 @@ mod people {
                     .await;
             assert!(!matches!(r, Response::Error { .. }), "{r:?}");
         }
-        let key = device::add(&f).await;
+        let key = device::add_gateway(&f).await;
         let new = Request::New {
             bare: None,
             projects: vec![],

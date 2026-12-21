@@ -1322,11 +1322,11 @@ async fn a_members_files_outlive_the_cleanup_of_unnamed_contents() {
     }
 }
 
-/// The network audit log: a person sees only their own sandboxes' calls,
-/// a viewer none of another's, and the fleet's owner (signed in or at the
-/// machine) every one.
+/// AUTH-5: the network audit log: a person sees only their own sandboxes'
+/// calls, whatever their role (an owner-role person too), a viewer none of
+/// another's, and the owner at the machine every one.
 #[tokio::test]
-async fn each_person_sees_only_their_own_sandboxes_network_calls() {
+async fn an_owner_role_person_sees_only_their_own_network_records() {
     use dine_proto::netaudit::{Event, NetQuery, Record};
     let w = people().await;
     let log = dine::netlog::Writer::start(
@@ -1373,11 +1373,8 @@ async fn each_person_sees_only_their_own_sandboxes_network_calls() {
             }
         }
     };
-    // alice owns the fleet: she sees every sandbox's.
-    assert_eq!(
-        seen(Some(ALICE), NetQuery::default()).await,
-        ["aaaa1111", "bbbb2222"]
-    );
+    // alice has the owner role: she sees her own, not bob's.
+    assert_eq!(seen(Some(ALICE), NetQuery::default()).await, ["aaaa1111"]);
     assert_eq!(seen(Some(BOB), NetQuery::default()).await, ["bbbb2222"]);
     assert!(seen(Some(CAROL), NetQuery::default()).await.is_empty());
     // Naming another's sandbox or person changes nothing.

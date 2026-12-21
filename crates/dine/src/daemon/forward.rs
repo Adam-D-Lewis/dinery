@@ -48,6 +48,12 @@ impl Gateway {
         self.key.public()
     }
 
+    /// The key, to sign what a person signed in here asks the control
+    /// plane for.
+    pub(super) fn key(&self) -> &SecretKey {
+        &self.key
+    }
+
     fn slot(&self, k: &PublicKey) -> Arc<tokio::sync::Mutex<Option<Connection>>> {
         self.conns.lock().unwrap().entry(*k).or_default().clone()
     }

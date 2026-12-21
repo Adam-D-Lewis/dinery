@@ -741,7 +741,31 @@ impl Daemon {
         }
         let cp = self.control_plane().map(|m| m.id);
         trusted_from(&caller, cp.as_deref()).map_err(anyhow::Error::msg)?;
+        let caller = self.caller_as_recorded(caller)?;
         self.sandbox_request(&caller, request, false).await
+    }
+
+    /// On the control plane, another machine's sandbox `caller` as the
+    /// grant ledger records it: whose it is and how many levels of agents
+    /// it may start come from the ledger row the control plane made when
+    /// the sandbox was granted, never from the machine's word. A sandbox
+    /// the ledger does not know asks nothing here, so a compromised worker
+    /// cannot start a sandbox with another person's credentials.
+    fn caller_as_recorded(&self, mut caller: Caller) -> anyhow::Result<Caller> {
+        if !self.is_control_plane() || caller.machine == self.identity.public().to_string() {
+            return Ok(caller);
+        }
+        let row = self
+            .grant_row(&caller.machine, &caller.workspace)?
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "the control plane knows of no sandbox {} on that machine that may start agents",
+                    caller.workspace
+                )
+            })?;
+        caller.owner = row.person;
+        caller.delegate = row.delegate;
+        Ok(caller)
     }
 
     /// The owner allows or forbids a sandbox's agents to start agents. It

@@ -47,7 +47,7 @@ use crate::state::{Db, DbError, Import, Key, KeySource};
 use crate::vault::Credential;
 use anyhow::Context;
 use data_encoding::BASE64;
-use dine_proto::control::{Forwarded, ImportConflict, Manifest, Secret};
+use dine_proto::control::{Forwarded, GrantProof, ImportConflict, Manifest, Secret};
 use dine_proto::profile::Profile;
 use dine_proto::{MachineInfo, Request, Response, ScheduleSync, WorkspaceId};
 use serde::{Deserialize, Serialize};
@@ -999,7 +999,95 @@ pub(super) fn for_control_plane(r: &Request) -> bool {
             | ConflictDismiss { .. }
             // The model's settings and credentials are the fleet's.
             | Propose { .. }
+            // Only the control plane signs a revoke into the fleet log.
+            | Revoke { .. }
     )
+}
+
+/// What a worker may pass on to the control plane without its asker's
+/// signature: what reads, and the two changes a worker makes itself (a
+/// person's sign-in picture, and what a sandbox there learned, which goes
+/// into that person's own profile only). Everything else changes the
+/// fleet's state, so the control plane takes it only with the signature of
+/// a device of the fleet (`dine_proto::control::SIGNED_OPS`): the worker
+/// cannot make one, so it cannot change anything for anyone.
+fn unsigned_ok(r: &Request) -> bool {
+    use Request::*;
+    match r {
+        ProfileUpdate { change } => matches!(
+            change,
+            dine_proto::profile::ProfileChange::Learn { .. }
+                | dine_proto::profile::ProfileChange::SetPicture { .. }
+        ),
+        _ => matches!(
+            r,
+            TranscriptList { .. }
+                | TranscriptGet { .. }
+                | TranscriptRead { .. }
+                | CredList
+                | CredCheck { .. }
+                | SshUseList { .. }
+                | GithubRepos { .. }
+                | GithubFeed { .. }
+                | GithubPull { .. }
+                | GithubUsage
+                | ChromeProfileList
+                | ConnectorList
+                | AwsConnectStatus { .. }
+                | AzureAppList
+                | AzureSetupStatus { .. }
+                | AzureConnectStatus { .. }
+                | ProfileGet
+                | ProfileBlob { .. }
+                | ProfileUpload { .. }
+                | ScheduleList
+                | AgentDefList
+                | NotifyGet
+                | SmtpTest
+                | VoiceGet
+                | Avatar
+                | UserAvatar { .. }
+                | ConflictList
+                | Propose { .. }
+        ),
+    }
+}
+
+/// Whether `signed`, what a device signed, asks for `passed`, what a worker
+/// passed on: the same request, or the one the worker makes of it (the
+/// device it approved, its Pi models, the Chrome sign-in it saved).
+fn asks_for(signed: &Request, passed: &Request) -> bool {
+    use dine_proto::profile::ProfileChange;
+    let same = |a: &Request, b: &Request| {
+        serde_json::to_value(a)
+            .ok()
+            .map(|v| dine_proto::control::canonical(&v))
+            == serde_json::to_value(b)
+                .ok()
+                .map(|v| dine_proto::control::canonical(&v))
+    };
+    match (signed, passed) {
+        (
+            Request::PairDecide {
+                key: Some(k),
+                approve: true,
+                ..
+            },
+            Request::AddClient { key, .. },
+        ) => k == key,
+        (
+            Request::MachineSettingsSet { settings },
+            Request::ProfileUpdate {
+                change:
+                    ProfileChange::SetPi {
+                        models,
+                        default_model,
+                    },
+            },
+        ) => *models == settings.pi_models && *default_model == settings.pi_default_model,
+        (Request::ChromeProfileSave { .. }, Request::ChromeProfileImport { .. }) => true,
+        (a, b) => same(a, b),
+    }
 }
 
 /// Whether the answer to `r` comes from the fleet's state on the control
@@ -1222,6 +1310,7 @@ impl Daemon {
                 catalog,
                 stream: true,
             }),
+            proof: None,
         };
         let wait = crate::intent::limits().total + CP_MARGIN;
         let relayed = async {
@@ -1257,30 +1346,86 @@ impl Daemon {
         }
     }
 
-    /// Passes a client's request for the fleet's state to the control plane.
+    /// Passes a client's request for the fleet's state to the control
+    /// plane, with its asker's signature (`proof_for`).
     pub(super) async fn to_control_plane(
         &self,
         req: Request,
         p: &Principal,
     ) -> anyhow::Result<Response> {
+        let proof = self.proof_for(&req, p);
         let fwd = Request::ToControlPlane {
             from: forwarded(p)?,
             machine: self.identity.public().to_string(),
             request: Box::new(req),
+            proof,
         };
         self.ask_cp(&fwd).await
     }
 
-    /// On the control plane: a request a worker passed on, answered with
-    /// the rights of whoever asked the worker.
+    /// `to_control_plane` for `req`, which the worker makes of `signed`,
+    /// the request its asker sent: their signature is on that one.
+    pub(super) async fn to_control_plane_signed(
+        &self,
+        req: Request,
+        signed: &Request,
+        p: &Principal,
+    ) -> anyhow::Result<Response> {
+        let proof = self.proof_for(signed, p);
+        let fwd = Request::ToControlPlane {
+            from: forwarded(p)?,
+            machine: self.identity.public().to_string(),
+            request: Box::new(req),
+            proof,
+        };
+        self.ask_cp(&fwd).await
+    }
+
+    /// The signature the control plane needs on `req` from `p`: the one
+    /// the request came with (a device's, or the CLI's device key's), else,
+    /// for a person or the app on this machine's own LAN-open port, this
+    /// machine's sign-in gateway's, for that person. None when there is
+    /// neither, or nothing needs one.
+    pub(super) fn proof_for(&self, req: &Request, p: &Principal) -> Option<GrantProof> {
+        if unsigned_ok(req) {
+            return None;
+        }
+        if let Some(proof) = super::grants::current_proof() {
+            return Some(proof);
+        }
+        if !matches!(p, Principal::User { .. } | Principal::LanOpen) {
+            return None;
+        }
+        let key = self.gateway.as_ref()?.key();
+        let mut v = serde_json::to_value(req).ok()?;
+        let me = self.identity.public().to_string();
+        crate::grants::sign(key, &me, p.email().as_deref(), &mut v)
+            .then(|| crate::grants::proof_of(&v))
+            .flatten()
+    }
+
+    /// On the control plane: a request worker `machine` passed on, answered
+    /// with the rights of whoever asked the worker, proved by their
+    /// signature when it changes anything.
     pub async fn from_worker(
         self: &Arc<Self>,
         from: Forwarded,
         machine: String,
         req: Request,
+        proof: Option<GrantProof>,
     ) -> anyhow::Result<Response> {
-        let p = self.worker_asker(from, &req)?;
+        let (p, signed) = self.worker_asker(from, &machine, &req, proof.as_ref())?;
         match req {
+            // A device approved on the worker, by its code: the approver
+            // signed this key.
+            Request::AddClient { key, name, .. } => {
+                let by = crate::paired::Approver {
+                    device: signed.as_ref().and(self.signing_key(proof.as_ref())),
+                    person: p.email(),
+                };
+                self.admit_approved(&key, &name, &p, by, Some(&machine))
+                    .await
+            }
             Request::AgentDefStart { id, prompt, files } => {
                 self.agent_def_start(&id, prompt, files, &p, &machine).await
             }
@@ -1291,14 +1436,38 @@ impl Daemon {
         }
     }
 
-    /// On the control plane: whoever asked the worker that passed `req`
-    /// on, once they may ask it here.
-    pub fn worker_asker(&self, from: Forwarded, req: &Request) -> anyhow::Result<Principal> {
+    /// On the control plane: whoever asked worker `machine` that passed
+    /// `req` on, once they may ask it here, and what they signed. A request
+    /// that changes the fleet's state needs `proof`, its asker's signature:
+    /// a device of the fleet's, made for that worker, recently, used once,
+    /// asking for exactly `req`; the asker is then that device, or the
+    /// person a sign-in gateway signed for, whatever the worker says
+    /// (`from`). Anything else is answered with `from`'s rights only when it
+    /// changes nothing (`unsigned_ok`).
+    pub fn worker_asker(
+        &self,
+        from: Forwarded,
+        machine: &str,
+        req: &Request,
+        proof: Option<&GrantProof>,
+    ) -> anyhow::Result<(Principal, Option<Request>)> {
         if !self.is_control_plane() {
             anyhow::bail!("{} is not the fleet's control plane", self.name());
         }
-        if !for_control_plane(req) {
+        if !for_control_plane(req) && !matches!(req, Request::AddClient { .. }) {
             anyhow::bail!("not allowed");
+        }
+        if !unsigned_ok(req) {
+            let (p, signed) = self.forwarded_signer(machine, req, proof)?;
+            // What the signer asked is what they may ask.
+            if !crate::authz::authorize(&p, &signed, super::now()) {
+                anyhow::bail!("not allowed");
+            }
+            self.member_scope(&p, &signed).map_err(anyhow::Error::msg)?;
+            if !matches!(req, Request::AddClient { .. }) {
+                self.member_scope(&p, req).map_err(anyhow::Error::msg)?;
+            }
+            return Ok((p, Some(signed)));
         }
         let p = match from {
             Forwarded::Owner => Principal::Owner,
@@ -1318,7 +1487,53 @@ impl Daemon {
             anyhow::bail!("not allowed");
         }
         self.member_scope(&p, req).map_err(anyhow::Error::msg)?;
-        Ok(p)
+        Ok((p, None))
+    }
+
+    /// The key that signed `proof`.
+    fn signing_key(&self, proof: Option<&GrantProof>) -> Option<iroh::PublicKey> {
+        match proof? {
+            GrantProof::Signed { signature, .. } => signature.key.parse().ok(),
+            _ => None,
+        }
+    }
+
+    /// Who signed `proof` for worker `machine`, and what: a device of the
+    /// fleet, or the person a sign-in gateway signed for (a gateway only),
+    /// asking for `req`. The signature's nonce is used up.
+    fn forwarded_signer(
+        &self,
+        machine: &str,
+        req: &Request,
+        proof: Option<&GrantProof>,
+    ) -> anyhow::Result<(Principal, Request)> {
+        let Some(GrantProof::Signed { signature, request }) = proof else {
+            anyhow::bail!(
+                "a worker changes nothing on the control plane for anyone without their signature: ask from the app, on the control plane, or sign this machine's CLI in as a device (dine device key; the control plane admits it)"
+            );
+        };
+        let v = crate::grants::verify(signature, request, machine, super::now_ms())
+            .map_err(anyhow::Error::msg)?;
+        if !self.is_client(&v.key) {
+            anyhow::bail!("signed by a key that is no device of the fleet");
+        }
+        if !asks_for(&v.request, req) {
+            anyhow::bail!("the signature is for another request than the one passed on");
+        }
+        let p = match &v.as_user {
+            None => Principal::Client(v.key),
+            Some(email) => {
+                if !self.fleet.lock().unwrap().is_gateway(&v.key) {
+                    anyhow::bail!("only a sign-in gateway speaks for a person");
+                }
+                self.listed_person(email).map_err(anyhow::Error::msg)?
+            }
+        };
+        let fresh = self.ledger_use_nonce(&v.nonce)?;
+        if !fresh {
+            anyhow::bail!("that signed request was used already");
+        }
+        Ok((p, v.request))
     }
 
     // Credentials for sandboxes.
@@ -2093,16 +2308,63 @@ impl Daemon {
         Ok(Response::Ok)
     }
 
-    /// Makes this machine the control plane in the fleet log. dined then
-    /// restarts to take the role; so does the old control plane once the
-    /// log reaches it.
-    pub(super) fn control_plane_set(&self) -> anyhow::Result<Response> {
+    /// Moves the control plane in the fleet log (the owner at this
+    /// machine). On the control plane, to machine `to`; elsewhere, to this
+    /// machine, which only a device's signature on the request allows (the
+    /// CLI's device key): the owner at a worker is whoever controls the
+    /// worker. dined then restarts to take the role; so does the old
+    /// control plane once the log reaches it.
+    pub(super) async fn control_plane_set(
+        self: &Arc<Self>,
+        to: Option<&str>,
+    ) -> anyhow::Result<Response> {
+        let me = self.identity.public();
+        let target = match to {
+            Some(t) => self.find_machine(t)?,
+            None => self.machine_info(),
+        };
+        let target_info = target.clone();
+        let target: iroh::PublicKey = target.id.parse()?;
+        let cp_name = self.control_plane().map_or_else(|| "?".into(), |m| m.name);
+        let my_name = self.name();
         {
             let mut f = self.fleet.lock().unwrap();
-            if f.control_plane() == Some(self.identity.public()) {
+            let cp = f.control_plane();
+            if cp == Some(target) {
                 return Ok(Response::Ok);
             }
-            f.set_control_plane(&self.identity, super::now())?;
+            if cp == Some(me) {
+                f.hand_over(&self.identity, target, super::now())?;
+            } else if target != me {
+                anyhow::bail!(
+                    "only the control plane hands its role to another machine: run this on {cp_name}"
+                );
+            } else {
+                let Some(GrantProof::Signed { signature, request }) =
+                    super::grants::current_proof()
+                else {
+                    anyhow::bail!(
+                        "{} is not the control plane, and the owner at it is whoever controls it: on the control plane {}, run: dine machine set --control-plane --to {}. If the control plane is gone, sign this machine's CLI in as a device first (dine device key) and run this again",
+                        my_name,
+                        cp_name,
+                        my_name
+                    );
+                };
+                let approval = crate::fleet::Approval { signature, request };
+                f.take_over(&self.identity, approval, super::now())?;
+            }
+        }
+        // The machine taking over hears of it before this one restarts in
+        // its new role (once the log is saved).
+        if target != me {
+            let told =
+                tokio::time::timeout(Duration::from_secs(20), self.push_fleet(&target_info)).await;
+            if !matches!(told, Ok(Ok(()))) {
+                tracing::warn!(
+                    "{} did not hear of the handover yet; it will on the next fleet sync",
+                    target_info.name
+                );
+            }
         }
         self.save_fleet()?;
         Ok(Response::Ok)

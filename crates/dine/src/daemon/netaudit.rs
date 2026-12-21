@@ -359,17 +359,21 @@ impl Daemon {
         fleet: bool,
     ) -> dine_proto::Response {
         use dine_proto::{Request, Response};
-        // The fleet's owner sees every sandbox's, signed in or not.
+        // A signed-in person sees their own sandboxes' records, whatever
+        // their role (`dine_proto::profile::owns`); the owner at a machine
+        // and the fleet's devices see every sandbox's.
         let viewer = match p {
-            crate::authz::Principal::User { email, role }
-                if *role != dine_proto::profile::Role::Owner =>
-            {
-                Viewer::Person(email.clone())
-            }
+            crate::authz::Principal::User { email, .. } => Viewer::Person(email.clone()),
             _ => Viewer::All,
         };
         let mut parts = vec![blocking(|| self.net_audit_part(&query, summary, &viewer))];
         if fleet {
+            // The other machines answer only for whoever signed the ask.
+            let asked = Request::NetAudit {
+                query: query.clone(),
+                summary,
+                fleet,
+            };
             let ask = Request::NetAuditPeer {
                 query: query.clone(),
                 summary,
@@ -377,6 +381,7 @@ impl Daemon {
                     Viewer::All => None,
                     Viewer::Person(e) => Some(e.clone()),
                 },
+                proof: self.proof_for(&asked, p),
             };
             let peers = self.other_machines();
             let answers = futures_join_all(peers.iter().map(|m| self.ask_peer_ok(m, &ask))).await;
@@ -393,20 +398,68 @@ impl Daemon {
         Response::NetAudit { parts }
     }
 
-    /// `NetAuditPeer`: what another machine asks for a viewer. The person
-    /// is checked against this machine's own list of people.
+    /// `NetAuditPeer`: what another machine (`p`) asks for a viewer. The
+    /// control plane is taken at its word; any other machine only with the
+    /// signature of whoever asked it (`proof`): a device of the fleet sees
+    /// every sandbox's records, a person (signed for by a sign-in gateway)
+    /// their own. So a compromised worker reads no other machine's log.
     pub(super) fn net_audit_peer(
         &self,
         query: &dine_proto::netaudit::NetQuery,
         summary: bool,
         viewer: Option<String>,
+        proof: Option<&dine_proto::control::GrantProof>,
+        p: &crate::authz::Principal,
     ) -> dine_proto::Response {
-        let viewer = match viewer {
-            None => Viewer::All,
-            Some(e) => Viewer::Person(e),
+        let viewer = match self.peer_viewer(viewer, proof, p) {
+            Ok(v) => v,
+            Err(message) => return dine_proto::Response::Error { message },
         };
         dine_proto::Response::NetAudit {
             parts: vec![blocking(|| self.net_audit_part(query, summary, &viewer))],
+        }
+    }
+
+    fn peer_viewer(
+        &self,
+        viewer: Option<String>,
+        proof: Option<&dine_proto::control::GrantProof>,
+        p: &crate::authz::Principal,
+    ) -> Result<Viewer, String> {
+        let crate::authz::Principal::Machine(asker) = p else {
+            return Err("not allowed".into());
+        };
+        let from_cp = self
+            .fleet
+            .lock()
+            .unwrap()
+            .control_plane()
+            .is_some_and(|cp| cp == *asker);
+        if from_cp {
+            return Ok(match viewer {
+                None => Viewer::All,
+                Some(e) => Viewer::Person(e),
+            });
+        }
+        let Some(dine_proto::control::GrantProof::Signed { signature, request }) = proof else {
+            return Err(
+                "another machine's network audit log is read only with the asker's signature"
+                    .into(),
+            );
+        };
+        let v = crate::grants::verify(signature, request, &asker.to_string(), super::now_ms())?;
+        if !self.is_client(&v.key) {
+            return Err("signed by a key that is no device of the fleet".into());
+        }
+        if !matches!(v.request, dine_proto::Request::NetAudit { .. }) {
+            return Err("the signature is for another request".into());
+        }
+        match v.as_user {
+            None => Ok(Viewer::All),
+            Some(_) if !self.is_gateway(&v.key) => {
+                Err("only a sign-in gateway signs for a person".into())
+            }
+            Some(e) => Ok(Viewer::Person(e)),
         }
     }
 

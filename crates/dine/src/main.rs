@@ -707,8 +707,16 @@ enum MachineCmd {
         /// Make this machine the fleet's control plane, which holds the
         /// fleet's state. Makes the database key and the systemd drop-in
         /// that hands it to dined, then restarts dined in its new role.
+        /// Only the control plane hands its role on: run this first on the
+        /// machine that takes it (to prepare it), then on the control plane
+        /// with `--to` naming that machine. When the control plane is gone,
+        /// the CLI's device key (dine device key) approves the move here.
         #[arg(long)]
         control_plane: bool,
+        /// With --control-plane, on the control plane: the machine (id or
+        /// name) that takes the role over.
+        #[arg(long, value_name = "MACHINE", requires = "control_plane")]
+        to: Option<String>,
     },
     /// What this machine needs as the fleet's control plane or a worker,
     /// and what is missing, with the dine command that fixes each.
@@ -1528,18 +1536,30 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     sandbox_cpus,
                     sandbox_memory,
                     control_plane,
+                    to,
                 },
         } => {
             if control_plane {
-                let host = dine::host::Host::from_env(paths.data.clone());
-                for line in dine::host::prepare_control_plane(&host)? {
-                    println!("{line}");
+                // Handing the role on prepares nothing here: the machine
+                // taking it was prepared first.
+                if to.is_none() {
+                    let host = dine::host::Host::from_env(paths.data.clone());
+                    for line in dine::host::prepare_control_plane(&host)? {
+                        println!("{line}");
+                    }
                 }
-                ok(connect().await?.request(&Request::ControlPlaneSet).await?)?;
-                println!(
-                    "this machine is the fleet's control plane; dined restarts in that role and \
-                     imports what every machine kept before (dine machine check shows progress)"
-                );
+                let req = Request::ControlPlaneSet { to: to.clone() };
+                ok(dine::device_key::send(&paths, &req).await?)?;
+                match &to {
+                    Some(m) => println!(
+                        "{m} is the fleet's control plane; dined restarts there and here in the new roles, \
+                         and {m} imports what every machine kept before (dine machine check shows progress)"
+                    ),
+                    None => println!(
+                        "this machine is the fleet's control plane; dined restarts in that role and \
+                         imports what every machine kept before (dine machine check shows progress)"
+                    ),
+                }
                 if pi_models.is_none()
                     && pi_default_model.is_none()
                     && lan_hosts.is_none()

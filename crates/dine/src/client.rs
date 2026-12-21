@@ -12,6 +12,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Stream for T {}
 
 pub struct Client {
     stream: Box<dyn Stream>,
+    /// The CLI's: what it sends is signed with its device key when the
+    /// control plane needs that (`device_key::sign_value`).
+    cli: bool,
 }
 
 impl Client {
@@ -20,6 +23,7 @@ impl Client {
         if let Some(r) = crate::remote::get() {
             return Ok(Client {
                 stream: r.stream().await?,
+                cli: true,
             });
         }
         let s = UnixStream::connect(socket).await.map_err(|e| {
@@ -30,13 +34,30 @@ impl Client {
         })?;
         Ok(Client {
             stream: Box::new(s),
+            cli: true,
         })
     }
 
     pub fn from_stream(stream: impl Stream) -> Client {
         Client {
             stream: Box::new(stream),
+            cli: false,
         }
+    }
+
+    /// `req`, signed when the CLI sends it and it needs that.
+    async fn outgoing(cli: bool, req: serde_json::Value) -> anyhow::Result<serde_json::Value> {
+        let mut req = req;
+        if cli {
+            // Boxed: signing asks dined which machine this is, through a
+            // `Client` of its own.
+            Box::pin(crate::device_key::sign_value(
+                &crate::paths::Paths::from_env(),
+                &mut req,
+            ))
+            .await?;
+        }
+        Ok(req)
     }
 
     /// The stream itself, for one that `raw` switched to its own frames.
@@ -46,13 +67,14 @@ impl Client {
 
     /// A request already in JSON form, such as one a device signed.
     pub async fn request_value(mut self, req: &serde_json::Value) -> anyhow::Result<Response> {
-        write_frame(&mut self.stream, req).await?;
+        let req = Self::outgoing(self.cli, req.clone()).await?;
+        write_frame(&mut self.stream, &req).await?;
         read_frame(&mut self.stream).await
     }
 
-    pub async fn request(mut self, req: &Request) -> anyhow::Result<Response> {
-        write_frame(&mut self.stream, req).await?;
-        read_frame(&mut self.stream).await
+    pub async fn request(self, req: &Request) -> anyhow::Result<Response> {
+        let v = serde_json::to_value(req)?;
+        self.request_value(&v).await
     }
 
     pub async fn attach(

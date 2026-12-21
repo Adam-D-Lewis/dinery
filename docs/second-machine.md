@@ -55,7 +55,7 @@ dine machine rename box-1 "Home server"
 - **In a terminal on the new machine:** `dine new` starts the agent there.
 
 > [!NOTE]
-> On the new machine (a worker), `dine new --cred ...` is refused: a worker's own command line cannot prove to the control plane that you asked. Start the agent from the app instead, or sign that command line in with `dine device key`, which lets anything running as your user on that machine grant credentials to its sandboxes.
+> On the new machine (a worker), `dine new --cred ...` is refused: a worker's own command line cannot prove to the control plane that you asked. So are `dine cred add` and other changes to the fleet's credentials, people, schedules and workflows. Do those from the app or on the control plane, or sign that command line in with `dine device key` (the control plane admits the key: run the `dine device add` it prints there), which lets anything running as your user on that machine act as a device of the fleet.
 
 ## Check a machine's role
 

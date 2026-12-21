@@ -46,6 +46,12 @@ impl Daemon {
         self.fleet.lock().unwrap().is_machine(k)
     }
 
+    /// Whether `k` is a sign-in gateway: a device that may speak for the
+    /// people signed in through it.
+    pub fn is_gateway(&self, k: &PublicKey) -> bool {
+        self.fleet.lock().unwrap().is_gateway(k)
+    }
+
     /// Saves the fleet log and starts spreading it to the other machines.
     pub(super) fn save_fleet(&self) -> anyhow::Result<()> {
         // One save at a time: two would share the temporary file, and an
@@ -449,41 +455,69 @@ impl Daemon {
         }
     }
 
-    /// The owner at the machine admits a device key, as its sign-in screen
-    /// shows it: every machine of the fleet then serves it.
-    pub(super) fn add_client(&self, key: &str, name: &str) -> anyhow::Result<Response> {
+    /// The control plane admits a device key, as its sign-in screen shows
+    /// it (`gateway`: as a sign-in gateway too): every machine of the fleet
+    /// then serves it. Only the control plane signs a device in: a worker
+    /// says where to do it instead.
+    pub(super) fn add_client(
+        &self,
+        key: &str,
+        name: &str,
+        gateway: bool,
+    ) -> anyhow::Result<Response> {
         let device: PublicKey = key
             .parse()
             .map_err(|_| anyhow::anyhow!("{key:?} is not a device key"))?;
+        if !self.is_control_plane() {
+            let cp = self.control_plane().map_or_else(|| "?".into(), |m| m.name);
+            anyhow::bail!(
+                "only the fleet's control plane {cp} lets a device in: there, run dine device add {key}{}, or let it in from the app (Add a device)",
+                if gateway { " --gateway" } else { "" }
+            );
+        }
         let name: String = name.chars().filter(|c| !c.is_control()).take(64).collect();
-        self.fleet
-            .lock()
-            .unwrap()
-            .add_client(&self.identity, device, &name, now())?;
+        {
+            let mut f = self.fleet.lock().unwrap();
+            if !f.is_client(&device) {
+                f.add_client(&self.identity, device, &name, now())?;
+            }
+            if gateway {
+                f.mark_gateway(&self.identity, device)?;
+            }
+        }
         self.save_fleet()?;
-        tracing::info!("admitted device {device} ({name})");
+        tracing::info!(
+            "admitted device {device} ({name}){}",
+            if gateway { " as a sign-in gateway" } else { "" }
+        );
         Ok(Response::Ok)
     }
 
-    /// Adds a device to the fleet (`dine device add`, or a pairing), and
-    /// tells the control plane at once: it checks every device's
-    /// signature, so a grant signed right after is not refused.
+    /// Adds a device to the fleet (`dine device add`, or a pairing) on the
+    /// control plane, and tells every other machine at once: a device
+    /// reaches them, and a grant it signs is checked, right after.
     pub(super) async fn admit_device(
         self: &Arc<Self>,
         key: &str,
         name: &str,
+        gateway: bool,
     ) -> anyhow::Result<Response> {
-        let r = self.add_client(key, name)?;
-        if let Some(cp) = self.control_plane().filter(|_| !self.is_control_plane()) {
+        let r = self.add_client(key, name, gateway)?;
+        for m in self.other_machines() {
             let push =
-                tokio::time::timeout(std::time::Duration::from_secs(20), self.push_fleet(&cp));
+                tokio::time::timeout(std::time::Duration::from_secs(20), self.push_fleet(&m));
             match push.await {
                 Ok(Ok(())) => {}
-                Ok(Err(e)) => tracing::warn!("telling the control plane of {key}: {e:#}"),
-                Err(_) => tracing::warn!("telling the control plane of {key}: no answer"),
+                Ok(Err(e)) => tracing::debug!("telling {} of {key}: {e:#}", m.name),
+                Err(_) => tracing::debug!("telling {} of {key}: no answer", m.name),
             }
         }
         Ok(r)
+    }
+
+    /// This machine's LAN gateway key, with `--lan-open`.
+    pub(super) fn gateway_key(&self) -> Option<PublicKey> {
+        self.gateway.as_ref().map(|g| g.public())
     }
 
     pub(super) fn web_config(&self) -> Response {
@@ -720,6 +754,23 @@ impl Daemon {
         let scope = self.scope_of(p);
         let shown = c.name.clone();
         c.name = scope.stored_name(&c.name).map_err(|e| anyhow::anyhow!(e))?;
+        // Sending a stored value to other hosts, or in other headers, gives
+        // it a new destination: whoever does it gives the value again,
+        // unless they are the owner at the control plane. A stolen device
+        // cannot copy a secret out to a host of its own.
+        if keep_value
+            && *p != Principal::Owner
+            && let Some(stored) = self.vault.list()?.into_iter().find(|s| s.name == c.name)
+        {
+            let set = |v: &[String]| -> BTreeSet<String> {
+                v.iter().map(|h| h.to_ascii_lowercase()).collect()
+            };
+            if set(&stored.hosts) != set(&c.hosts) || set(&stored.headers) != set(&c.headers) {
+                anyhow::bail!(
+                    "{shown} would go to other hosts or headers: give its value again to change where it goes (or, as the owner, run dine cred add on the control plane)"
+                );
+            }
+        }
         if keep_value {
             self.vault
                 .add_keeping_value(c.clone())
@@ -1749,6 +1800,39 @@ impl Daemon {
             return Ok(());
         }
         anyhow::bail!("no credential named {name}")
+    }
+
+    /// Whether `p` may pin host keys of `host`:`port` for SSH key `name`. A
+    /// machine pins what its sandboxes' first logins read, so only for a
+    /// key a sandbox of its holds (the grant ledger) and a host that key
+    /// may log in to: a compromised worker cannot pin a host key of its
+    /// choosing for anyone else's key.
+    pub(super) fn ssh_key_pin_allowed(
+        &self,
+        name: &str,
+        host: &str,
+        port: u16,
+        p: &Principal,
+    ) -> anyhow::Result<()> {
+        let Principal::Machine(k) = p else {
+            return self.ssh_key_visible(name, p);
+        };
+        if !self.machine_holds(&k.to_string(), name)? {
+            anyhow::bail!("no sandbox on that machine holds {name}");
+        }
+        let stored = self.vault.list()?.into_iter().find(|c| c.name == name);
+        let hosts = stored
+            .and_then(|c| c.ssh)
+            .map(|s| s.hosts)
+            .ok_or_else(|| anyhow::anyhow!("no SSH key named {name}"))?;
+        let allowed = hosts
+            .iter()
+            .filter_map(|h| h.parse::<dine_proto::ssh::SshHost>().ok())
+            .any(|h| h.matches_host(host, port));
+        if !allowed {
+            anyhow::bail!("{name} may not log in to {host}:{port}");
+        }
+        Ok(())
     }
 
     pub(super) fn ssh_key_hosts(

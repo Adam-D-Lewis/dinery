@@ -168,6 +168,7 @@ async fn a_device_is_let_in_by_the_code_it_shows_and_the_owner_hears_of_it() {
         .request(Request::PairDecide {
             code: typed,
             approve: true,
+            key: None,
         })
         .await;
     assert!(matches!(r, Response::Ok), "{r:?}\n{}", d.log());
@@ -246,6 +247,7 @@ async fn a_wrong_or_refused_code_lets_nobody_in() {
         d.request(Request::PairDecide {
             code: wrong.into(),
             approve: true,
+            key: None,
         })
         .await,
     );
@@ -255,6 +257,7 @@ async fn a_wrong_or_refused_code_lets_nobody_in() {
         .request(Request::PairDecide {
             code: user_code.clone(),
             approve: false,
+            key: None,
         })
         .await;
     assert!(matches!(r, Response::Ok), "{r:?}");
@@ -342,6 +345,7 @@ async fn a_scanned_code_is_confirmed_by_whoever_showed_it() {
         .request(Request::PairDecide {
             code: seen.user_code,
             approve: true,
+            key: None,
         })
         .await;
     assert!(matches!(r, Response::Ok), "{r:?}");
@@ -391,6 +395,7 @@ async fn removing_a_device_removes_the_devices_it_let_in() {
         .request(Request::AddClient {
             key: phone.public().to_string(),
             name: "phone".into(),
+            gateway: false,
         })
         .await;
     assert!(matches!(r, Response::Ok), "{r:?}");
@@ -403,6 +408,7 @@ async fn removing_a_device_removes_the_devices_it_let_in() {
         Request::PairDecide {
             code: user_code,
             approve: true,
+            key: None,
         },
     )
     .await;
@@ -444,8 +450,8 @@ async fn an_idle_pair_connection_is_closed() {
     let _ = std::fs::remove_dir_all(&msb);
 }
 
-/// A device may pass on a listed person's request (`AsUser`, as the LAN
-/// gateway does): a device it lets in that way still leaves with it.
+/// A sign-in gateway passes on a listed person's request (`AsUser`): a
+/// device it lets in that way still leaves with it.
 #[tokio::test]
 async fn a_device_speaking_for_a_person_is_still_the_approver_it_is() {
     use dine_proto::profile::{ProfileChange, Role};
@@ -465,6 +471,7 @@ async fn a_device_speaking_for_a_person_is_still_the_approver_it_is() {
         .request(Request::AddClient {
             key: phone.public().to_string(),
             name: "phone".into(),
+            gateway: true,
         })
         .await;
     assert!(matches!(r, Response::Ok), "{r:?}");
@@ -497,6 +504,7 @@ async fn a_device_speaking_for_a_person_is_still_the_approver_it_is() {
         as_alice(Request::PairDecide {
             code: user_code,
             approve: true,
+            key: None,
         }),
     )
     .await;
@@ -516,5 +524,164 @@ async fn a_device_speaking_for_a_person_is_still_the_approver_it_is() {
     );
 
     d.signal(rustix::process::Signal::KILL);
+    let _ = std::fs::remove_dir_all(&msb);
+}
+
+/// Starts a fleet of one, its control plane in LAN-open mode, with
+/// `people` listed as owners.
+async fn lan_open_with(people: &[&str]) -> (Dine, std::path::PathBuf) {
+    let (mut env, msb) = fake_msb();
+    env.push(("DINE_LAN_ORIGINS".into(), common::ws::ORIGIN.into()));
+    let d = Dine::start_activated(env, alone);
+    for p in people {
+        d.list_owner(p);
+    }
+    (d, msb)
+}
+
+/// A new device asks on the pair ALPN; `email`, signed in through the
+/// LAN-open port, approves it by the code it shows.
+async fn let_in_through_lan(d: &Dine, email: &str, device: &SecretKey) -> Link {
+    let pair = dial(d, device, dine::net::PAIR_ALPN).await.unwrap();
+    let Response::PairStarted { user_code, .. } = ask(
+        &pair,
+        Request::PairStart {
+            name: "laptop".into(),
+        },
+    )
+    .await
+    else {
+        panic!("started")
+    };
+    let web = |r: Request| common::ws::request_as(d.lan_addr(), email, r);
+    let Response::Pairing { pairing } = web(Request::PairLookup {
+        code: user_code.clone(),
+    })
+    .await
+    else {
+        panic!("looked up")
+    };
+    let r = web(Request::PairDecide {
+        code: user_code,
+        approve: true,
+        key: Some(pairing.key),
+    })
+    .await;
+    assert!(matches!(r, Response::Ok), "{r:?}\n{}", d.log());
+    assert!(admitted(d, device).await, "{}", d.log());
+    pair
+}
+
+/// The key of the control plane's LAN gateway, from the fleet list.
+async fn gateway_of(d: &Dine) -> String {
+    match d.request(Request::Fleet).await {
+        Response::Fleet { clients, .. } => clients
+            .into_iter()
+            .find(|c| c.name.ends_with("LAN gateway"))
+            .map(|c| c.id)
+            .expect("a LAN gateway"),
+        r => panic!("{r:?}"),
+    }
+}
+
+async fn wait_gone(d: &Dine, key: &SecretKey) -> bool {
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while std::time::Instant::now() < until {
+        if !admitted(d, key).await {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    false
+}
+
+/// AUTH-3: bob, an owner, lets his laptop in through the sign-in proxy;
+/// alice removes bob. The laptop goes with him: a removed person keeps no
+/// device of the fleet's.
+#[tokio::test]
+async fn removing_a_person_removes_the_devices_they_let_in() {
+    use dine_proto::profile::ProfileChange;
+    let (d, msb) = lan_open_with(&["alice@example.com", "bob@example.com"]).await;
+    let laptop = SecretKey::generate();
+    let _pair = let_in_through_lan(&d, "bob@example.com", &laptop).await;
+    let r = d
+        .request(Request::ProfileUpdate {
+            change: ProfileChange::RemoveUser {
+                email: "bob@example.com".into(),
+            },
+        })
+        .await;
+    assert!(!matches!(r, Response::Error { .. }), "{r:?}");
+    assert!(
+        wait_gone(&d, &laptop).await,
+        "bob's laptop stayed after he was removed\n{}",
+        d.log()
+    );
+    let _ = std::fs::remove_dir_all(&msb);
+}
+
+/// AUTH-3: a device a person let in through this machine's own LAN-open
+/// port leaves when the gateway is revoked.
+#[tokio::test]
+async fn revoking_the_gateway_removes_what_people_let_in_here() {
+    let (d, msb) = lan_open_with(&["alice@example.com"]).await;
+    let laptop = SecretKey::generate();
+    let _pair = let_in_through_lan(&d, "alice@example.com", &laptop).await;
+    let gateway = gateway_of(&d).await;
+    let r = d.request(Request::Revoke { id: gateway }).await;
+    assert!(matches!(r, Response::Ok), "{r:?}");
+    assert!(
+        wait_gone(&d, &laptop).await,
+        "the laptop stayed after the gateway it came through was revoked\n{}",
+        d.log()
+    );
+    let _ = std::fs::remove_dir_all(&msb);
+}
+
+/// AUTH-4: a plain device speaks for no person: `AsUser` is a sign-in
+/// gateway's only.
+#[tokio::test]
+async fn a_plain_device_cannot_speak_for_a_person() {
+    use dine_proto::profile::{ProfileChange, Role};
+    let (env, msb) = fake_msb();
+    let d = Dine::start_with(env, alone);
+    for (email, role) in [
+        ("alice@example.com", Role::Owner),
+        ("bob@example.com", Role::Member),
+    ] {
+        let r = d
+            .request(Request::ProfileUpdate {
+                change: ProfileChange::SetUser {
+                    email: email.into(),
+                    role,
+                },
+            })
+            .await;
+        assert!(!matches!(r, Response::Error { .. }), "{r:?}");
+    }
+    let phone = SecretKey::generate();
+    let r = d
+        .request(Request::AddClient {
+            key: phone.public().to_string(),
+            name: "phone".into(),
+            gateway: false,
+        })
+        .await;
+    assert!(matches!(r, Response::Ok), "{r:?}");
+    let client = dial(&d, &phone, dine::net::CLIENT_ALPN).await.unwrap();
+    let r = ask(
+        &client,
+        Request::AsUser {
+            email: "bob@example.com".into(),
+            role: Role::Member,
+            request: Box::new(Request::CredList),
+            profile_head: None,
+        },
+    )
+    .await;
+    assert!(
+        error(r).contains("only a sign-in gateway"),
+        "a plain device spoke for bob"
+    );
     let _ = std::fs::remove_dir_all(&msb);
 }

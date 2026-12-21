@@ -437,7 +437,7 @@ export type Request =
 	| { op: "pair_poll"; device_code: string }
 	| { op: "pair_redeem"; token: string; name: string }
 	| { op: "pair_lookup"; code: string }
-	| { op: "pair_decide"; code: string; approve: boolean }
+	| { op: "pair_decide"; code: string; approve: boolean; key?: string }
 	| { op: "pair_invite" }
 	| { op: "pair_invite_status"; token: string }
 	| { op: "agent_def_list" }

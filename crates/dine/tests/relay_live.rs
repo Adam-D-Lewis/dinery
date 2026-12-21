@@ -288,6 +288,7 @@ async fn the_relay_cannot_read_or_alter_what_a_device_and_dined_say() {
     let r = ask(Request::AddClient {
         key: SecretKey::generate().public().to_string(),
         name: MARKER.into(),
+        gateway: false,
     })
     .await
     .unwrap();

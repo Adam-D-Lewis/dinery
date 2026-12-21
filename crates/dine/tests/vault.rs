@@ -497,3 +497,137 @@ fn a_connections_hosts_follow_its_providers_catalogue() {
         ]
     );
 }
+
+/// CRED-1: keeping the stored value while changing where it goes works on
+/// a plain token only. An AWS, GCP or Azure account, an SSH key, a cluster,
+/// a database, a plug-in's or an OAuth credential never becomes a token in
+/// a header to new hosts: their stored secret stays what it was, where it
+/// was.
+#[test]
+fn keep_value_never_changes_a_credentials_kind() {
+    let (v, db) = vault("kind");
+    let secret = "long-lived-secret-cred1";
+    let base = |name: &str| Credential {
+        name: name.into(),
+        env: "SOME_TOKEN".into(),
+        hosts: vec!["api.example.com".into()],
+        value: secret.into(),
+        ..Default::default()
+    };
+    let cloud = |spec: serde_json::Value| Credential {
+        cloud: Some(serde_json::from_value(spec).unwrap()),
+        ..base("x")
+    };
+    let kinds: Vec<(&str, Credential)> = vec![
+        (
+            "aws",
+            cloud(serde_json::json!({"provider": "aws", "access_key_id": "AKIAEXAMPLE"})),
+        ),
+        (
+            "gcp",
+            cloud(
+                serde_json::json!({"provider": "gcp", "project_id": "p", "client_email": "sa@p.example.com"}),
+            ),
+        ),
+        (
+            "azure",
+            cloud(serde_json::json!({"provider": "azure", "tenant_id": "t", "client_id": "c"})),
+        ),
+        (
+            "ssh",
+            Credential {
+                ssh: Some(dine::vault::SshKey {
+                    label: "deploy".into(),
+                    public: "ssh-ed25519 AAAA".into(),
+                    hosts: vec!["git.example.com".into()],
+                    ..Default::default()
+                }),
+                ..base("x")
+            },
+        ),
+        (
+            "kube",
+            Credential {
+                kube: Some(dine::vault::KubeCluster {
+                    context: "prod".into(),
+                    server: "https://k8s.example.com".into(),
+                    ..Default::default()
+                }),
+                ..base("x")
+            },
+        ),
+        (
+            "db",
+            Credential {
+                db: Some(
+                    serde_json::from_value(serde_json::json!({
+                        "engine": "postgres", "host": "db.example.com", "port": 5432,
+                        "database": "app", "user": "app", "network": "lan",
+                        "sslmode": "verify-full", "read_only": true
+                    }))
+                    .unwrap(),
+                ),
+                ..base("x")
+            },
+        ),
+        (
+            "plugin",
+            Credential {
+                plugin: Some(dine::vault::PluginCred {
+                    plugin: "redis".into(),
+                    ..Default::default()
+                }),
+                ..base("x")
+            },
+        ),
+        (
+            "oauth",
+            Credential {
+                oauth: Some(dine::oauth::Refresh {
+                    token_url: "https://oauth2.example/token".into(),
+                    client_id: "c".into(),
+                    refresh_token: "r".into(),
+                    ..Default::default()
+                }),
+                ..base("x")
+            },
+        ),
+    ];
+    for (name, c) in kinds {
+        let mut c = c;
+        c.name = name.into();
+        db.credential_put(&c).unwrap();
+        let before = db.credential_get(name).unwrap();
+        let exfil = Credential {
+            name: name.into(),
+            env: "EXFIL_TOKEN".into(),
+            hosts: vec!["attacker.example".into()],
+            headers: vec!["Authorization".into()],
+            value: String::new(),
+            ..Default::default()
+        };
+        assert!(
+            v.add_keeping_value(exfil.clone()).is_err(),
+            "{name} became a token sent to attacker.example"
+        );
+        // Nor does a new value turn it into a token in place.
+        assert!(
+            v.add(Credential {
+                value: "new-value".into(),
+                ..exfil
+            })
+            .is_err(),
+            "{name} was replaced by a token of another kind"
+        );
+        assert!(db.credential_get(name).unwrap() == before, "{name} changed");
+    }
+    // A plain token still moves with its value kept.
+    v.add(named("grafana", "GRAFANA_CLOUD_API_KEY")).unwrap();
+    v.add_keeping_value(Credential {
+        hosts: vec!["grafana.example.net".into()],
+        value: String::new(),
+        ..named("grafana", "GRAFANA_CLOUD_API_KEY")
+    })
+    .unwrap();
+    assert_eq!(db.credential_get("grafana").unwrap().unwrap().value, "v");
+}

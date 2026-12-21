@@ -168,7 +168,9 @@ pub async fn relay(
 /// Loads the gateway key, or makes one (0600) on first use, and admits it to
 /// `fleet` as "<name> LAN gateway" unless it already is a client. A key that
 /// was revoked can never rejoin, so it is replaced by a new one: revoking
-/// stops forwarding until dined next starts with --lan-open.
+/// stops forwarding until dined next starts with --lan-open. Only the
+/// control plane admits a device, so on another machine the key waits for
+/// the owner to admit it there (`waiting`).
 pub fn prepare_key(
     sealed: &crate::state::Sealed,
     path: &Path,
@@ -192,12 +194,29 @@ pub fn prepare_key(
         key = load()?;
         tracing::warn!("the LAN gateway key was revoked; made a new one");
     }
-    admit(fleet, machine, &key.public(), name, now)?;
+    match fleet.control_plane() == Some(machine.public()) {
+        true => {
+            admit(fleet, machine, &key.public(), name, now)?;
+        }
+        false if !fleet.is_gateway(&key.public()) => {
+            tracing::warn!("{}", waiting(&key.public(), name));
+        }
+        false => {}
+    }
     Ok(key)
 }
 
-/// Adds the gateway key to `fleet` unless it is a client already. Returns
-/// whether the log changed.
+/// What the owner does to let the LAN gateway `key` of machine `name` in,
+/// on a machine that is not the control plane.
+pub fn waiting(key: &PublicKey, name: &str) -> String {
+    format!(
+        "this machine's LAN gateway {key} is not a sign-in gateway of the fleet yet, so people signed in here reach no other machine and change nothing on the control plane. Only the control plane admits one: there, the owner runs: dine device add {key} --name '{name} LAN gateway' --gateway"
+    )
+}
+
+/// Adds the gateway key to `fleet` unless it is a client already, and marks
+/// it as a sign-in gateway (`me`: the control plane). Returns whether the
+/// log changed.
 pub fn admit(
     fleet: &mut Fleet,
     machine: &SecretKey,
@@ -205,9 +224,14 @@ pub fn admit(
     name: &str,
     now: u64,
 ) -> anyhow::Result<bool> {
-    if fleet.is_client(key) {
-        return Ok(false);
+    let mut changed = false;
+    if !fleet.is_client(key) {
+        fleet.add_client(machine, *key, &format!("{name} LAN gateway"), now)?;
+        changed = true;
     }
-    fleet.add_client(machine, *key, &format!("{name} LAN gateway"), now)?;
-    Ok(true)
+    if !fleet.is_gateway(key) {
+        fleet.mark_gateway(machine, *key)?;
+        changed = true;
+    }
+    Ok(changed)
 }

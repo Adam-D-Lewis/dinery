@@ -250,7 +250,8 @@ If a job fails for a reason outside the code, re-run the failed jobs from the ru
 The fleet's state (credentials, connectors, profile, notification and mail settings, Pi's models, schedules, workflows) is kept on one machine, the control plane: the first machine unless another took it. Setting it up needs only dine:
 
 ```
-dine machine set --control-plane   # on the machine that should hold it
+dine machine set --control-plane              # on the machine that should hold it
+dine machine set --control-plane --to NAME    # then on the current control plane
 dine machine check                 # on any machine: what is there, what is missing
 ```
 

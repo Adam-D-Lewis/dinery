@@ -161,8 +161,14 @@ impl Crew {
             gcp_at: free_port(),
         };
         let w = crew.w();
-        w.add_credential();
-        add_gcp(&w.d, clouds);
+        // Credentials are added where the fleet keeps them: a worker's own
+        // command line changes nothing on the control plane.
+        let keeper = match &crew.host {
+            Host::Solo(w) => w,
+            Host::Worker(f) => &f.cp,
+        };
+        keeper.add_credential();
+        add_gcp(&keeper.d, clouds);
         std::fs::write(
             w.msb.join(format!("port-{GCP_PORT}")),
             crew.gcp_at.to_string(),

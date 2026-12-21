@@ -119,20 +119,28 @@ async fn worker_id(paths: &Paths) -> anyhow::Result<Option<String>> {
     }
 }
 
-/// Sends `req` (as JSON) to the local dined, signed with the device key
-/// when it grants, the CLI has a key and this machine is a worker. Every
-/// other request goes as it is.
-pub async fn send_value(paths: &Paths, mut req: serde_json::Value) -> anyhow::Result<Response> {
-    let grants = req
+/// Signs `req` (as JSON) with the device key when it grants or changes the
+/// fleet (`SIGNED_OPS`), the CLI has a key and this machine is a worker:
+/// what the control plane needs to take it from a worker. Anything else,
+/// or a request signed already, is left as it is. `Client` calls it for
+/// every request the CLI sends.
+pub async fn sign_value(paths: &Paths, req: &mut serde_json::Value) -> anyhow::Result<()> {
+    let signs = req
         .get("op")
         .and_then(|o| o.as_str())
         .is_some_and(|o| dine_proto::control::SIGNED_OPS.contains(&o));
-    if grants
+    if signs
+        && req.get(dine_proto::control::SIGNED_FIELD).is_none()
         && let Some(key) = load(paths)?
         && let Some(machine) = worker_id(paths).await?
     {
-        crate::grants::sign(&key, &machine, None, &mut req);
+        crate::grants::sign(&key, &machine, None, req);
     }
+    Ok(())
+}
+
+/// Sends `req` (as JSON) to the local dined, signed as `sign_value` signs.
+pub async fn send_value(paths: &Paths, req: serde_json::Value) -> anyhow::Result<Response> {
     Client::connect(&paths.socket)
         .await?
         .request_value(&req)

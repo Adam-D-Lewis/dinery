@@ -479,7 +479,8 @@ impl Daemon {
         if let Some(conn) = c.connection.as_mut() {
             conn.label = label;
         }
-        self.vault.add_keeping_value(c)?;
+        // The stored credential itself, only its shown name changed.
+        self.vault.add(c)?;
         Ok(Response::Ok)
     }
 

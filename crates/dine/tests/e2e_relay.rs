@@ -204,6 +204,7 @@ async fn a_device_not_in_the_fleet_gets_a_code_through_the_fleets_own_relay() {
         w.d.request(Request::PairDecide {
             code: user_code,
             approve: true,
+            key: None,
         })
         .await;
     assert!(matches!(r, Response::Ok), "{r:?}");
