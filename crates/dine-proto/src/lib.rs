@@ -1387,6 +1387,15 @@ pub enum Request {
         on: Option<bool>,
     },
     Fleet,
+    /// The fleet's devices, each with when it was last used, from the
+    /// control plane (a worker passes it on). Replies `Devices`.
+    Devices,
+    /// A worker's note of the devices that made requests to it since it
+    /// last told, for the control plane to keep each device's latest. The
+    /// machine is the one that sent it, never one it names. Replies `Ok`.
+    DevicesUsed {
+        used: Vec<DeviceUsed>,
+    },
     /// Points every machine and device of the fleet at one relay, or back
     /// at the default relays with `None`. Local only.
     SetRelay {
@@ -3081,6 +3090,15 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         control_plane: Option<String>,
     },
+    /// The fleet's devices (`Request::Devices`). `last_used_shown` says
+    /// whether the asker may see when devices were used: when false (a
+    /// member or a viewer, whose own no device is), no device has a
+    /// `last_used`.
+    Devices {
+        devices: Vec<DeviceInfo>,
+        #[serde(default)]
+        last_used_shown: bool,
+    },
     /// The grant ledger and its audit log, as JSON (`dine::grants::Ledger`).
     GrantLedger {
         ledger: serde_json::Value,
@@ -3881,6 +3899,54 @@ pub struct MachineInfo {
 pub struct ClientInfo {
     pub id: String,
     pub name: String,
+}
+
+/// A device of the fleet, as `Request::Devices` answers it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceInfo {
+    /// Its key.
+    pub id: String,
+    pub name: String,
+    /// A machine's LAN gateway (a sign-in gateway), not a person's device.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gateway: bool,
+    /// Its last request to a machine of the fleet; none if it never made
+    /// one since dine began keeping them (or the asker may not see it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used: Option<LastUsed>,
+}
+
+/// A device's last request: when, the machine it reached (by id) and how.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastUsed {
+    pub at_ms: u64,
+    pub machine: String,
+    pub via: Via,
+}
+
+/// How a device's request reached a machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Via {
+    /// Through the fleet's relay (the web app always is: a browser has no
+    /// direct path).
+    Relay,
+    /// Directly, from a private address (the same network, or loopback).
+    Lan,
+    /// Directly, from a public address.
+    Direct,
+    /// On the machine itself: its CLI, signed with its device key.
+    Local,
+}
+
+/// One device's last request, as a worker tells the control plane
+/// (`Request::DevicesUsed`). The control plane takes `last.machine` from
+/// the connection, not from here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceUsed {
+    pub key: String,
+    #[serde(flatten)]
+    pub last: LastUsed,
 }
 
 /// What `dine invite` hands a new machine: the inviting machine and a

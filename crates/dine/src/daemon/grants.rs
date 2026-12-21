@@ -29,9 +29,12 @@ impl Daemon {
     /// On a worker, a signed request's signature checked as the control
     /// plane will check it, so a bad one is refused at once instead of
     /// failing the sandbox later: made for this machine, recently, by a
-    /// device of the fleet. The control plane still decides.
-    pub(crate) fn check_signed(&self, proof: &GrantProof) -> Result<(), String> {
-        self.signer_of(proof).map(drop)
+    /// device of the fleet. The control plane still decides. Returns who
+    /// signed it, as `signer` says: a device of the fleet (or the person
+    /// its sign-in gateway vouched for), none when unsigned or on the
+    /// control plane.
+    pub(crate) fn check_signed(&self, proof: &GrantProof) -> Result<Option<Principal>, String> {
+        self.signer_of(proof)
     }
 
     /// On a worker, who signed the request being answered: the device of

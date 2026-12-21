@@ -382,14 +382,18 @@ impl Daemon {
             .lock()
             .unwrap()
             .retain_clients(|k| members.clients.contains_key(k));
-        let mut conns = self.connections.lock().unwrap();
-        conns.retain(|k, list| {
-            let keep = member(k) || previews.contains(k);
-            if !keep {
-                list.iter().for_each(|c| c.close(2u32.into(), b"revoked"));
-            }
-            keep
-        });
+        {
+            let mut conns = self.connections.lock().unwrap();
+            conns.retain(|k, list| {
+                let keep = member(k) || previews.contains(k);
+                if !keep {
+                    list.iter().for_each(|c| c.close(2u32.into(), b"revoked"));
+                }
+                keep
+            });
+        }
+        // Their records of use go, from the disk at once.
+        self.save_device_use();
     }
 
     /// Pushes our log to every other machine when it changes, and every 30

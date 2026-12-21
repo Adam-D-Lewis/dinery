@@ -33,6 +33,7 @@ pub mod cred_plugin;
 pub mod daemon;
 pub mod delegate;
 pub mod device_key;
+pub mod device_use;
 pub mod dictation;
 pub mod disk;
 pub mod egress;

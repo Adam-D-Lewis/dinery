@@ -25,6 +25,7 @@ mod control;
 mod cred_plugins;
 mod delegate;
 mod device_pairing;
+mod devices;
 pub(crate) use device_pairing::VOUCHED_BY;
 mod disk;
 mod files;
@@ -126,6 +127,9 @@ pub struct Daemon {
     identity: SecretKey,
     endpoint: Endpoint,
     fleet: Mutex<Fleet>,
+    /// When each device was last used: noted per request, kept on the
+    /// control plane (`devices`).
+    device_use: crate::device_use::DeviceUse,
     fleet_path: PathBuf,
     /// Held while the fleet log is written to `fleet_path` (`save_fleet`).
     fleet_saving: Mutex<()>,
@@ -532,6 +536,7 @@ pub async fn run(
         changes: watch::channel(0).0,
         identity,
         endpoint: endpoint.clone(),
+        device_use: devices::load(&paths.data, db.is_some(), &fleet),
         fleet: Mutex::new(fleet),
         fleet_path,
         fleet_saving: Mutex::default(),
@@ -756,6 +761,7 @@ pub async fn run(
     d.resume_calls();
     tokio::spawn(net::accept_loop(d.clone(), endpoint));
     tokio::spawn(d.clone().sync_loop());
+    tokio::spawn(d.clone().device_use_loop());
     tokio::spawn(d.clone().update_loop());
     tokio::spawn(d.clone().update_alert_loop());
     // On a machine in use, an update whose base image recipe changed builds
@@ -946,6 +952,7 @@ pub async fn run(
         });
     }
     d.drain().await;
+    d.device_use_on_stop().await;
     // Every call its proxies made is on the disk before dined goes.
     if let Some(w) = crate::netlog::dined() {
         w.flush();
@@ -1588,6 +1595,8 @@ impl Daemon {
             Request::PushUnsubscribe { endpoint } => self.push_unsubscribe(&endpoint)?,
             Request::Join { token } => self.join(&token).await?,
             Request::Fleet => self.fleet_info(),
+            Request::Devices => self.devices(p),
+            Request::DevicesUsed { used } => self.devices_used(p, used)?,
             Request::SetRelay { relay } => self.set_relay(relay)?,
             Request::RelayReach { host } => {
                 crate::relay_host::check_host(&host)?;

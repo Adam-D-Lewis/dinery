@@ -183,6 +183,10 @@ async fn serve_connection(d: Arc<Daemon>, conn: Connection) -> anyhow::Result<()
     d.track_connection(remote, conn.clone());
     loop {
         let (send, recv) = conn.accept_bi().await?;
+        // Each request of a device: when, and how it reached this machine.
+        if let Principal::Client(k) = &principal {
+            d.device_used(*k, crate::device_use::via(&conn));
+        }
         let (d, principal) = (d.clone(), principal.clone());
         tokio::spawn(async move {
             if let Err(e) =

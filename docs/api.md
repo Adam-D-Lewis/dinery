@@ -425,6 +425,7 @@ The orchestrator itself speaks through its sandbox (`dine say`, `dine ask`, `fro
 | op | fields | response | who | CLI |
 |---|---|---|---|---|
 | `fleet` | none | `fleet {machines, clients, relay?, control_plane?}` | all | `dine fleet` |
+| `devices` | none | `devices {devices: [{id, name, gateway?, last_used?: {at_ms, machine, via}}], last_used_shown}`: the fleet's devices from the control plane (a worker passes it on, signed). `last_used` is the device key's last request to any machine of the fleet: when, the machine it reached (by id) and `via`: `relay`, `lan` (directly from a private address), `direct` (directly from a public address) or `local` (the CLI at that machine, signed with its device key); none if it made none since dine began keeping them. Devices act for the fleet's owner and belong to no person, so only the owner at the machine, devices, LanOpen and owner-role people see `last_used` (`last_used_shown: true`); members and viewers get the list without it. See below | all | |
 | `web_config` | none | `web_config {machines, relay?, control_plane?}` | all | `dine web-config` |
 | `add_client` | `key`, `name`, `gateway` (optional) | `ok` | local, on the control plane | `dine device add KEY --name NAME [--gateway]` |
 | `pair_start` | `name` | `pair_started {device_code, user_code, expires_secs, interval_secs}`: on the pair ALPN only; the device shows `user_code` ([pairing.md](pairing.md)). 30 a minute per machine | pair | |
@@ -485,6 +486,7 @@ These come only from other machines (or a joining one). Owner, devices, LanOpen 
 | `cp_aws_callback` | `code`, `trust_anchor_arn`, `profile_arn`, `role_arn` | | the relay's host |
 | `cp_callback_register` | `url`, `pin` | | the relay's host |
 | `ssh_uses_record` | `uses` | `ok` | worker |
+| `devices_used` | `used: [{key, at_ms, machine, via}]` | `ok`: the control plane keeps each device's latest, with the sending machine (from its connection) as `machine` and no time later than its own clock. It cannot check which devices reached a worker, so a worker that lies can only claim use on itself | worker |
 | `creds_changed` | `names` | | control plane to worker |
 | `state_export` | none | `state_export` | control plane |
 | `state_blob` | `sha256`, `offset` | `profile_blob` | control plane |
@@ -791,6 +793,20 @@ A message waits until the agent is ready (not working, its sandbox running) and 
  "clients":[{"id":"<device key>","name":"alice phone"}],
  "control_plane":"<machine key>"}
 ```
+
+**devices**
+
+```json
+{"op":"devices"}
+```
+```json
+{"result":"devices",
+ "devices":[{"id":"<device key>","name":"alice phone","last_used":{"at_ms":1764331200000,"machine":"<machine key>","via":"relay"}},
+            {"id":"<gateway key>","name":"desk LAN gateway","gateway":true}],
+ "last_used_shown":true}
+```
+
+Every machine notes each device key's last request in memory. A worker tells the control plane once a minute (`devices_used`); the control plane saves the record once a minute and when `dined` stops, to `device-use.json` in its data directory (a file of its own, not the database, so a build from before ignores it). Revoking a device (or its leaving the fleet any other way) removes its record from memory and disk at once. Members and viewers also do not see which devices are gateways. The record stays with the machine that kept it: after a control plane handover, the new one starts an empty record.
 
 **me**
 

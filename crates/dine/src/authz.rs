@@ -159,6 +159,7 @@ fn role_allows(role: Role, r: &Request) -> bool {
                 | Vitals { .. }
                 | Messages { .. }
                 | Fleet
+                | Devices
                 | Me
                 | VoiceGet
                 | VoiceVoices
@@ -324,6 +325,8 @@ pub fn authorize(p: &Principal, r: &Request, now: u64) -> bool {
         // A machine asks the others for their part of the network audit
         // log, for someone it let ask (`daemon::netaudit`).
         (Principal::Machine(_), NetAuditPeer { .. }) => true,
+        // A worker tells the control plane which devices it served.
+        (Principal::Machine(_), DevicesUsed { .. }) => true,
         // Workers and the control plane (`daemon::control`). The control
         // plane checks a passed-on request again with its asker's rights.
         (
@@ -368,6 +371,7 @@ pub fn authorize(p: &Principal, r: &Request, now: u64) -> bool {
             JoinFleet { .. }
             | SyncFleet { .. }
             | SshUsesRecord { .. }
+            | DevicesUsed { .. }
             | NetAuditPeer { .. }
             | FromSandbox { .. }
             | FileBlob { .. }
@@ -458,6 +462,9 @@ pub fn authorize(p: &Principal, r: &Request, now: u64) -> bool {
             | Messages { .. }
             | Watch { .. }
             | Fleet
+            // Each device's last use only to those who see every device's
+            // (`Daemon::devices`).
+            | Devices
             | Revoke { .. }
             // A name grants nothing and can be changed back, like removing
             // a device: a device's right, unlike adding or removing machines.

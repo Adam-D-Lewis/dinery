@@ -1013,6 +1013,8 @@ pub(super) fn for_control_plane(r: &Request) -> bool {
             | Propose { .. }
             // Only the control plane signs a revoke into the fleet log.
             | Revoke { .. }
+            // Only it keeps when each device was last used.
+            | Devices
     )
 }
 
@@ -1067,6 +1069,7 @@ fn reads(r: &Request) -> bool {
             | Avatar
             | UserAvatar { .. }
             | ConflictList
+            | Devices
             | Propose { .. }
     )
 }
@@ -1132,6 +1135,7 @@ fn of_fleet_state(r: &Request) -> bool {
                 | GcpConnectBegin { .. }
                 | GcpConnectStatus { .. }
                 | SshUsesRecord { .. }
+                | DevicesUsed { .. }
                 | DbTest { .. }
         )
 }

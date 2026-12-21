@@ -373,6 +373,8 @@ impl Daemon {
         self.change_paired_by(|r| {
             r.forget_gone(|k| members.clients.contains_key(k) || members.machines.contains_key(k))
         });
+        // The devices revoked here leave the record of use at once.
+        self.save_device_use();
     }
 
     /// Changes who approved which device, and saves it.

@@ -229,6 +229,7 @@ pub const SIGNED_OPS: &[&str] = &[
     "avatar",
     "user_avatar",
     "conflict_list",
+    "devices",
     "propose",
     "machine_settings_set",
     // Who is in the fleet.

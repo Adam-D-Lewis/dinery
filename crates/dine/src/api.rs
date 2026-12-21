@@ -207,8 +207,15 @@ pub async fn serve(
         // for the control plane to check (`crate::grants`).
         other => {
             let proof = crate::grants::proof_of(&raw);
-            if let Some(Err(message)) = proof.as_ref().map(|p| d.check_signed(p)) {
-                return write_frame(&mut s, &Response::Error { message }).await;
+            match proof.as_ref().map(|p| d.check_signed(p)) {
+                Some(Err(message)) => {
+                    return write_frame(&mut s, &Response::Error { message }).await;
+                }
+                // The CLI at this machine, signed in as a device: its use.
+                Some(Ok(Some(Principal::Client(k)))) if p == Principal::Owner => {
+                    d.device_used(k, dine_proto::Via::Local)
+                }
+                _ => {}
             }
             crate::daemon::VOUCHED_BY
                 .scope(

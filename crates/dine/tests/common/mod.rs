@@ -52,6 +52,9 @@ pub struct Dine {
     /// The listening sockets, held here as systemd's socket units hold
     /// them, and handed to each dined started.
     pub sockets: Option<Sockets>,
+    /// The dine binary started as dined: this build's unless a test runs
+    /// another one (`come_back_as`).
+    bin: String,
 }
 
 /// dined's Unix socket and its LAN-open WebSocket port, bound once.
@@ -79,6 +82,7 @@ impl Dine {
             daemon: None,
             env,
             sockets: None,
+            bin: BIN.into(),
         };
         d.spawn_daemon();
         d
@@ -115,6 +119,7 @@ impl Dine {
             daemon: None,
             env,
             sockets: Some(sockets),
+            bin: BIN.into(),
         };
         d.spawn_daemon();
         d
@@ -140,6 +145,7 @@ impl Dine {
             daemon: None,
             env,
             sockets: Some(sockets),
+            bin: BIN.into(),
         };
         d.spawn_daemon();
         d
@@ -164,12 +170,12 @@ impl Dine {
             .unwrap();
         let (mut cmd, _fds) = match &self.sockets {
             None => {
-                let mut c = Command::new(BIN);
+                let mut c = Command::new(&self.bin);
                 c.arg("daemon");
                 (c, None)
             }
             Some(s) => {
-                let (c, fds) = activated(s);
+                let (c, fds) = activated(s, &self.bin);
                 (c, Some(fds))
             }
         };
@@ -274,6 +280,15 @@ impl Dine {
     pub fn come_back(&mut self) {
         self.forget_socket();
         self.spawn_daemon();
+    }
+
+    /// As `come_back`, running the dine binary `bin` (another build) as
+    /// dined, and this build again on the next `come_back`.
+    #[allow(dead_code)]
+    pub fn come_back_as(&mut self, bin: &str) {
+        self.bin = bin.into();
+        self.come_back();
+        self.bin = BIN.into();
     }
 
     /// Kills dined without warning, changes each saved workspace record with
@@ -595,7 +610,7 @@ impl Term {
 /// `LISTEN_PID`, `LISTEN_FDS` and `LISTEN_FDNAMES` set as systemd sets them.
 /// The returned fds are the inheritable copies the shell moves to 3 and 4;
 /// drop them once the child is spawned.
-fn activated(s: &Sockets) -> (Command, Vec<std::os::fd::OwnedFd>) {
+fn activated(s: &Sockets, bin: &str) -> (Command, Vec<std::os::fd::OwnedFd>) {
     use std::os::fd::AsRawFd;
     let inheritable = |fd: &dyn std::os::fd::AsFd| {
         let d = rustix::io::fcntl_dupfd_cloexec(fd, 10).unwrap();
@@ -620,7 +635,7 @@ fn activated(s: &Sockets) -> (Command, Vec<std::os::fd::OwnedFd>) {
     let script = format!(r#"exec {moves}{closes}; LISTEN_PID=$$ exec "$0" daemon --lan-open"#);
     // bash, as dash cannot name an fd above 9.
     let mut c = Command::new("bash");
-    c.args(["-c", &script, BIN])
+    c.args(["-c", &script, bin])
         .env("LISTEN_FDS", fds.len().to_string())
         .env("LISTEN_FDNAMES", names);
     (c, fds)

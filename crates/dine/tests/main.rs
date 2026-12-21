@@ -70,6 +70,7 @@ mod delegate;
 mod deploy_gate;
 mod deploy_smoke;
 mod device_pairing;
+mod device_use;
 mod disk;
 mod dns_binding;
 mod e2e_activity;
