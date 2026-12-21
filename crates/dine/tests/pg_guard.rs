@@ -56,3 +56,31 @@ fn writes_and_session_changes_are_refused() {
         assert!(!e.is_empty(), "{sql}");
     }
 }
+
+// CRED-5: a function named as a quoted identifier is the same function.
+// Postgres folds an unquoted name to lower case, so "set_config" is
+// set_config; a Unicode-escaped name (U&"...") could spell any name, so it
+// is refused outright. A quoted column that merely looks like a keyword
+// still reads.
+#[test]
+fn quoted_names_do_not_hide_forbidden_calls() {
+    for sql in [
+        "SELECT \"set_config\"('default_transaction_read_only','off',false)",
+        "select pg_catalog.\"set_config\"('default_transaction_read_only','off',false)",
+        "select \"dblink_exec\"('host=x', 'delete from notes')",
+        "select \"lo_export\"(1, '/tmp/x')",
+        "select \"lo_import\"('/etc/passwd')",
+        "select \"dblink\"('host=x', 'select 1')",
+        "select U&\"\\0073et_config\"('default_transaction_read_only','off',false)",
+        "select u&\"d\\0062link_exec\"('host=x', 'delete from notes')",
+    ] {
+        let e = read_only_check(sql).expect_err(sql);
+        assert!(!e.is_empty(), "{sql}");
+    }
+    for sql in [
+        "select \"update\", \"Set_Config\" from notes",
+        "select \"a\"\"b\" from notes",
+    ] {
+        assert_eq!(read_only_check(sql), Ok(()), "{sql}");
+    }
+}

@@ -1273,6 +1273,11 @@ pub fn read_only_check(sql: &str) -> Result<(), String> {
 #[derive(Debug, PartialEq)]
 enum Tok {
     Word(String),
+    /// A quoted name, exactly as Postgres reads it (`""` is one `"`).
+    Quoted(String),
+    /// A quoted name with Unicode escapes (`U&"..."`), which can spell
+    /// any name.
+    Escaped,
     Other,
 }
 
@@ -1318,18 +1323,31 @@ fn statements(sql: &str) -> Vec<Vec<Tok>> {
             if escapes {
                 cur.pop();
             }
+            // U&"...": a name whose escapes can spell anything.
+            let unicode = ch == '"'
+                && i >= 2
+                && c[i - 1] == '&'
+                && matches!(c[i - 2], 'u' | 'U')
+                && matches!(cur.get(cur.len().wrapping_sub(2)), Some(Tok::Word(w)) if w == "U");
             i += 1;
+            let mut body = String::new();
             while i < c.len() {
                 if (escapes && c[i] == '\\') || (c[i] == ch && c.get(i + 1) == Some(&ch)) {
+                    body.extend(c.get(i + 1));
                     i += 2;
                 } else if c[i] == ch {
                     i += 1;
                     break;
                 } else {
+                    body.push(c[i]);
                     i += 1;
                 }
             }
-            cur.push(Tok::Other);
+            cur.push(match (ch, unicode) {
+                ('"', true) => Tok::Escaped,
+                ('"', false) => Tok::Quoted(body),
+                _ => Tok::Other,
+            });
         } else if ch == '$' && !c.get(i + 1).is_some_and(|d| d.is_ascii_digit()) {
             // $tag$ ... $tag$
             let mut j = i + 1;
@@ -1389,11 +1407,22 @@ const FORBIDDEN_CALLS: &[&str] = &[
 ];
 
 fn statement_check(t: &[Tok]) -> Result<(), String> {
+    if t.contains(&Tok::Escaped) {
+        return Err("a name with Unicode escapes (U&\"...\") is not allowed".into());
+    }
+    // A quoted name is the function of that exact name: "set_config" is
+    // set_config, which Postgres folds an unquoted SET_CONFIG to.
+    if let Some(q) = t.iter().find_map(|x| match x {
+        Tok::Quoted(q) if FORBIDDEN_CALLS.iter().any(|f| f.to_ascii_lowercase() == *q) => Some(q),
+        _ => None,
+    }) {
+        return Err(format!("{q} is not allowed"));
+    }
     let words: Vec<&str> = t
         .iter()
         .filter_map(|x| match x {
             Tok::Word(w) => Some(w.as_str()),
-            Tok::Other => None,
+            _ => None,
         })
         .collect();
     let Some(&first) = words.first() else {
