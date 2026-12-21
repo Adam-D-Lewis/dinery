@@ -59,7 +59,7 @@ At the end of this guide an agent can run `psql "$DATABASE_URL"` against your Po
 
 ## Read-only and the guard
 
-By default, sessions are read-only and every statement is checked: `SELECT`, `SHOW`, `EXPLAIN`, `WITH` and transactions pass; writes, `COPY`, `DO`, `CALL` and settings changes are refused. The guard is a second layer: a role that can only read is the first.
+By default, sessions are read-only and every statement is checked: `SELECT`, `SHOW`, `EXPLAIN`, `WITH` and transactions pass; writes, `COPY`, `DO`, `CALL` and settings changes are refused. So are functions that run a query given as text (`query_to_xml`, `ts_stat`, `dblink`) and functions that write or act on the server from inside a `SELECT` (`set_config`, `nextval`, `setval`, large-object writes, `pg_read_file`, `pg_terminate_backend`, `pg_notify` and the like), however they are quoted or qualified. The session starts with `default_transaction_read_only=on`, and no statement that could turn it off passes. The guard is a second layer: a role that can only read is the first.
 
 Change it (this reaches running sandboxes at once):
 

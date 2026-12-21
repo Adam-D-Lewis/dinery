@@ -84,3 +84,60 @@ fn quoted_names_do_not_hide_forbidden_calls() {
         assert_eq!(read_only_check(sql), Ok(()), "{sql}");
     }
 }
+
+// A function that runs a query from a string runs it past the check, and
+// some functions write (a sequence, a large object, a file, the server's
+// state) though they sit in a SELECT. Each is refused by name, however it
+// is quoted or qualified. Functions that only read still pass.
+#[test]
+fn functions_that_run_queries_or_write_are_refused() {
+    for sql in [
+        "select query_to_xml('select set_config(''default_transaction_read_only'',''off'',false)', false, false, '')",
+        "select pg_catalog.query_to_xml_and_xmlschema('delete from notes', false, false, '')",
+        "select \"query_to_xmlschema\"('select 1', false, false, '')",
+        "select cursor_to_xml('c', 1, false, false, '')",
+        "select cursor_to_xmlschema('c', false, false, '')",
+        "select * from ts_stat('select set_config(''a'',''b'',false)')",
+        "select pg_read_file('/etc/passwd')",
+        "select pg_catalog.pg_read_binary_file('/etc/passwd')",
+        "select pg_ls_dir('.')",
+        "select pg_stat_file('postgresql.conf')",
+        "select lo_from_bytea(0, 'x')",
+        "select lo_put(1, 0, 'x')",
+        "select lo_unlink(1)",
+        "select lo_create(0)",
+        "select lo_creat(-1)",
+        "select lowrite(0, 'x')",
+        "select lo_truncate(0, 0)",
+        "select setval('notes_id_seq', 1)",
+        "select nextval('notes_id_seq')",
+        "select pg_terminate_backend(1)",
+        "select pg_cancel_backend(1)",
+        "select pg_reload_conf()",
+        "select pg_rotate_logfile()",
+        "select pg_switch_wal()",
+        "select pg_create_restore_point('x')",
+        "select pg_notify('jobs', 'run')",
+        "select pg_logical_emit_message(true, 'x', 'y')",
+        "select pg_create_logical_replication_slot('s', 'pgoutput')",
+        "select pg_drop_replication_slot('s')",
+        "select pg_replication_origin_create('o')",
+        "select pg_backup_start('x')",
+        "select pg_start_backup('x')",
+        "select pg_promote()",
+        "select pg_file_write('x', 'y', false)",
+        "select dblink_connect('host=x')",
+        "select \"pg_catalog\".\"pg_terminate_backend\"(1)",
+    ] {
+        let e = read_only_check(sql).expect_err(sql);
+        assert!(!e.is_empty(), "{sql}");
+    }
+    for sql in [
+        "select table_to_xml('notes', false, false, '')",
+        "select currval('notes_id_seq'), lo_get(1)",
+        "select pg_advisory_xact_lock(1)",
+        "select txid_current()",
+    ] {
+        assert_eq!(read_only_check(sql), Ok(()), "{sql}");
+    }
+}

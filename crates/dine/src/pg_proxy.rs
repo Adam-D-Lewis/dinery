@@ -1398,13 +1398,61 @@ const SAFE_SETTINGS: &[&str] = &[
 
 /// Words that change data or the session wherever they appear.
 const WRITE_WORDS: &[&str] = &["INSERT", "UPDATE", "DELETE", "MERGE", "INTO", "TRUNCATE"];
-const FORBIDDEN_CALLS: &[&str] = &[
-    "SET_CONFIG",
-    "LO_IMPORT",
-    "LO_EXPORT",
-    "DBLINK",
-    "DBLINK_EXEC",
-];
+
+/// Whether `name` (as Postgres reads it: lower case unless quoted) is a
+/// function refused wherever it appears: one that changes a setting, runs
+/// a query given as a string (past this check), writes though it sits in a
+/// SELECT (a sequence, a large object, a file, WAL, a replication slot),
+/// reads the server's files, or acts on the server or other sessions.
+/// Locks (`pg_advisory_*`) and transaction ids pass: they change no data.
+fn forbidden_call(name: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "set_config",
+        "query_to_xml",
+        "query_to_xmlschema",
+        "query_to_xml_and_xmlschema",
+        "cursor_to_xml",
+        "cursor_to_xmlschema",
+        "ts_stat",
+        "lo_import",
+        "lo_export",
+        "lo_from_bytea",
+        "lo_put",
+        "lo_unlink",
+        "lo_create",
+        "lo_creat",
+        "lo_truncate",
+        "lo_truncate64",
+        "lowrite",
+        "setval",
+        "nextval",
+        "pg_read_file",
+        "pg_read_binary_file",
+        "pg_stat_file",
+        "pg_terminate_backend",
+        "pg_cancel_backend",
+        "pg_reload_conf",
+        "pg_rotate_logfile",
+        "pg_switch_wal",
+        "pg_create_restore_point",
+        "pg_notify",
+        "pg_promote",
+    ];
+    const PREFIXES: &[&str] = &[
+        "dblink",
+        "pg_ls_",
+        "pg_file_",
+        "pg_logical_",
+        "pg_replication_",
+        "pg_backup_",
+        "pg_wal_replay_",
+        "pg_stat_reset",
+    ];
+    NAMES.contains(&name)
+        || PREFIXES.iter().any(|p| name.starts_with(p))
+        || name.contains("_replication_slot")
+        || (name.starts_with("pg_") && name.ends_with("_backup"))
+}
 
 fn statement_check(t: &[Tok]) -> Result<(), String> {
     if t.contains(&Tok::Escaped) {
@@ -1413,7 +1461,7 @@ fn statement_check(t: &[Tok]) -> Result<(), String> {
     // A quoted name is the function of that exact name: "set_config" is
     // set_config, which Postgres folds an unquoted SET_CONFIG to.
     if let Some(q) = t.iter().find_map(|x| match x {
-        Tok::Quoted(q) if FORBIDDEN_CALLS.iter().any(|f| f.to_ascii_lowercase() == *q) => Some(q),
+        Tok::Quoted(q) if forbidden_call(q) => Some(q),
         _ => None,
     }) {
         return Err(format!("{q} is not allowed"));
@@ -1435,7 +1483,9 @@ fn statement_check(t: &[Tok]) -> Result<(), String> {
             None => Ok(()),
         }
     };
-    none_of(FORBIDDEN_CALLS)?;
+    if let Some(w) = words.iter().find(|w| forbidden_call(&w.to_lowercase())) {
+        return Err(format!("{w} is not allowed"));
+    }
     match first {
         "SELECT" | "VALUES" | "TABLE" | "WITH" | "EXPLAIN" | "DECLARE" | "PREPARE" => {
             none_of(WRITE_WORDS)
