@@ -14,9 +14,9 @@ const EMPTY = ASKED === "empty";
 
 const SUMMARY = `Three agents on **workstation** need a look:
 
-- [a1b2c3d4](/a/${MACHINE}/a1b2c3d4:0) (api-server) **waits for you**: it asks to run the billing migration against staging. I put the answer up for your approval below.
-- [e5f6a7b8](/a/${MACHINE}/e5f6a7b8:0) (web) is running the checkout tests, 12 passed so far.
-- [c9d0e1f2](/a/${MACHINE}/c9d0e1f2:0) (docs) is idle with \`2\` finished branches not pushed.
+- [a1b2c3d4](/a/${MACHINE}/a1b2c3d4:0) (api-server): it asks to run the billing migration against staging. I put the answer up for your approval below.
+- [e5f6a7b8](/a/${MACHINE}/e5f6a7b8:0) (web): the checkout tests run, 12 passed so far.
+- [c9d0e1f2](/a/${MACHINE}/c9d0e1f2:0) (docs): 2 finished branches not pushed.
 
 Nothing else is stuck.`;
 

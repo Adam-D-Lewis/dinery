@@ -21,7 +21,7 @@ import { Chevron, Combobox, type Option } from "./combobox";
 import { useCreds } from "./cred-name";
 import { credLabel } from "./cred-identity";
 import { TagBadges } from "./tag-badges";
-import { agentHeading, rows, status, type Row } from "./model";
+import { agentHeading, rows, stateTone, status, type Row } from "./model";
 import { AgentChip, AgentState } from "./agent-chip";
 import { brandOf } from "./brand";
 import { useMe } from "./use-me";
@@ -353,12 +353,12 @@ const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").match
 
 /** What an empty chat offers to start from: each puts its words in the box, to send as they are or change first. */
 const EXAMPLES = [
-	{ label: "What needs me?", text: "What is waiting for me across my agents, most urgent first?", icon: Icon.alert },
+	{ label: "What needs me?", text: "What is waiting for me across my agents, most urgent first?", icon: () => <Glyph tone="needs" /> },
 	{ label: "Status of everything", text: "status?", icon: Icon.list },
 	{ label: "Start an agent", text: "Start an agent on https://github.com/example/app to fix the failing tests, push to a branch, not main.", icon: Icon.bot },
 ];
 
-/** The owner's words in a bubble, with the files they attached as chips under them. */
+/** The owner's words in a bubble, with the files they attached as chips above them. */
 /** A message of the owner's that did not go: refused by the machine (`error`, why), or not reached (`waiting`: it
  * goes again by itself once the machine answers). Either way it stays, said so, with Retry and Remove. */
 type NotSent = { error: string; waiting?: boolean; retry: () => void; drop: () => void };
@@ -369,7 +369,7 @@ function OwnerMessage({ text, state }: { text: string; state?: "sending" | NotSe
 	return (
 		<div class={`chat-row from-owner${state === "sending" ? " is-sending" : ""}${failed ? " is-failed" : ""}`}>
 			<div class="chat-own">
-				{m.text && <div class="chat-bubble">{m.text}</div>}
+				{/* Files above the words, as they sat in the box. */}
 				{m.files.length > 0 && (
 					<ul class="chat-sent-files" aria-label="Attached files">
 						{m.files.map((f) => (
@@ -380,6 +380,7 @@ function OwnerMessage({ text, state }: { text: string; state?: "sending" | NotSe
 						))}
 					</ul>
 				)}
+				{m.text && <div class="chat-bubble">{m.text}</div>}
 				{failed && (
 					<div class={`chat-failed${failed.waiting ? " is-waiting" : ""}`} role="alert">
 						<p>
@@ -669,6 +670,8 @@ function OrchestratorHead({ dine, cp, orch, row, away }: { dine: Dine; cp: Machi
 		}
 		setBusy(false);
 	};
+	// Its row with the state as the chat last heard it; none while the control plane does not answer.
+	const live = !away && row ? { ...row, agent: { ...row.agent, status: orch.status } } : null;
 	return (
 		<div class="chat-orch">
 			<Link to={{ name: "agent", machine: cp.id, agent: orch.agent }} class="chat-orch-agent" label={`Your orchestrator, ${name}: open its terminal`}>
@@ -684,10 +687,21 @@ function OrchestratorHead({ dine, cp, orch, row, away }: { dine: Dine; cp: Machi
 								<span>Reconnecting</span>
 							</span>
 						) : (
-							row && <AgentState r={{ ...row, agent: { ...row.agent, status: orch.status } }} />
+							live && <AgentState r={live} />
 						)}
 					</span>
-					<span>{name}</span>
+					{/* A phone says its state here, the mark and the word together as the agents list has them, under the
+					    name, so the switches keep their place beside it. */}
+					<span class={`chat-orch-sub${away ? " is-away" : ""}`}>
+						{(away || live) && (
+							<span class="chat-orch-word">
+								<Glyph tone={live ? stateTone(live) : "starting"} />
+								{live ? status(live).text : "Reconnecting"}
+								<span aria-hidden="true">·</span>
+							</span>
+						)}
+						<span class="chat-orch-harness">{name}</span>
+					</span>
 				</span>
 			</Link>
 			{/* Its model and its account, at the head's end: the model switched in place, as on any agent's page. */}
@@ -804,8 +818,10 @@ function Start({ dine, cp, onStarted }: { dine: Dine; cp: MachineInfo; onStarted
 								<Icon.terminal size={20} />
 							</span>
 							<span class="choice-text">
-								<strong>No stored account</strong>
-								<span>Sign in at its terminal</span>
+								<strong class="chat-acct-name">No stored account</strong>
+								<span class="chat-acct-sub">
+									<span>Sign in at its terminal</span>
+								</span>
 							</span>
 							<span class="choice-check" aria-hidden="true">
 								<Icon.check size={14} />

@@ -25,7 +25,7 @@
 	min-height: 0;
 	overflow-y: auto;
 	overscroll-behavior: contain;
-	mask-image: linear-gradient(to bottom, transparent 0, transparent var(--s4), #000 var(--s8, 32px), #000 calc(100% - var(--s4)), transparent 100%);
+	mask-image: linear-gradient(to bottom, transparent 0, #000 var(--chat-pad), #000 calc(100% - var(--s4)), transparent 100%);
 	padding: var(--s8, 32px) var(--col-pad) var(--s4);
 }
 
@@ -776,7 +776,8 @@
 	white-space: nowrap;
 }
 
-/* The second line is dimmed by its colour, not its opacity, so the tag pills in it keep their own. */
+/* The second line is dimmed by its colour, not its opacity, so the tag pills in it keep their own. One line, so every
+   tile's name sits at the same height. */
 .choice-text > .chat-acct-sub {
 	opacity: 1;
 	color: var(--ink-3);
@@ -784,6 +785,14 @@
 	align-items: center;
 	gap: var(--s2);
 	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+}
+
+.chat-acct-sub > span:not(.cred-tags) {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 .chat-account-short {
@@ -976,8 +985,13 @@
 	display: inline-flex;
 	max-width: 100%;
 	min-width: 0;
-	align-items: center;
+	align-items: baseline;
 	gap: var(--s3);
+}
+
+/* The chip's word, not its mark, carries its baseline, so the activity sits on the same line as "Working". */
+.chat-typing .ag-state > span {
+	align-self: baseline;
 }
 
 .chat-typing .ag-act {
@@ -1061,11 +1075,6 @@
 	font-size: var(--fs-md);
 }
 
-/* The chips start at the box's inner edge, where + does, with the box's own air above them. */
-.chat-box .chat-files {
-	padding: 6px 0 0 11px;
-}
-
 /* Bigger targets for a finger. */
 @media (pointer: coarse) {
 	.chat-box .pill-btn, .chat-act {
@@ -1087,15 +1096,16 @@
 		padding-inline: 4px;
 	}
 
-	/* A finger-sized x on a phone. */
-
-	.chat-files li {
-		min-height: 44px;
-	}
+	/* A finger-sized x on a phone: the chip keeps its size, the x's target reaches 44px around it. */
 
 	.chat-files button {
-		width: 40px;
-		height: 40px;
+		position: relative;
+	}
+
+	.chat-files button::after {
+		content: "";
+		position: absolute;
+		inset: -8px;
 	}
 }
 
@@ -1189,13 +1199,8 @@
 
 	/* As on an agent's page on a phone: the state says itself with its mark alone; the word stays for screen readers. */
 
-	.chat-orch .ag-state:not(.is-away) > span:last-child {
-		position: absolute;
-		width: 1px;
-		height: 1px;
-		overflow: hidden;
-		clip: rect(0 0 0 0);
-		white-space: nowrap;
+	.chat-orch-title .ag-state {
+		display: none;
 	}
 
 	/* The account by its short name, which fits. */
@@ -1269,31 +1274,15 @@
 	mask-image: linear-gradient(to bottom, transparent 0, #000 10px);
 }
 
-@media (max-width: 760px) {
-	/* The orchestrator's name and state never give way; the model and account go to a second row when they no longer
-	   fit beside it (Reconnecting is longer than a state's mark). */
-	.chat-orch {
-		flex-wrap: wrap;
-	}
 
-	.chat-orch-agent {
-		flex: 1 0 auto;
-		min-width: max-content;
-	}
-
-	.chat-orch-name {
-		overflow: visible;
-	}
-}
-
-/* The chips start at the + mark's edge (a finger's + is wider), with the box's own air above them. */
+/* The chips start where the + is drawn (a finger's + is wider), with the box's own air above them. */
 .chat-box .chat-files {
-	padding-top: 8px;
+	padding: 8px 0 0 14px;
 }
 
 @media (pointer: coarse) {
 	.chat-box .chat-files {
-		padding-left: 13px;
+		padding-left: 16px;
 	}
 }
 
@@ -1307,28 +1296,13 @@
 }
 
 @media (max-width: 760px) {
-	/* In the @ list on a phone, as in the agents table on a phone: the state by its mark alone, the id left to the
-	   second line's sandbox name. */
+	/* In the @ list on a phone, as in the agents list: the state's mark and word. */
 	.chat-menu .ag-state {
 		flex: none;
 	}
 
-	.chat-menu .ag-state > span:last-child {
-		position: absolute;
-		width: 1px;
-		height: 1px;
-		overflow: hidden;
-		clip: rect(0 0 0 0);
-		white-space: nowrap;
-	}
-
 	.chat-menu .cbx-tag {
 		display: none;
-	}
-
-	/* A second row of the head starts at its left edge. */
-	.chat-orch-controls {
-		margin-left: 0;
 	}
 }
 
@@ -1337,9 +1311,46 @@
 	color: var(--ink);
 }
 
+/* The state's word under the name is a phone's; a desktop says it beside the name. */
+.chat-orch-word {
+	display: none;
+}
+
 @media (max-width: 760px) {
-	/* A second row of the head lines up with the orchestrator's name, past its tile. */
-	.chat-orch-controls {
-		margin-left: 40px;
+	.chat-orch-word {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		margin-right: 4px;
+	}
+
+	.chat-orch-sub {
+		display: flex;
+		align-items: center;
+	}
+
+	.chat-orch-word {
+		flex: none;
+	}
+
+	/* Reconnecting is long: the logo tile says which agent it is. */
+	.chat-orch-sub.is-away .chat-orch-harness {
+		display: none;
+	}
+
+	.chat-orch-sub.is-away .chat-orch-word > span {
+		display: none;
+	}
+
+	.chat-orch-harness {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	.chat-orch-word .glyph {
+		width: 12px;
+		height: 12px;
 	}
 }

@@ -397,8 +397,8 @@ export function ChatComposer({
 					onPaste={onPaste}
 					onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
 				/>
-				{/* Only while Tab would take something: an idle orchestrator, an empty box. */}
-				{draft === "" && !touch && !recording && !working && !away && (
+				{/* Only while Tab would take something: an empty box (a message typed while it works waits for its turn). */}
+				{draft === "" && !touch && !recording && !away && (
 					<span class="chat-tab-hint" aria-hidden="true">
 						<Kbd keys={["Tab"]} />
 					</span>
