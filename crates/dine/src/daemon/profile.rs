@@ -708,20 +708,30 @@ impl Daemon {
     /// the profile. The caller holds the sandbox's turn. Does nothing while
     /// learning is off.
     async fn learn_from(&self, msb: &Backend, sandbox: &str) -> anyhow::Result<()> {
-        let who = self
+        let (who, keys) = self
             .workspaces
             .lock()
             .unwrap()
             .values()
             .find(|w| w.id.sandbox_name() == sandbox)
-            .and_then(|w| w.owner().map(str::to_owned));
+            .map_or((None, Vec::new()), |w| {
+                let keys = w
+                    .agents
+                    .iter()
+                    .map(|a| dine_proto::profile::project_key(&a.cwd))
+                    .collect::<Vec<_>>();
+                (w.owner().map(str::to_owned), keys)
+            });
         let full = self.profile();
         let key = full.person_key(who.as_deref());
         if !full.part(&key).learn || !self.learns_from(sandbox) {
             return Ok(());
         }
         let out = guest_output(msb, sandbox, "collect", MAX_LEARNED_JSON).await?;
-        let learned = Learned::from_guest(&out).map_err(anyhow::Error::msg)?;
+        let mut learned = Learned::from_guest(&out).map_err(anyhow::Error::msg)?;
+        // Only its own projects' memory: what it writes for another project
+        // would reach that project's agents.
+        learned.only_projects(&keys);
         if learned.files.is_empty() {
             return Ok(());
         }

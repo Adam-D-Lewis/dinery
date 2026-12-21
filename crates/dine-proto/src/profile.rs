@@ -430,6 +430,26 @@ pub struct Learned {
     pub files: BTreeMap<String, Seen>,
 }
 
+impl Learned {
+    /// Keeps only the memory of projects `keys` names (`project_key`): what
+    /// an agent writes for another project would reach that project's agents.
+    pub fn only_projects(&mut self, keys: &[String]) {
+        self.files.retain(|path, _| {
+            path.strip_prefix(PROJECTS)
+                .and_then(|rest| rest.split('/').next())
+                .is_some_and(|k| keys.iter().any(|want| want == k))
+        });
+    }
+}
+
+/// The folder Claude Code keeps a project's memory under, from the agent's
+/// working directory: every character but a letter or digit becomes `-`.
+pub fn project_key(cwd: &str) -> String {
+    cwd.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seen {
     /// What the profile wrote there last, if anything.
