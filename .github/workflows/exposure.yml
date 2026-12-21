@@ -1,0 +1,34 @@
+# From outside, every day: every public address of the fleet answers only
+# what .github/exposure.toml allows (all TCP ports, a set of UDP ports,
+# HTTPS paths, no TLS older than 1.2). A failed run is the owner's alarm.
+# No secrets: it scans from a GitHub runner like any stranger would.
+# See docs/design/exposure.md.
+name: exposure
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/exposure.toml
+      - .github/workflows/exposure.yml
+      - scripts/exposure-scan.py
+      - scripts/exposure_scan_test.py
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The scanner finds what it should
+        run: python3 -I scripts/exposure_scan_test.py
+      - name: Scan the fleet from outside
+        run: python3 -I scripts/exposure-scan.py .github/exposure.toml

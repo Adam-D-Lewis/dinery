@@ -1,0 +1,28 @@
+# Every public address of the fleet, and the only things each may answer
+# from the internet. .github/workflows/exposure.yml scans each from outside
+# every day (scripts/exposure-scan.py) and fails on anything else, so the
+# owner hears of it. A new host (an Oracle VM, say) is one more [[host]].
+# See docs/design/exposure.md. Public names and addresses only.
+
+[[host]]
+# Box: the fleet's relay. iroh-relay on TCP 443, its QUIC address
+# discovery on UDP 7842. Nothing of dine itself.
+name = "relay.iakte.ch"
+addresses = ["95.217.224.248"]
+tcp = [443]
+udp = [7842]
+# Over HTTPS, these paths and their statuses; every path in `closed` must
+# answer 404 (no counters, debug or admin pages).
+https = { "/healthz" = 200, "/ping" = 200 }
+closed = [
+  "/metrics",
+  "/debug",
+  "/debug/pprof",
+  "/admin",
+  "/relay-access",
+  "/dine",
+  "/ws",
+  "/api",
+  "/config.json",
+  "/dine/aws-connect",
+]
