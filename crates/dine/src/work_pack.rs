@@ -613,7 +613,12 @@ fi
 if [ -z "$trust" ]; then
   # What the work changes here; in a new clone, all of it.
   basis=${here:-$(g hash-object -t tree /dev/null)}
-  changed=$(g diff --name-only --no-renames "$basis" refs/dine/resume)
+  # And every path any of the work's new commits touches: the branch is
+  # moved to them, so a file one adds and the uncommitted work deletes
+  # still comes back (git restore, a checkout).
+  if [ -n "$here" ]; then range="$here..refs/dine/resume"; else range=refs/dine/resume; fi
+  changed=$( { g diff --name-only --no-renames "$basis" refs/dine/resume
+    g log -m --format= --name-only --no-renames "$range"; } | grep -v '^$' | sort -u)
   # The clone's own setting, not g's.
   hooks=$(git config core.hooksPath || true)
   case $hooks in "$into"/*) hooks=${hooks#"$into"/} ;; /* | "~"*) hooks= ;; esac
