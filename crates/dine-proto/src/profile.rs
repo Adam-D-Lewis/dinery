@@ -647,10 +647,12 @@ pub fn project_memory(path: &str) -> bool {
 }
 
 /// Whether what an agent writes at `path` may flow back into the profile
-/// when learning is on: memory only. Skills, agents, commands, prompts and
-/// the other agents' instruction files never do.
+/// when learning is on: Claude Code's per-project memory only. Instruction
+/// files (`~/.claude/CLAUDE.md`, every agent of the person reads it as
+/// orders, the orchestrator too), skills, agents, commands and prompts
+/// never do.
 pub fn learnable_path(path: &str) -> bool {
-    path == ".claude/CLAUDE.md" || (allowed_path(path) && project_memory(path))
+    allowed_path(path) && project_memory(path)
 }
 
 /// Where shared file `path` goes in a sandbox whose own files are `own`
@@ -1287,7 +1289,6 @@ impl Profile {
     /// - A project memory file the sandbox deleted is removed only while the
     ///   profile still holds the version it was given, at most
     ///   [`MAX_LEARNED_REMOVALS`] a pass, and never all of them at once.
-    ///   `~/.claude/CLAUDE.md` is never removed this way.
     /// - Files that fail the profile's checks or no longer fit are skipped.
     ///
     /// `read` gives the text of one of this profile's files, for merging.

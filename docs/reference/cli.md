@@ -249,7 +249,7 @@ Grant any of these to a sandbox with `dine new --cred NAME` or `dine cred grant 
 | `dine profile git NAME EMAIL` | Set the git name and email agents commit with. |
 | `dine profile put PATH [FILE]` | Add or replace a file, like `.claude/CLAUDE.md`, from `FILE` or stdin. |
 | `dine profile cat PATH`, `dine profile rm PATH` | Print or remove a file. |
-| `dine profile learn on\|off` | Let memory agents write flow back into the profile and so to every agent. Off by default. |
+| `dine profile learn on\|off` | Let the project memory agents write flow back into the profile and so to your later agents (never instruction files such as `~/.claude/CLAUDE.md`, never from untrusted sandboxes or the orchestrator, never into the orchestrator). Off by default. |
 | `dine workflows ls` | List workflows (saved agents with locked settings). `dine agents` is the same command. |
 | `dine workflows show ID` | Everything about one, and its recent starts. |
 | `dine workflows set ID` | Create one, or change it. Flags left out keep what it has. |

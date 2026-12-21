@@ -224,12 +224,8 @@ fn memory_the_agent_changed_since_the_profile_was_written_is_reported() {
         .collect();
     assert_eq!(
         got,
+        // Instructions every agent reads are never reported, changed or not.
         [
-            (
-                ".claude/CLAUDE.md",
-                Some("Use TDD."),
-                Some("Use TDD. Be brief.")
-            ),
             (MEM, None, Some("- likes tests")),
             (gone, Some("old"), None),
         ]

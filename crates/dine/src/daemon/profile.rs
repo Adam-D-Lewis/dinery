@@ -594,19 +594,29 @@ impl Daemon {
         if let Err(e) = self.learn_from(msb, sandbox).await {
             tracing::warn!("reading agent memory from {sandbox}: {e:#}");
         }
-        let (who, bare) = self
+        let (who, bare, orchestrator) = self
             .workspaces
             .lock()
             .unwrap()
             .values()
             .find(|w| w.id.sandbox_name() == sandbox)
-            .map_or((None, false), |w| {
-                (w.owner().map(str::to_owned), w.bare.is_some())
+            .map_or((None, false, false), |w| {
+                (
+                    w.owner().map(str::to_owned),
+                    w.bare.is_some(),
+                    w.orchestrator,
+                )
             });
-        let p = match bare {
+        let mut p = match bare {
             true => bare_profile(),
             false => self.profile_for(who.as_deref()).await,
         };
+        // Project memory may have been learned from any agent; the
+        // orchestrator, which drives them all, reads none of it.
+        if orchestrator {
+            p.files
+                .retain(|path, _| !dine_proto::profile::project_memory(path));
+        }
         self.deliver_profile(msb, sandbox, p).await
     }
 
@@ -707,7 +717,7 @@ impl Daemon {
             .and_then(|w| w.owner().map(str::to_owned));
         let full = self.profile();
         let key = full.person_key(who.as_deref());
-        if !full.part(&key).learn || self.is_bare(sandbox) {
+        if !full.part(&key).learn || !self.learns_from(sandbox) {
             return Ok(());
         }
         let out = guest_output(msb, sandbox, "collect", MAX_LEARNED_JSON).await?;
@@ -761,13 +771,16 @@ fn bare_profile() -> Profile {
 }
 
 impl Daemon {
-    /// A bare sandbox's memory never flows back into the profile.
-    fn is_bare(&self, sandbox: &str) -> bool {
+    /// Whether `sandbox`'s memory may flow back into the profile: not an
+    /// untrusted one's (bare, or reading untrusted input), and not the
+    /// orchestrator's, which reads every agent's screen.
+    fn learns_from(&self, sandbox: &str) -> bool {
         self.workspaces
             .lock()
             .unwrap()
             .values()
-            .any(|w| w.id.sandbox_name() == sandbox && w.bare.is_some())
+            .find(|w| w.id.sandbox_name() == sandbox)
+            .is_some_and(|w| !w.untrusted() && !w.orchestrator)
     }
 }
 

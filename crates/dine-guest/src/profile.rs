@@ -126,8 +126,7 @@ pub fn apply(home: &Path, p: &Profile, contents: &BTreeMap<String, Vec<u8>>) -> 
     Ok(())
 }
 
-/// The memory files (`~/.claude/CLAUDE.md` and Claude Code's per-project
-/// memory) that differ from what the last profile wrote, with both
+/// The memory files (Claude Code's per-project memory) that differ from what the last profile wrote, with both
 /// versions. Nothing before a profile was ever written. Symlinks, files
 /// that are not text and files over the size limit are skipped, and never
 /// reported as deleted.
@@ -153,7 +152,6 @@ pub fn collect(home: &Path) -> io::Result<Learned> {
             }
         }
     };
-    look(".claude/CLAUDE.md".into(), &mut now);
     let projects = home.join(".claude/projects");
     for key in real_dir_entries(&projects) {
         if !real_dir(&projects.join(&key)) {

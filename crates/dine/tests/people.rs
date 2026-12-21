@@ -1480,3 +1480,49 @@ async fn a_demoted_persons_sandbox_starts_no_agents() {
         );
     }
 }
+
+/// Project memory may have been learned from any agent: alice's
+/// orchestrator, which drives all her agents, gets none of it, while her
+/// other sandboxes do, and her own instructions reach both.
+#[tokio::test]
+async fn the_orchestrators_profile_has_no_memory_learned_from_other_sandboxes() {
+    let w = people().await;
+    let mem = ".claude/projects/-workspace-work/memory/MEMORY.md";
+    ok(as_(
+        &w,
+        ALICE,
+        put(&[
+            (mem, "- learned elsewhere\n"),
+            (".claude/CLAUDE.md", "Use TDD.\n"),
+        ]),
+    )
+    .await);
+    let plain = start(&w, ALICE).await;
+    let orch = match as_(
+        &w,
+        ALICE,
+        Request::ChatStart {
+            harness: Harness::Claude,
+            credential: None,
+        },
+    )
+    .await
+    {
+        Response::Created { agent, .. } => agent,
+        other => panic!("{other:?}\n{}", w.d.log()),
+    };
+    w.wait_running(&plain).await;
+    w.wait_running(&orch).await;
+    assert_eq!(
+        in_sandbox(&w, &plain, mem).await.as_deref(),
+        Some("- learned elsewhere\n")
+    );
+    assert_eq!(
+        in_sandbox(&w, &orch, ".claude/CLAUDE.md").await.as_deref(),
+        Some("Use TDD.\n")
+    );
+    assert!(
+        !w.guest(&orch).join("home/dine").join(mem).exists(),
+        "the orchestrator got learned memory"
+    );
+}
