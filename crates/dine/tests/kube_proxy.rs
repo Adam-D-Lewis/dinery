@@ -868,7 +868,7 @@ async fn review_bypasses_never_reach_the_node() {
         ("PATCH", "/api/v1/nodes/n1".into(), merge, r#"{"spec":{"taints":null}}"#.into()),
         ("DELETE", "/api/v1/nodes/n1".into(), js, String::new()),
         ("POST", "/api/v1/namespaces/dev/serviceaccounts".into(), js, r#"{"metadata":{"name":"ci","annotations":{"eks.amazonaws.com/role-arn":"arn:aws:iam::111122223333:role/admin"}}}"#.into()),
-        ("PATCH", "/api/v1/namespaces/dev/serviceaccounts/default".into(), merge, r#"{"metadata":{"annotations":{"iam.gke.io/gcp-service-account":"admin@p-1.iam.gserviceaccount.com"}}}"#.into()),
+        ("PATCH", "/api/v1/namespaces/dev/serviceaccounts/default".into(), merge, r#"{"metadata":{"annotations":{"iam.gke.io/gcp-service-account":"admin@example.com"}}}"#.into()),
         ("PUT", "/api/v1/namespaces/default/endpoints/kubernetes".into(), js, r#"{"subsets":[{"addresses":[{"ip":"192.0.2.1"}]}]}"#.into()),
         ("POST", "/apis/argoproj.io/v1alpha1/namespaces/dev/workflows".into(), js, "{}".into()),
         ("POST", "/apis/tekton.dev/v1/namespaces/dev/taskruns".into(), js, "{}".into()),
