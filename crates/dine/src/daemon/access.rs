@@ -1215,13 +1215,16 @@ impl Daemon {
             .warm(&c.name, self.repo_fetch(c), super::now_ms());
     }
 
-    /// Deletes a credential no sandbox holds. A connection's token is
-    /// revoked at its provider first, so a deleted one no longer works.
+    /// Deletes a credential no sandbox holds, on any machine of the fleet:
+    /// a grant left without its credential could otherwise take a
+    /// different one added later under the same name (docs/design/grants.md).
+    /// A connection's token is revoked at its provider first, so a deleted
+    /// one no longer works.
     pub(super) async fn cred_remove(&self, name: &str, p: &Principal) -> anyhow::Result<Response> {
         if !self.scope_of(p).sees(name) && !self.orphaned(p, name) {
             anyhow::bail!("no credential named {name}");
         }
-        let users: Vec<String> = self
+        let mut users: Vec<String> = self
             .workspaces
             .lock()
             .unwrap()
@@ -1229,6 +1232,7 @@ impl Daemon {
             .filter(|w| w.policy.credentials.iter().any(|c| c == name))
             .map(|w| w.id.to_string())
             .collect();
+        users.extend(self.ledger_holders(name)?);
         if !users.is_empty() {
             anyhow::bail!(
                 "{name} is granted to {}; revoke it there first",
@@ -1594,6 +1598,7 @@ impl Daemon {
                     names: Some(vec![stored.clone()]),
                     workspace: None,
                     proofs: super::grants::current_proof().into_iter().collect(),
+                    removed: false,
                 })
                 .await?,
             )?

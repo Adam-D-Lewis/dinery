@@ -513,12 +513,16 @@ impl Daemon {
     pub(super) async fn chrome_load(&self, msb: &Backend, w: &Workspace) -> anyhow::Result<()> {
         let mut archives = Vec::new();
         for c in &w.chrome {
+            let what = format!("Chrome profile {}", c.name);
             let archive = match self.chrome_held(w, c).await? {
-                Some(tar) => Some(Archive::parse(&tar)?),
+                Some(tar) => {
+                    self.grant_well(w, &what, "missing");
+                    Some(Archive::parse(&tar)?)
+                }
                 None => {
                     self.tell_grant(
                         w,
-                        &format!("Chrome profile {}", c.name),
+                        &what,
                         "missing",
                         format!(
                             "Sandbox {} ({}) was given the Chrome profile {}, but {} could not get it, so its Chrome starts signed out. The grant is kept: the profile comes back at its next start once it is there again.",

@@ -439,6 +439,7 @@ impl Daemon {
         names: Option<Vec<String>>,
         workspace: Option<WorkspaceId>,
         proofs: Vec<GrantProof>,
+        removed: bool,
     ) -> anyhow::Result<Response> {
         let all = self.vault.list()?;
         let Some(names) = names else {
@@ -488,8 +489,9 @@ impl Daemon {
                 false
             });
             let out: Vec<String> = match &workspace {
-                // A removed sandbox: nothing asked, nothing proved.
-                Some(w) if names.is_empty() && opened.is_empty() => {
+                // A removed sandbox: every grant of it ends. A revoke of
+                // its last credential narrows below, keeping its profiles.
+                Some(w) if removed => {
                     l.close(machine, w, now);
                     Vec::new()
                 }
@@ -553,6 +555,25 @@ impl Daemon {
         held(&out)
     }
 
+    /// On the control plane: each sandbox on another machine granted
+    /// `credential`, as "sandbox on machine". None elsewhere: a worker's
+    /// own are its own sandboxes.
+    pub(super) fn ledger_holders(&self, credential: &str) -> anyhow::Result<Vec<String>> {
+        if !self.is_control_plane() {
+            return Ok(Vec::new());
+        }
+        let names: std::collections::HashMap<String, String> = self
+            .other_machines()
+            .into_iter()
+            .map(|m| (m.id, m.name))
+            .collect();
+        Ok(self
+            .ledger_edit(|l| l.holders(credential))?
+            .into_iter()
+            .map(|(m, w)| format!("{w} on {}", names.get(&m).unwrap_or(&m)))
+            .collect())
+    }
+
     /// Whether a sandbox of `machine` holds `credential` (`CpAwsSign`).
     pub(super) fn machine_holds(&self, machine: &str, credential: &str) -> anyhow::Result<bool> {
         self.ledger_edit(|l| l.machine_holds(machine, credential))
@@ -612,6 +633,7 @@ impl Daemon {
                 names: Some(vec![]),
                 workspace: Some(w.clone()),
                 proofs: vec![],
+                removed: true,
             })
             .await;
         if let Err(e) = r {

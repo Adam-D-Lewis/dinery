@@ -1936,11 +1936,12 @@ impl Daemon {
                 names,
                 workspace,
                 proofs,
+                removed,
             } => {
                 let Principal::Machine(k) = p else {
                     anyhow::bail!("not allowed")
                 };
-                self.cp_credentials(&k.to_string(), names, workspace, proofs)
+                self.cp_credentials(&k.to_string(), names, workspace, proofs, removed)
                     .await?
             }
             Request::CpAwsSign { request } => {

@@ -212,6 +212,19 @@ impl Ledger {
     }
 
     /// Whether any sandbox of `machine` holds `credential`.
+    /// Every sandbox on another machine granted `credential`, as (machine,
+    /// sandbox).
+    pub fn holders(&self, credential: &str) -> Vec<(String, WorkspaceId)> {
+        self.rows
+            .iter()
+            .flat_map(|(m, ws)| {
+                ws.iter()
+                    .filter(|(_, r)| r.credentials.contains(credential))
+                    .map(move |(w, _)| (m.clone(), w.clone()))
+            })
+            .collect()
+    }
+
     pub fn machine_holds(&self, machine: &str, credential: &str) -> bool {
         self.rows
             .get(machine)

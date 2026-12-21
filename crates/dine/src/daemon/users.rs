@@ -320,6 +320,15 @@ impl Daemon {
         }
     }
 
+    /// Sandbox `w`'s grant of `credential` is well again for `reason`, so
+    /// the next time it is not, the owners are told again.
+    pub(super) fn grant_well(&self, w: &crate::model::Workspace, credential: &str, reason: &str) {
+        let key = format!("{credential}:{reason}");
+        if w.grant_notices.contains(&key) {
+            self.update(&w.id, |w| w.grant_notices.retain(|k| *k != key));
+        }
+    }
+
     /// Tells the fleet's owners `text` about sandbox `w`'s grant of
     /// `credential`, once per grant and `reason`, across restarts. A grant
     /// dined has doubts about is told, never changed (docs/design/grants.md).

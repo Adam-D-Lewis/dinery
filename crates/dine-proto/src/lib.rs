@@ -2672,6 +2672,11 @@ pub enum Request {
         workspace: Option<WorkspaceId>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         proofs: Vec<control::GrantProof>,
+        /// The sandbox was removed: every grant of it ends, Chrome
+        /// profiles too. Otherwise an empty `names` only ends its
+        /// credentials (a revoke of its last one).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        removed: bool,
     },
     /// A worker reports its sandboxes' grants once, after the upgrade that
     /// brought the grant ledger. Taken only from machines that were in the

@@ -1322,6 +1322,7 @@ impl Daemon {
                 names: None,
                 workspace: None,
                 proofs: vec![],
+                removed: false,
             })
             .await?;
         held_from(r)
@@ -1342,7 +1343,28 @@ impl Daemon {
             self.is_control_plane(),
             names.is_empty() && w.proofs.is_empty(),
         ) {
-            (_, true) => Vec::new(),
+            (true, true) => Vec::new(),
+            // On a worker, a sandbox left with no credential (a revoke of
+            // its last one) tells the control plane, whose ledger would
+            // otherwise still hand out what it held.
+            (false, true) => {
+                let had = self
+                    .held
+                    .lock()
+                    .unwrap()
+                    .get(&w.id)
+                    .is_some_and(|h| !h.is_empty());
+                if had {
+                    self.ask_cp_ok(&Request::CpCredentials {
+                        names: Some(vec![]),
+                        workspace: Some(w.id.clone()),
+                        proofs: vec![],
+                        removed: false,
+                    })
+                    .await?;
+                }
+                Vec::new()
+            }
             (true, false) => self
                 .vault
                 .list()?
@@ -1355,6 +1377,7 @@ impl Daemon {
                         names: Some(names.clone()),
                         workspace: Some(w.id.clone()),
                         proofs: w.proofs.clone(),
+                        removed: false,
                     })
                     .await?,
                 )?;
@@ -1379,19 +1402,18 @@ impl Daemon {
     /// keeps the grants, which only a revoke or its removal ends; the
     /// owners are told once (docs/design/grants.md).
     fn tell_gone_grants(&self, w: &Workspace, got: &[Credential]) {
+        // Only grants already saved: `w` may be a change being checked
+        // (`update_policy`), which a refusal leaves unsaved.
+        let Some(saved) = self.get(&w.id) else { return };
         let gone: Vec<&String> = w
             .policy
             .credentials
             .iter()
+            .filter(|n| saved.policy.credentials.contains(n))
             .filter(|n| !got.iter().any(|c| &c.name == *n))
             .collect();
-        // One back again is told again the next time it goes.
-        let back: Vec<String> = got
-            .iter()
-            .map(|c| format!("{}:{MISSING}", c.name))
-            .collect();
-        if w.grant_notices.iter().any(|k| back.contains(k)) {
-            self.update(&w.id, |w| w.grant_notices.retain(|k| !back.contains(k)));
+        for c in got {
+            self.grant_well(w, &c.name, MISSING);
         }
         for c in gone {
             self.tell_grant(
@@ -1484,7 +1506,13 @@ impl Daemon {
         // control plane did not give (`tell_gone_grants`): the sandbox runs
         // without that one, never fails for it.
         match self.held.lock().unwrap().get(&w.id) {
-            Some(h) => Ok(h.clone()),
+            // Only what it is granted now: a hold for a change that was
+            // then refused may have left more.
+            Some(h) => Ok(h
+                .iter()
+                .filter(|c| names.contains(&c.name))
+                .cloned()
+                .collect()),
             None => {
                 let cp = self.control_plane().map_or_else(|| "?".into(), |m| m.name);
                 anyhow::bail!(

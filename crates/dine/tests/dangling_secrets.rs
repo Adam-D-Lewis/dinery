@@ -157,15 +157,14 @@ async fn msb_is_never_asked_to_boot_without_a_value_for_every_saved_rule() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The exact sequence, across machines: a worker's sandbox is granted a
-/// credential and stopped; the control plane removes the credential (it
-/// refuses only while its own sandboxes hold one); the worker's dined
-/// restarts; the sandbox is started. It starts, without the credential's
-/// value. Before, the start failed asking for a credential that no longer
-/// existed, and every later start did too. The grant stays: only a revoke
-/// or removing the sandbox ends one (docs/design/grants.md).
+/// A worker's sandbox is granted a credential and stopped. The control
+/// plane refuses to delete the credential while that sandbox holds it, as
+/// it does for its own sandboxes, naming it: a grant left without its
+/// credential could otherwise take a different one added later under the
+/// same name. Once the grant is revoked, the credential is deleted and the
+/// sandbox starts without it (docs/design/grants.md).
 #[tokio::test]
-async fn a_sandbox_whose_credential_was_removed_while_it_was_stopped_starts_without_it() {
+async fn a_credential_a_workers_sandbox_holds_is_not_deleted_until_revoked() {
     let mut f = fleet_with(|_| {}, |_| {});
     let add = f.cp.d.run(
         &["cred", "add", "anthropic", "--preset", "anthropic"],
@@ -176,8 +175,11 @@ async fn a_sandbox_whose_credential_was_removed_while_it_was_stopped_starts_with
         "{}",
         String::from_utf8_lossy(&add.stderr)
     );
-    let id = common::device::new_on_worker(
-        &f,
+    let key = common::device::add(&f).await;
+    let id = common::device::new_agent(
+        &key,
+        &f.worker.d,
+        f.keys[1],
         &[WIDGET, PROMPT, "--agent", "claude", "--cred", "anthropic"],
     )
     .await;
@@ -194,13 +196,34 @@ async fn a_sandbox_whose_credential_was_removed_while_it_was_stopped_starts_with
 
     let rm = f.cp.d.run(&["cred", "rm", "anthropic"], "");
     assert!(
+        !rm.status.success(),
+        "deleted while a worker's sandbox holds it"
+    );
+    let said = String::from_utf8_lossy(&rm.stderr);
+    assert!(said.contains(&id.workspace.to_string()), "{said}");
+
+    // Revoked there (a device signs it, as the app does), it can go.
+    let revoke = common::device::signed(
+        &key,
+        f.keys[1],
+        &Request::UpdatePolicy {
+            workspace: id.workspace.clone(),
+            change: dine_proto::PolicyChange::Revoke {
+                credential: "anthropic".into(),
+            },
+        },
+    );
+    let r = common::device::send(&key, &f.worker.d, f.keys[1], &revoke).await;
+    assert_eq!(r, Response::Ok, "{}", f.worker.d.log());
+    let rm = f.cp.d.run(&["cred", "rm", "anthropic"], "");
+    assert!(
         rm.status.success(),
-        "{}",
-        String::from_utf8_lossy(&rm.stderr)
+        "{}\n{}",
+        String::from_utf8_lossy(&rm.stderr),
+        f.cp.d.log()
     );
     f.worker.d.crash_and_restart();
     f.write_peers();
-
     let r = f
         .worker
         .d
@@ -210,8 +233,6 @@ async fn a_sandbox_whose_credential_was_removed_while_it_was_stopped_starts_with
         .await;
     assert_eq!(r, Response::Ok, "{}", f.worker.d.log());
     until_state(&f.worker, &id, SandboxState::Running).await;
-    let (ws, _) = f.worker.d.agent(&id).await;
-    assert_eq!(ws.policy.credentials, ["anthropic"]);
     assert!(
         !saved(&f.worker, &id).contains("ANTHROPIC_API_KEY"),
         "{}",
