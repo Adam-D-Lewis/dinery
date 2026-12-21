@@ -59,7 +59,7 @@ impl PreviewHost {
         let listen = listen
             .map(|l| {
                 l.trim().parse().map_err(|_| {
-                    format!("DINE_PREVIEW_LISTEN={l:?} is not an address:port like 192.0.2.10:7437")
+                    format!("DINE_PREVIEW_LISTEN={l:?} is not an address:port like 10.0.2.10:7437")
                 })
             })
             .transpose()?;
@@ -335,13 +335,13 @@ mod tests {
         assert!(PreviewHost::from_env(None, None, None).unwrap().is_none());
         let p = PreviewHost::from_env(
             Some("Preview.Example.net"),
-            Some("192.0.2.10:7437"),
+            Some("10.0.2.10:7437"),
             Some("192.0.2.1, 2001:db8::1"),
         )
         .unwrap()
         .unwrap();
         assert_eq!(p.domain, "preview.example.net");
-        assert_eq!(p.listen.unwrap().to_string(), "192.0.2.10:7437");
+        assert_eq!(p.listen.unwrap().to_string(), "10.0.2.10:7437");
         assert_eq!(p.proxies.len(), 2);
         // A machine the proxy does not reach: its previews come through the fleet.
         let p = PreviewHost::from_env(Some("preview.example.net"), None, None)
@@ -349,14 +349,14 @@ mod tests {
             .unwrap();
         assert!(p.listen.is_none());
         for (d, l, x) in [
-            (None, Some("192.0.2.10:7437"), None),
+            (None, Some("10.0.2.10:7437"), None),
             (None, None, Some("192.0.2.1")),
             (Some("preview.example.net"), None, Some("192.0.2.1")),
             (Some("https://preview.example.net"), None, None),
             (Some("preview.example.net"), Some("7437"), None),
             (
                 Some("preview.example.net"),
-                Some("192.0.2.10:7437"),
+                Some("10.0.2.10:7437"),
                 Some("proxy.example.net"),
             ),
         ] {
