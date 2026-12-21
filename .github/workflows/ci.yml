@@ -142,9 +142,27 @@ jobs:
           echo "$CARGO_AUDIT_SHA256  $tmp/a.tgz" | sha256sum -c -
           tar -xzf "$tmp/a.tgz" -C "$tmp" "$name/cargo-audit"
           mv "$tmp/$name/cargo-audit" "$HOME/.cargo/bin/"
-          cargo audit
-          (cd desktop && cargo audit)
-          (cd crates/dine-net && cargo audit)
+          # A yanked or unsound crate fails the run like a vulnerable one.
+          cargo audit --deny yanked --deny unsound
+          # glib 0.18 (RUSTSEC-2024-0429, VariantStrIter) comes with Tauri's GTK 3 stack, which
+          # has no glib 0.20 release; dine's desktop code never iterates a GVariant string array.
+          (cd desktop && cargo audit --deny yanked --deny unsound --ignore RUSTSEC-2024-0429)
+          (cd crates/dine-net && cargo audit --deny yanked --deny unsound)
+      # A crate or npm package a change adds, published under a week ago, is not
+      # taken yet: a compromised release is most often caught and yanked within days.
+      - name: Dependencies a change adds are a week old
+        if: ${{ !cancelled() && needs.changes.outputs.deps == 'true' }}
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          if [[ -z $BASE || $BASE =~ ^0+$ ]] || ! git fetch -q --depth=1 origin "$BASE"; then
+            echo "::warning::No base commit to compare the lockfiles with: what this change adds was not checked (scripts/lock-age.py)"
+            exit 0
+          fi
+          for lock in Cargo.lock desktop/Cargo.lock crates/dine-net/Cargo.lock web/package-lock.json; do
+            (cd "$(dirname "$lock")" && python3 -I "$GITHUB_WORKSPACE/scripts/lock-age.py" "$(basename "$lock")" 7 --base "$BASE")
+          done
 
   clippy:
     needs: changes

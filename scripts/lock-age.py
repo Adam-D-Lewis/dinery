@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Flag locked crates.io or npm versions published less than N days ago.
 
-Usage: scripts/lock-age.py Cargo.lock|package-lock.json [days=7]
-Results are cached in .dine-dev/lock-age.json since publish dates never change.
+Usage: scripts/lock-age.py Cargo.lock|package-lock.json [days=7] [--base REV]
+With --base, only versions the lockfile did not have at git revision REV are
+checked (CI's dependency check: what a change adds). Results are cached in
+.dine-dev/lock-age.json since publish dates never change.
 """
-import json, os, sys, time, tomllib, urllib.request
+import json, os, subprocess, sys, time, tomllib, urllib.request
 from datetime import datetime, timezone
 
 UA = {"User-Agent": "dine-lock-age (https://github.com/aktech/dinery)"}
@@ -16,15 +18,23 @@ def get(url):
         return json.load(r)
 
 
-def packages(lock):
+def packages(lock, text=None):
+    if text is None:
+        text = open(lock, "rb").read().decode()
     if lock.endswith("Cargo.lock"):
-        for p in tomllib.load(open(lock, "rb"))["package"]:
+        for p in tomllib.loads(text).get("package", []):
             if p.get("source", "").startswith("registry+"):
                 yield "crates", p["name"], p["version"]
     else:
-        for path, p in json.load(open(lock))["packages"].items():
+        for path, p in json.loads(text).get("packages", {}).items():
             if path and "version" in p:
                 yield "npm", path.split("node_modules/")[-1], p["version"]
+
+
+def at_revision(lock, rev):
+    """The lockfile as it was at git revision `rev`; empty if it was not there."""
+    r = subprocess.run(["git", "show", f"{rev}:./{lock}"], capture_output=True, text=True)
+    return r.stdout if r.returncode == 0 else None
 
 
 def published(eco, name, version, cache):
@@ -40,12 +50,23 @@ def published(eco, name, version, cache):
 
 
 def main():
-    lock, days = sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 7
+    args = sys.argv[1:]
+    base = None
+    if "--base" in args:
+        i = args.index("--base")
+        base = args[i + 1]
+        del args[i : i + 2]
+    lock, days = args[0], int(args[1]) if len(args) > 1 else 7
     os.makedirs(os.path.dirname(CACHE), exist_ok=True)
     cache = json.load(open(CACHE)) if os.path.exists(CACHE) else {}
     now, young = datetime.now(timezone.utc), []
     try:
-        for eco, name, version in sorted(set(packages(lock))):
+        todo = set(packages(lock))
+        if base:
+            old = at_revision(lock, base)
+            if old is not None:
+                todo -= set(packages(lock, old))
+        for eco, name, version in sorted(todo):
             age = (now - published(eco, name, version, cache)).days
             if age < days:
                 young.append(f"{name}@{version} ({age}d)")
