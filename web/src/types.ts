@@ -329,6 +329,11 @@ export type Request =
 	| { op: "models" }
 	/** Moves a running agent to another model on its own conversation; `grant` names the credential it needs and the sandbox lacks. */
 	| { op: "set_model"; agent: string; model: string; grant?: string }
+	/** One of the owner's providers, kept with the fleet's Pi models. */
+	| { op: "provider_save"; provider: { id: string; name: string; api: "open_ai" | "anthropic"; base_url: string; env?: string; models: { id: string; name: string }[] } }
+	| { op: "provider_delete"; id: string }
+	/** A provider's GET /models, with the credential holding `env` only when the base URL is on its hosts. */
+	| { op: "provider_models"; base_url: string; env?: string }
 	| { op: "cred_list" }
 	| { op: "github_repos"; credential?: string; refresh?: boolean; name?: string }
 	| { op: "github_feed"; refresh?: boolean }
@@ -549,6 +554,7 @@ export type Response =
 	| { result: "github_pull"; pull: GhPull }
 	| { result: "presets"; presets: PresetInfo[] }
 	| { result: "models"; providers: ProviderInfo[]; default_model?: string | null }
+	| { result: "provider_models"; models: ModelEntry[] }
 	| { result: "resize_plan"; plan: ResizePlan }
 	| { result: "placed"; paths: string[] }
 	| { result: "schedules"; schedules: Schedule[]; runs: Run[]; next: Record<string, number | null> }

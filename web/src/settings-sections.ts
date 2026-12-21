@@ -3,7 +3,7 @@
 // A fleet section is the same everywhere: it is read from the fleet's control
 // plane, with no picker.
 
-export type SectionId = "agent-defaults" | "credentials" | "connectors" | "browser-profiles" | "sandboxes" | "machines" | "users" | "notifications" | "voice" | "appearance";
+export type SectionId = "agent-defaults" | "credentials" | "providers" | "connectors" | "browser-profiles" | "sandboxes" | "machines" | "users" | "notifications" | "voice" | "appearance";
 
 export interface SectionInfo {
 	id: SectionId;
@@ -20,6 +20,7 @@ export interface SectionInfo {
 export const SECTIONS: SectionInfo[] = [
 	{ id: "agent-defaults", label: "Agent defaults", sub: "What every agent gets when it starts: git identity, instructions, skills and memory", perMachine: false, fleet: true, group: "Agents" },
 	{ id: "credentials", label: "Credentials", sub: "Tokens agents can use on every machine. The ones switched on for new agents are used unless you pick others", perMachine: false, fleet: true, group: "Agents" },
+	{ id: "providers", label: "Providers", sub: "Where agents' models come from: the built-in services and your own servers", perMachine: false, fleet: true, group: "Agents" },
 	{ id: "connectors", label: "Connectors", sub: "Accounts at Google and other providers, connected in the browser and kept for the whole fleet", perMachine: false, fleet: true, group: "Agents" },
 	{ id: "browser-profiles", label: "Browser profiles", sub: "Your sign-ins, for the Chrome of the agents you choose", perMachine: false, fleet: true, group: "Agents" },
 	{ id: "sandboxes", label: "Sandboxes", sub: "Network, credentials and mounts of each sandbox", perMachine: true, group: "Infrastructure" },

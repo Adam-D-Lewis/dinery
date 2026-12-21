@@ -3,6 +3,9 @@
 // ?demo=<scenario>. Nothing here touches the network.
 
 import { DEMO_PROVIDERS } from "./demo-models.ts";
+
+/** The demo's providers, as Settings > Providers changes them. */
+let demoProviders = [...DEMO_PROVIDERS];
 import { demoSsh, demoSshKeys } from "./demo-ssh.ts";
 import { DEMO_FACE } from "./demo-avatar.ts";
 import { showDemoOwners } from "./demo-orgs.ts";
@@ -1128,7 +1131,19 @@ export class DemoDine {
 				return { result: "presets", presets: PRESETS.map(({ version: _, ...p }) => (na === "notready" && NOT_READY[p.id] ? { ...p, ready: false, not_ready: NOT_READY[p.id] } : p)) };
 			case "models":
 				// Each provider's credentials are the demo's own that hold its key, as a machine works them out.
-				return { result: "models", providers: DEMO_PROVIDERS.map((p) => ({ ...p, credentials: this.creds().filter((c) => !!p.env && (c.env === p.env || (p.id === "anthropic" && c.env === "CLAUDE_CODE_OAUTH_TOKEN"))).map((c) => c.name) })), default_model: "homelab/homelab-gpu" };
+				return { result: "models", providers: demoProviders.map((p) => ({ ...p, credentials: this.creds().filter((c) => !!p.env && (c.env === p.env || (p.id === "anthropic" && c.env === "CLAUDE_CODE_OAUTH_TOKEN"))).map((c) => c.name) })), default_model: "homelab/homelab-gpu" };
+			case "provider_save": {
+				const d = req.provider;
+				const was = demoProviders.find((p) => p.id === d.id);
+				const next = { id: d.id, name: d.name || d.id, api: d.api, base_url: d.base_url, env: d.env ?? null, credentials: [], source: was?.source ?? ("added" as const), harnesses: ["pi"], models: d.models };
+				demoProviders = was ? demoProviders.map((p) => (p.id === d.id ? next : p)) : [...demoProviders, next];
+				return { result: "machine_settings", settings: { lan_hosts: [] } } as Response;
+			}
+			case "provider_delete":
+				demoProviders = demoProviders.filter((p) => p.id !== req.id || p.source === "builtin");
+				return { result: "machine_settings", settings: { lan_hosts: [] } } as Response;
+			case "provider_models":
+				return { result: "provider_models", models: [{ id: "gpu-big", name: "gpu-big" }, { id: "gpu-small", name: "gpu-small" }] };
 			case "set_model": {
 				const a = this.states.get(m.id)?.workspaces.flatMap((w) => w.agents).find((x) => x.id === req.agent);
 				if (!a) return { result: "error", message: "no such agent" };

@@ -128,3 +128,15 @@ html.term-full .cbx-pop {
 .cbx-opt[aria-disabled="true"]:has(.cbx-lead) .cbx-label {
 	opacity: 0.5;
 }
+
+/* Settings > Providers: a provider's mark sits on the row's mark tile, like a credential's face. */
+.provider-mark {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	color: var(--ink-2);
+}
+
+.providers-note {
+	padding: 0 var(--s4) var(--s3);
+}

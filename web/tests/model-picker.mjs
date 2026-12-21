@@ -119,6 +119,22 @@ for (const v of variants) {
 		await p.waitForTimeout(600);
 		check(v, (await sw.locator(".mark-anthropic").count()) === 1 && (v.phone || /Sonnet/.test(await sw.innerText())), "after Move the header shows the new model (its mark, and its name where the line has room)");
 	} else check(v, false, "the agent's header has a model switch");
+	// Settings > Providers: the hand-made provider listed as it is; one added from the form joins the list.
+	await p.evaluate(() => dispatchEvent(new CustomEvent("dine:go", { detail: { view: { name: "config", section: "providers" }, replace: false } })));
+	await p.waitForTimeout(600);
+	check(v, /from Pi models\.json/.test(await p.locator(".content").innerText()), "the hand-made provider is listed, saying where it comes from");
+	await p.screenshot({ path: `${out}/${v.name}-providers.png`, fullPage: true });
+	await p.getByRole("button", { name: "Add provider" }).click();
+	await p.locator("#prov-id").fill("lab");
+	await p.locator("#prov-url").fill("https://llm.lan.example.com/v1");
+	await p.getByRole("button", { name: "Fetch from its /models" }).click();
+	await p.waitForTimeout(300);
+	check(v, /gpu-big/.test(await p.locator("#prov-models").inputValue()), "Fetch fills in the provider's models");
+	await p.screenshot({ path: `${out}/${v.name}-provider-form.png`, fullPage: true });
+	await p.locator(".panel .btn-primary", { hasText: "Save" }).click();
+	await p.waitForTimeout(500);
+	check(v, (await p.locator(".srow", { hasText: "lab" }).count()) >= 1, "a saved provider joins the list");
+	if (await p.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)) check(v, false, "Providers scrolls sideways");
 	await ctx.close();
 }
 await browser.close();

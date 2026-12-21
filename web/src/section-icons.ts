@@ -7,6 +7,7 @@ import { Icon } from "./ui";
 export const SECTION_ICON: Record<SectionId, (p: { size?: number }) => JSX.Element> = {
 	"agent-defaults": Icon.bot,
 	credentials: Icon.key,
+	providers: Icon.cpu,
 	connectors: Icon.plug,
 	"browser-profiles": Icon.globe,
 	sandboxes: Icon.box,

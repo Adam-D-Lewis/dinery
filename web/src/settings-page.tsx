@@ -3,6 +3,7 @@
 // sections while Settings is open (SettingsSideNav; on a phone, its menu), and the page shows one section.
 // A per-machine section picks its machine at the top.
 
+import { Providers } from "./providers";
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { Dine, MachineState } from "./dine";
@@ -101,10 +102,10 @@ function SectionBody({ dine, s, machine, file, off, channel }: { dine: Dine; s: 
 	// A section whose main actions sit beside its title (Add credential; Import and New Chrome profile) draws the head
 	// itself, given this one.
 	const withActions = (action: ComponentChildren) => <SectionHead s={s} action={action} />;
-	if ((s.id === "credentials" || s.id === "browser-profiles") && m?.link === "online")
+	if ((s.id === "credentials" || s.id === "browser-profiles" || s.id === "providers") && m?.link === "online")
 		return (
 			<main class="content settings-page set-section">
-				{s.id === "credentials" ? <MyCredentials key={m.machine.id} dine={dine} machine={m.machine} head={withActions} /> : <BrowserProfiles key={m.machine.id} dine={dine} machine={m.machine} head={withActions} />}
+				{s.id === "credentials" ? <MyCredentials key={m.machine.id} dine={dine} machine={m.machine} head={withActions} /> : s.id === "providers" ? <Providers key={m.machine.id} dine={dine} machine={m.machine} head={withActions} /> : <BrowserProfiles key={m.machine.id} dine={dine} machine={m.machine} head={withActions} />}
 			</main>
 		);
 	return (
