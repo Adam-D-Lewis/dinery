@@ -1,8 +1,11 @@
 # dine's own relay: iroh-relay with access limited to the fleet.
 # Written by `dine relay enable`; run it again to change it. See docs/relay.md.
 
-# Port 80 serves only iroh's captive-portal probe; the relay itself is on 443.
-http_bind_addr = "[::]:80"
+# iroh-relay always runs a plain HTTP server for iroh's captive-portal
+# probe. It stays on loopback: TCP 80 is closed to the internet, and iroh
+# treats a probe that cannot connect as no answer (it changes nothing).
+# The relay itself is on 443. See docs/design/exposure.md.
+http_bind_addr = "127.0.0.1:0"
 # QUIC address discovery: iroh endpoints learn their public address here,
 # which lets machines behind NAT connect directly.
 enable_quic_addr_discovery = true
@@ -27,10 +30,8 @@ url = "http://127.0.0.1:@PORT@/relay-access"
 
 # Per client: 4 MiB/s steady with 16 MiB bursts is room for terminals,
 # previews and file drops, and keeps one key from filling the link.
-[limits]
-accept_conn_limit = 20.0
-accept_conn_burst = 100
-
+# (iroh-relay 1.4.1 reads but does not apply accept_conn_limit, so none is
+# set: only members get on at all.)
 [limits.client.rx]
 bytes_per_second = 4194304
 max_burst_bytes = 16777216

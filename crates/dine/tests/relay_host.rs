@@ -613,3 +613,151 @@ fn enable_asks_sudo_for_the_port_permission_itself() {
         h.calls()
     );
 }
+
+/// The config `dine relay enable` writes, run by the real iroh-relay dine
+/// pins, on a host whose public address is 203.0.113.1, looked at from
+/// 198.51.100.7 on the internet: TCP 443 is the only port that answers
+/// (no plain HTTP on 80, no counters on 9090), UDP 7842 is its only other
+/// socket (QUIC address discovery), only TLS 1.2 and newer is spoken,
+/// and over HTTPS no counters or debug pages are served. The only change
+/// made to the config is the certificate: one made here instead of Let's
+/// Encrypt's, which needs the internet.
+#[test]
+fn the_relay_answers_the_internet_only_on_443_and_quic() {
+    const HERE: &str = "203.0.113.1";
+    const STRANGER: &str = "198.51.100.7";
+    if !common::netns::enter(
+        "relay_host::the_relay_answers_the_internet_only_on_443_and_quic",
+        &[HERE, STRANGER],
+    ) {
+        return;
+    }
+    let h = Host::new();
+    let home = h.dir.join("home");
+    h.ok(&home, ENABLE);
+    let dir = home.join("data/relay");
+    let config = h
+        .read(&dir.join("iroh-relay.toml"))
+        .replace("cert_mode = \"LetsEncrypt\"", "cert_mode = \"Manual\"");
+    std::fs::write(dir.join("iroh-relay.toml"), &config).unwrap();
+    let certs = dir.join("certs");
+    let made = Command::new("openssl")
+        .args([
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-nodes",
+            "-days",
+            "1",
+        ])
+        .args([
+            "-subj",
+            "/CN=relay.example.com",
+            "-addext",
+            "subjectAltName=DNS:relay.example.com",
+        ])
+        .arg("-keyout")
+        .arg(certs.join("default.key"))
+        .arg("-out")
+        .arg(certs.join("default.crt"))
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let mut relay = Command::new(common::relay::relay_bin())
+        .arg("--config-path")
+        .arg(dir.join("iroh-relay.toml"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::fs::File::create(h.dir.join("relay.log")).unwrap())
+        .spawn()
+        .unwrap();
+    struct Kill<'a>(&'a mut std::process::Child);
+    impl Drop for Kill<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+        }
+    }
+    let pid = relay.id();
+    let _kill = Kill(&mut relay);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let connects = |port: u16| {
+        rt.block_on(async {
+            let s = tokio::net::TcpSocket::new_v4().unwrap();
+            s.bind(std::net::SocketAddr::new(STRANGER.parse().unwrap(), 0))
+                .unwrap();
+            let to = std::net::SocketAddr::new(HERE.parse().unwrap(), port);
+            matches!(
+                tokio::time::timeout(std::time::Duration::from_secs(2), s.connect(to)).await,
+                Ok(Ok(_))
+            )
+        })
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !connects(443) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the relay did not start:\n{}",
+            std::fs::read_to_string(h.dir.join("relay.log")).unwrap_or_default()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let open: Vec<u16> = (1..=u16::MAX).filter(|p| connects(*p)).collect();
+    assert_eq!(open, [443], "TCP ports open to the internet");
+
+    // Its UDP sockets: QUIC address discovery on 7842 only.
+    let udp = common::udp_ports(pid);
+    assert_eq!(udp, [7842], "UDP ports");
+
+    let curl = |args: &[&str]| -> String {
+        let out = Command::new("curl")
+            .args(["-sk", "--max-time", "5", "--interface", STRANGER])
+            .args(["--resolve", &format!("relay.example.com:443:{HERE}")])
+            .args(args)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    for (path, want) in [
+        ("/healthz", "200"),
+        ("/metrics", "404"),
+        ("/debug", "404"),
+        ("/debug/pprof", "404"),
+    ] {
+        let got = curl(&[
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+            &format!("https://relay.example.com{path}"),
+        ]);
+        assert_eq!(got, want, "{path}");
+    }
+    let tls = |v: &str| {
+        Command::new("openssl")
+            .args([
+                "s_client",
+                v,
+                "-connect",
+                &format!("{HERE}:443"),
+                "-servername",
+                "relay.example.com",
+            ])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(tls("-tls1_3"), "TLS 1.3");
+    assert!(!tls("-tls1_1"), "TLS 1.1 was spoken");
+    assert!(!tls("-tls1"), "TLS 1.0 was spoken");
+}

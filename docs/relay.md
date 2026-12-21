@@ -18,7 +18,7 @@ By default, machines and devices reach each other through the public iroh relays
 ## Steps
 
 1. At your DNS provider, add an `A` record (and `AAAA` for IPv6) for `relay.example.com` with the machine's public address.
-2. Open these ports to the machine (in its firewall, and the cloud's security group if it has one): TCP 443, TCP 80, UDP 7842, and TCP 7843 if you will connect AWS accounts.
+2. Open these ports to the machine (in its firewall, and the cloud's security group if it has one): TCP 443 and UDP 7842, and TCP 7843 only if you will connect AWS accounts. Keep everything else closed; the relay answers nothing else.
 3. On that machine, install and start the relay:
 
    ```sh
@@ -69,7 +69,6 @@ It may use the relay for that long; if it is not a member by then, it is dropped
 | Port | For |
 | --- | --- |
 | TCP 443 | The relay, and Let's Encrypt's certificate check |
-| TCP 80 | iroh's captive-portal probe |
 | UDP 7842 | Address discovery, so machines behind NAT can connect directly |
 | TCP 7843 | Connect AWS's callback |
 | TCP 7436 on 127.0.0.1 | `dined`'s access check, on a port systemd holds (`dine-relay-access.socket`) so no other local user can take it while `dined` restarts. Never open it. |

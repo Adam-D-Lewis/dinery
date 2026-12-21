@@ -741,7 +741,7 @@ pub async fn check(paths: &Paths) -> anyhow::Result<bool> {
                 Err(e) => format!("{e:#}"),
             },
             &format!(
-                "open TCP 443 and 80 to this host (Let's Encrypt checks 443); its log: journalctl --user -u {UNIT}"
+                "open TCP 443 to this host (Let's Encrypt checks 443); its log: journalctl --user -u {UNIT}"
             ),
         );
     }
