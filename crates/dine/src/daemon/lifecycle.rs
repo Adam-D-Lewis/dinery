@@ -303,6 +303,12 @@ impl Daemon {
                     crate::models::check_harness(p, h, m)?;
                 }
                 if let Some(c) = crate::models::credential_for(p, m, &credentials, &mine)? {
+                    // An agent's own child gets the defaults only; anything
+                    // more takes the owner's yes (docs/design/orchestrator.md).
+                    anyhow::ensure!(
+                        parent.is_none(),
+                        "{m} needs credential {c}, which an agent started from a sandbox does not get on its own: ask the owner to start it (dine ask)"
+                    );
                     notes.push(format!("{m} uses credential {c}."));
                     credentials.push(c);
                 }
@@ -2037,6 +2043,9 @@ async fn write_files(
     Ok(())
 }
 
+/// The most of a sandbox's Pi models.json dined reads.
+const MAX_PI_MODELS: usize = 256 * 1024;
+
 /// Adds to the sandbox's Pi models.json the providers its Pi agents' models
 /// need (`models::pi_models_merge`), keeping everything already there.
 async fn merge_pi_models(msb: &Backend, w: &Workspace) -> anyhow::Result<()> {
@@ -2050,14 +2059,26 @@ async fn merge_pi_models(msb: &Backend, w: &Workspace) -> anyhow::Result<()> {
         return Ok(());
     }
     let name = w.id.sandbox_name();
+    // The sandbox owns the file: only a regular file, only so much of it,
+    // and not for long, so a pipe or a huge file there holds nothing up.
     let path = ".pi/agent/models.json";
-    let read = r#"f="$HOME/$1"; [ ! -e "$f" ] || cat "$f""#;
+    let read = r#"f="$HOME/$1"; [ ! -f "$f" ] || head -c 262145 "$f""#;
     let now = msb
-        .exec(&name, As::Agent, &["sh", "-c", read, "sh", path])
+        .exec_limited(
+            &name,
+            As::Agent,
+            &["sh", "-c", read, "sh", path],
+            Some(std::time::Duration::from_secs(10)),
+        )
         .await?;
+    if now.len() > MAX_PI_MODELS {
+        tracing::warn!("{name}: its Pi models.json is over 256 KiB; left as it is");
+        return Ok(());
+    }
     let now = Some(now.as_str()).filter(|t| !t.trim().is_empty());
     if let Some(new) = crate::models::pi_models_merge(now, &models) {
-        let write = r#"f="$HOME/$1"; mkdir -p "${f%/*}" && cat > "$f.dine" && mv "$f.dine" "$f""#;
+        // A new file of its own, so nothing the sandbox put there is written into.
+        let write = r#"f="$HOME/$1"; mkdir -p "${f%/*}" && t=$(mktemp "${f%/*}/.models.XXXXXX") && cat > "$t" && mv "$t" "$f""#;
         msb.exec_input(
             &name,
             As::Agent,

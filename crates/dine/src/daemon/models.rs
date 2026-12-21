@@ -59,19 +59,25 @@ impl Daemon {
         }
         match needed {
             Some(c) => {
-                self.set_agent_model(agent, model);
+                // Saved first, so the restart the grant brings starts it on the
+                // new model; put back when the grant is refused.
+                let before = a.model.clone();
+                self.set_agent_model(agent, Some(model));
                 let change = dine_proto::PolicyChange::Grant { credential: c };
-                self.update_policy_as(p, &agent.workspace, change).await?;
+                if let Err(e) = self.update_policy_as(p, &agent.workspace, change).await {
+                    self.set_agent_model(agent, before.as_deref());
+                    return Err(e);
+                }
             }
             None => self.relaunch_on_model(agent, model).await?,
         }
         Ok(Response::Ok)
     }
 
-    fn set_agent_model(&self, agent: &dine_proto::AgentId, model: &str) {
+    fn set_agent_model(&self, agent: &dine_proto::AgentId, model: Option<&str>) {
         self.update(&agent.workspace, |w| {
             if let Some(a) = w.agents.iter_mut().find(|a| a.index == agent.index) {
-                a.model = Some(model.to_owned());
+                a.model = model.map(str::to_owned);
             }
         });
     }

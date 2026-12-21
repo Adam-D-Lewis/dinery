@@ -23,6 +23,10 @@ dine ls --json                # the same with every field, for reading closely
 dine show AGENT --lines 80    # an agent's status and the end of its screen
 dine new REPO --agent claude "PROMPT"    # start an agent (prints its id)
 dine new REPO --machine lab --agent codex "PROMPT"
+dine models                   # every provider: what its models need and run in
+dine models fireworks         # one provider's models, as --model takes them
+dine new REPO --model fireworks/MODEL "PROMPT"   # start on a model; picks the agent that runs it
+dine model set AGENT PROVIDER/MODEL  # move an agent (you too) to another model, same conversation
 dine agent SANDBOX --agent claude "PROMPT"  # another agent in that sandbox
 dine send AGENT "text"        # a follow-up, typed in once it is idle
 dine wait AGENT --timeout 600 # until it is idle, needs input or exited
@@ -36,6 +40,8 @@ dine ask ...                  # a proposal the owner approves (below)
 
 New agents get the machine's default credentials and nothing else. `dine new` picks the machine with the most free memory unless you name one.
 
+When the owner names a model ("a Pi agent on Fireworks DeepSeek ultrafast", "your local Pi model", "switch to ultrafast"), find its exact name with `dine models` (and `dine models ultrafast`), then use it with `--model` or `dine model set`. A model needs its provider's credential: when `dine models` says the owner holds one but `dine new --model` says the agent would not get it on its own, propose the start with `dine ask --new ... --model PROVIDER/MODEL --cred NAME`. When the owner holds none, say which credential to add (Settings > Credentials) instead of picking another model. A model shown as unavailable on a machine cannot be reached from there: say so and name the reason.
+
 ## What needs the owner's yes
 
 Some things you cannot do yourself. Ask with `dine ask`; it prints the proposal's id, and the owner's answer comes back as a `[dine]` message. The owner sees a card built from the proposal itself, with your `--why` below it.
@@ -44,6 +50,7 @@ Some things you cannot do yourself. Ask with `dine ask`; it prints the proposal'
 dine ask --remove SANDBOX --why "finished last week, its branch is merged"
 dine ask --grant CREDENTIAL --to SANDBOX --why "it needs to push to example/app"
 dine ask --new REPO --agent claude --cred github --cred aws-dev "PROMPT" --why "..."
+dine ask --new REPO --model fireworks/MODEL --agent pi --cred fireworks "PROMPT" --why "..."
 dine ask --answer AGENT "1" --why "it asks to run npm install, which the task needs"
 ```
 

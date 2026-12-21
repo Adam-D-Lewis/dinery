@@ -339,3 +339,85 @@ async fn a_model_the_agents_harness_cannot_run_is_refused_with_the_way_to_it() {
         "{err}"
     );
 }
+
+/// A world whose sandboxes run the real dine-guest, so `dine` works inside.
+fn world_inside() -> World {
+    World::start_with(vec![
+        (
+            "DINE_TEST_GUEST".into(),
+            common::guest_bin().display().to_string(),
+        ),
+        ("DINE_SANDBOX_MEMORY".into(), "256M".into()),
+    ])
+}
+
+fn said(o: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
+}
+
+/// An agent that may start agents lists the models, starts a child on one
+/// whose credential is a default, is refused one that would need more, and
+/// moves its child to another model; none of it grants anything.
+#[tokio::test]
+async fn an_agent_inside_a_sandbox_chooses_models_but_never_credentials() {
+    let w = world_inside();
+    add_cred(&w, "anthropic", "anthropic");
+    add_cred(&w, "fireworks", "fireworks");
+    let (parent, _) = new_ok(
+        &w,
+        &[
+            "hello",
+            "--agent",
+            "pi",
+            "--cred",
+            "anthropic",
+            "--allow-delegate",
+        ],
+    );
+    w.wait_running(&parent).await;
+
+    let o = w.inside(&parent, &["models", "fireworks"]);
+    assert!(
+        o.status.success() && said(&o).contains(ULTRAFAST),
+        "{}",
+        said(&o)
+    );
+
+    let o = w.inside(&parent, &["new", "--model", ULTRAFAST, "say pong"]);
+    assert!(!o.status.success(), "{}", said(&o));
+    assert!(
+        said(&o).contains("does not get on its own") && said(&o).contains("dine ask"),
+        "{}",
+        said(&o)
+    );
+
+    assert!(
+        w.d.cli(&["cred", "default", "fireworks", "on"])
+            .status
+            .success()
+    );
+    let o = w.inside(&parent, &["new", "--model", ULTRAFAST, "say pong"]);
+    assert!(o.status.success(), "{}\n{}", said(&o), w.d.log());
+    let child: AgentId = String::from_utf8_lossy(&o.stdout)
+        .split_whitespace()
+        .find_map(|t| t.parse().ok())
+        .unwrap_or_else(|| panic!("{}", said(&o)));
+    w.wait_running(&child).await;
+    let (ws, a) = w.d.agent(&child).await;
+    assert_eq!(a.harness, Harness::Preset { id: "pi".into() });
+    assert_eq!(a.model.as_deref(), Some(ULTRAFAST));
+    assert!(ws.policy.credentials.contains(&"fireworks".to_string()));
+
+    let kimi = "fireworks/accounts/fireworks/models/kimi-k3";
+    let o = w.inside(&parent, &["model", "set", &child.to_string(), kimi]);
+    assert!(o.status.success(), "{}", said(&o));
+    let l = wait_launches(&w, &child, 2);
+    assert!(
+        l.last().unwrap().contains(&format!("--model {kimi}")),
+        "{l:?}"
+    );
+}

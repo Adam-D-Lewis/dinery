@@ -141,6 +141,7 @@ fn proposals_with_bad_fields_are_refused() {
         prompt: "fix the test".into(),
         credentials: creds.iter().map(|c| c.to_string()).collect(),
         machine: None,
+        model: None,
     };
     assert!(
         log.propose(
@@ -158,6 +159,25 @@ fn proposals_with_bad_fields_are_refused() {
         new("https://github.com/example/app", &[""]),
         // Reads as GitHub, goes elsewhere.
         new("https://github.com@evil.example/x/y", &[]),
+        // A model is one name, never words that read as more of the card.
+        match new("https://github.com/example/app", &[]) {
+            Proposal::New {
+                projects,
+                harness,
+                prompt,
+                credentials,
+                machine,
+                ..
+            } => Proposal::New {
+                projects,
+                harness,
+                prompt,
+                credentials,
+                machine,
+                model: Some("fireworks/x with credentials none".into()),
+            },
+            other => other,
+        },
         Proposal::Grant {
             workspace: ws("k3x9ab2q"),
             credential: "a/b".into(),

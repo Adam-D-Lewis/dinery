@@ -40,7 +40,18 @@ pub enum SandboxRequest {
         /// started the child.
         #[serde(default)]
         from: Option<String>,
+        /// The model it starts on, `provider/model` (docs/design/models.md).
+        /// Only a model whose credential is among the defaults: anything
+        /// more takes the owner's yes (`Ask`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
+    /// The fleet's model catalogue, with the owner's credentials that fit
+    /// each provider. Replies `Models`.
+    Models,
+    /// Moves an agent of the asking sandbox, or one it started, to another
+    /// model on its own conversation. Never grants a credential. Replies `Ok`.
+    SetModel { agent: AgentId, model: String },
     /// The asking sandbox and its children on every machine. Replies `Delegates`.
     List,
     /// Another agent in the asking sandbox or one of its children. Replies `Created`.

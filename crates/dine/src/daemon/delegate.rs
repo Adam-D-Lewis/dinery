@@ -162,6 +162,7 @@ impl Daemon {
             SandboxRequest::Show { agent, .. }
             | SandboxRequest::Send { agent, .. }
             | SandboxRequest::StopAgent { agent }
+            | SandboxRequest::SetModel { agent, .. }
             | SandboxRequest::Interrupt { agent } => Some(agent.workspace.clone()),
             SandboxRequest::Pause { workspace }
             | SandboxRequest::Stop { workspace }
@@ -169,6 +170,7 @@ impl Daemon {
             SandboxRequest::Say { .. }
             | SandboxRequest::Ask { .. }
             | SandboxRequest::New { .. }
+            | SandboxRequest::Models
             | SandboxRequest::List
             | SandboxRequest::Notify { .. }
             | SandboxRequest::ArtifactPublish { .. }
@@ -237,15 +239,28 @@ impl Daemon {
                 agent,
                 machine,
                 from,
+                model,
             } => {
                 if !origin {
                     // The caller's machine counted its children; the depth
                     // is checked again here all the same.
                     child_of(caller, 0).map_err(anyhow::Error::msg)?;
-                    return self.new_child(caller, projects, agent, from).await;
+                    return self.new_child(caller, projects, agent, from, model).await;
                 }
-                self.new_child_anywhere(caller, projects, agent, machine, from)
+                self.new_child_anywhere(caller, projects, agent, machine, from, model)
                     .await
+            }
+            SandboxRequest::Models => {
+                let who = self
+                    .acting_as(caller.owner.as_deref())
+                    .map_err(anyhow::Error::msg)?;
+                self.models(&who).await
+            }
+            SandboxRequest::SetModel { agent, model } => {
+                let who = self
+                    .acting_as(caller.owner.as_deref())
+                    .map_err(anyhow::Error::msg)?;
+                self.set_model(&who, &agent, &model, None).await
             }
             SandboxRequest::List => {
                 let delegates = match origin {
@@ -445,6 +460,7 @@ impl Daemon {
         agent: AgentSpec,
         machine: Option<String>,
         from: Option<String>,
+        model: Option<String>,
     ) -> anyhow::Result<Response> {
         child_of(caller, 0).map_err(anyhow::Error::msg)?;
         // One new child at a time per sandbox, so two at once cannot both
@@ -471,13 +487,14 @@ impl Daemon {
             None => self.roomiest_machine(),
         };
         if target.id == me {
-            return self.new_child(caller, projects, agent, from).await;
+            return self.new_child(caller, projects, agent, from, model).await;
         }
         let req = SandboxRequest::New {
             projects,
             agent,
             machine: None,
             from,
+            model,
         };
         self.ask_machine(&target, caller, req).await
     }
@@ -511,6 +528,7 @@ impl Daemon {
         projects: Vec<ProjectSource>,
         agent: AgentSpec,
         from: Option<String>,
+        model: Option<String>,
     ) -> anyhow::Result<Response> {
         let child = child_of(caller, 0).map_err(anyhow::Error::msg)?;
         // The asking agent, when the sandbox says which and it is its own.
@@ -543,6 +561,7 @@ impl Daemon {
                 proof: Some(dine_proto::control::GrantProof::Delegated {
                     parent: caller.workspace.clone(),
                 }),
+                model: model.filter(|m| !m.trim().is_empty()),
                 ..Default::default()
             },
         )?;

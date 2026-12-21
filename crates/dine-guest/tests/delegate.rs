@@ -145,6 +145,7 @@ fn new_asks_for_a_child_with_the_repos_agent_machine_and_prompt_and_prints_its_i
             },
             machine: Some("lab".into()),
             from: Some("parent01.1".into()),
+            model: None,
         }]
     );
 }
@@ -1028,6 +1029,7 @@ fn ask_proposes_a_typed_request_and_prints_its_id() {
                 prompt: "fix the login form".into(),
                 credentials: vec!["github".into(), "aws-dev".into()],
                 machine: Some("lab".into()),
+                model: None,
             },
             why: String::new(),
         }]

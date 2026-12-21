@@ -10,9 +10,16 @@ use std::time::{Duration, Instant};
 
 pub const USAGE: &str = "dine inside a sandbox: delegate work to agents in new sandboxes.
 
-  dine new [REPO...] [--agent claude] [--machine ID|NAME] \"prompt\"
+  dine new [REPO...] [--agent claude] [--model PROVIDER/MODEL] [--machine ID|NAME] \"prompt\"
         start an agent in a new sandbox (the machine with the most free
-        memory unless --machine); prints its id
+        memory unless --machine); prints its id. --model starts it on that
+        model, only if its credential is one of the owner's defaults
+  dine models [FILTER]       the models agents can run, by provider, with the
+                             credential each needs (FILTER: a provider or part
+                             of a model's name lists those models)
+  dine model set AGENT PROVIDER/MODEL
+                             move this sandbox's agent, or one it started, to
+                             another model, keeping its conversation
   dine ls                    this sandbox and the sandboxes it started
   dine show AGENT [--lines N] an agent's status and the end of its terminal
   dine wait AGENT [--timeout SECS]
@@ -37,7 +44,7 @@ Only your owner's orchestrator (docs/design/orchestrator.md):
   dine ls [--json]           every sandbox of your owner, on every machine
   dine say \"text\"            a message in your owner's chat (- reads stdin)
   dine ask --remove SANDBOX | --grant CRED --to SANDBOX
-          | --new [REPO...] [--agent A] [--cred C]... [--machine M] \"prompt\"
+          | --new [REPO...] [--agent A] [--model P/M] [--cred C]... [--machine M] \"prompt\"
           | --answer AGENT \"text\"   [--why \"reason\"]
                              ask the owner to approve it in the chat; prints
                              its id, and the owner's answer comes as a message
@@ -68,14 +75,23 @@ fn run(args: &[&str]) -> Result<ExitCode, String> {
     let mut a = Args::parse(rest)?;
     match *cmd {
         "new" => {
-            let harness = Harness::from_cli(&a.take("--agent")?.unwrap_or("claude".into()));
+            let agent = a.take("--agent")?;
             let machine = a.take("--machine")?;
+            let model = a.take("--model")?;
+            // With a model and no agent: the agent that runs that model.
+            let agent = match (agent, &model) {
+                (Some(a), _) => a,
+                (None, Some(m)) => harness_for(m)?,
+                (None, None) => "claude".into(),
+            };
+            let harness = Harness::from_cli(&agent);
             let (projects, prompt) = split_new_args(a.rest);
             let req = SandboxRequest::New {
                 projects,
                 agent: AgentSpec { harness, prompt },
                 machine,
                 from: std::env::var("DINE_SESSION").ok(),
+                model,
             };
             created(ask(&req)?)
         }
@@ -209,6 +225,24 @@ fn run(args: &[&str]) -> Result<ExitCode, String> {
                 _ => SandboxRequest::Interrupt { agent },
             })?)
         }
+        "models" => models(a),
+        "model" => match a.rest.as_slice() {
+            [set, agent, model] if set == "set" => {
+                let agent: AgentId = agent.parse().map_err(|e| format!("{e}"))?;
+                let req = SandboxRequest::SetModel {
+                    agent: agent.clone(),
+                    model: model.clone(),
+                };
+                match ask(&req)? {
+                    Response::Ok => {
+                        println!("{agent} restarts on {model}, in the same conversation");
+                        Ok(ExitCode::SUCCESS)
+                    }
+                    other => unexpected(other),
+                }
+            }
+            _ => Err("usage: dine model set AGENT provider/model".into()),
+        },
         "artifact" => artifact(a),
         "call" => call(a),
         "help" | "--help" | "-h" => {
@@ -217,6 +251,83 @@ fn run(args: &[&str]) -> Result<ExitCode, String> {
         }
         other => Err(format!("unknown command {other:?}\n\n{USAGE}")),
     }
+}
+
+/// The harness that runs `model` first, from the catalogue.
+fn harness_for(model: &str) -> Result<String, String> {
+    let Some((provider, _)) = dine_proto::models::split(model) else {
+        return Err(format!(
+            "{model} names no provider: give provider/model (see dine models), or choose the agent with --agent"
+        ));
+    };
+    let Response::Models { providers, .. } = ask(&SandboxRequest::Models)? else {
+        return Err("unexpected answer to models".into());
+    };
+    providers
+        .iter()
+        .find(|p| p.id == provider)
+        .and_then(|p| p.harnesses.first().cloned())
+        .ok_or_else(|| {
+            format!("no provider {provider} (see dine models), or choose the agent with --agent")
+        })
+}
+
+/// `dine models [FILTER]`: each provider, what its models need and run in,
+/// and with a filter (a provider, or part of a model's name) the models as
+/// `dine new --model` takes them.
+fn models(a: Args) -> Result<ExitCode, String> {
+    let filter = a.rest.first().map(|f| f.to_lowercase());
+    let Response::Models {
+        providers,
+        default_model,
+    } = ask(&SandboxRequest::Models)?
+    else {
+        return Err("unexpected answer to models".into());
+    };
+    for p in &providers {
+        let whole = filter.as_deref().is_none_or(|f| p.id == f);
+        let shown: Vec<_> = p
+            .models
+            .iter()
+            .filter(|m| {
+                whole
+                    || filter
+                        .as_deref()
+                        .is_some_and(|f| m.id.to_lowercase().contains(f))
+            })
+            .collect();
+        if shown.is_empty() && !whole {
+            continue;
+        }
+        let needs = match (&p.env, p.credentials.as_slice()) {
+            (None, _) => "no key needed".to_owned(),
+            (Some(env), []) => format!("no credential holding {env}"),
+            (Some(_), names) => format!("credential {}", names.join(" or ")),
+        };
+        println!(
+            "{} ({}): {needs}; runs in {}",
+            p.name,
+            p.id,
+            p.harnesses.join(", ")
+        );
+        if let Some(why) = &p.unavailable {
+            println!("  unavailable: {why}");
+        }
+        match filter {
+            None => println!(
+                "  {} models; `dine models {}` lists them",
+                p.models.len(),
+                p.id
+            ),
+            Some(_) => shown
+                .iter()
+                .for_each(|m| println!("  {}/{}  {}", p.id, m.id, m.name)),
+        }
+    }
+    if let Some(d) = default_model {
+        println!("Default for Pi: {d}");
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Flags with a value, switches, and the other arguments in order.
@@ -241,7 +352,7 @@ impl Args {
                 }
                 "--agent" | "-a" | "--machine" | "--lines" | "--timeout" | "--title" | "--to"
                 | "--business" | "--for" | "--source" | "--why" | "--cred" | "--remove"
-                | "--grant" | "--answer" => {
+                | "--grant" | "--answer" | "--model" => {
                     let v = it.next().ok_or_else(|| format!("{a} needs a value"))?;
                     let name = if *a == "-a" { "--agent" } else { a };
                     flags.push((name.to_owned(), v.to_string()));
@@ -482,6 +593,7 @@ fn propose(mut a: Args) -> Result<ExitCode, String> {
         let harness = Harness::from_cli(&a.take("--agent")?.unwrap_or("claude".into()));
         let credentials = a.take_all("--cred");
         let machine = a.take("--machine")?;
+        let model = a.take("--model")?;
         let (projects, prompt) = split_new_args(std::mem::take(&mut a.rest));
         Proposal::New {
             projects,
@@ -489,6 +601,7 @@ fn propose(mut a: Args) -> Result<ExitCode, String> {
             prompt: prompt.ok_or(ASK_USAGE)?,
             credentials,
             machine,
+            model,
         }
     };
     match ask(&SandboxRequest::Ask { proposal, why })? {

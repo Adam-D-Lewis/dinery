@@ -213,11 +213,10 @@ pub fn catalogue(pi_models: Option<&str>, creds: &[Credential]) -> Vec<ProviderI
         let env = key_env(e.get("apiKey").and_then(Value::as_str));
         if let Some(p) = out.iter_mut().find(|p| p.id == id) {
             p.source = ProviderSource::PiModels;
+            // The key stays the provider's own: a hand-made entry cannot
+            // make a built-in provider take another credential.
             if let Some(b) = base {
                 p.base_url = b;
-            }
-            if env.is_some() {
-                p.env = env;
             }
             for m in models.into_iter().rev() {
                 p.models.retain(|x| x.id != m.id);
@@ -461,6 +460,16 @@ mod tests {
             pi_models_for(Some(fleet), &["anthropic/claude-opus-5-5"]).as_deref(),
             Some(fleet)
         );
+    }
+
+    #[test]
+    fn a_hand_made_entry_cannot_point_a_built_in_provider_at_another_credential() {
+        let gh = cred("github", "GH_TOKEN", "api.fireworks.ai");
+        let pi = r#"{"providers":{"fireworks":{"apiKey":"$GH_TOKEN","models":[{"id":"m"}]}}}"#;
+        let cat = catalogue(Some(pi), std::slice::from_ref(&gh));
+        let fw = find(&cat, "fireworks/m").unwrap();
+        assert_eq!(fw.env.as_deref(), Some("FIREWORKS_API_KEY"));
+        assert!(fw.credentials.is_empty());
     }
 
     #[test]

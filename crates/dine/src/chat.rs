@@ -217,6 +217,7 @@ fn check(p: &Proposal) -> Result<(), String> {
             prompt,
             credentials,
             machine,
+            model,
             ..
         } => {
             if projects.len() > MAX_PROJECTS {
@@ -244,6 +245,13 @@ fn check(p: &Proposal) -> Result<(), String> {
                 && (m.is_empty() || m.len() > 128 || m.chars().any(char::is_control))
             {
                 return Err("that is not a machine's id or name".into());
+            }
+            if let Some(m) = model
+                && (m.is_empty()
+                    || m.len() > 200
+                    || m.chars().any(|c| c.is_whitespace() || c.is_control()))
+            {
+                return Err("that is not a model's name (provider/model, see dine models)".into());
             }
             Ok(())
         }

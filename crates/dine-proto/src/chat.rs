@@ -53,6 +53,9 @@ pub enum Proposal {
         /// The machine's id or name; none: the control plane.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         machine: Option<String>,
+        /// The model it starts on, `provider/model`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
     },
     /// Type `text` into an agent that waits for input (`send_message`).
     Answer {

@@ -33,6 +33,8 @@ pub struct Child {
 pub fn admit(c: &Caller, req: &SandboxRequest) -> Result<(), String> {
     let delegating = match req {
         SandboxRequest::New { .. }
+        | SandboxRequest::Models
+        | SandboxRequest::SetModel { .. }
         | SandboxRequest::List
         | SandboxRequest::AddAgent { .. }
         | SandboxRequest::Show { .. }

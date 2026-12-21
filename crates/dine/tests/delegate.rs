@@ -153,6 +153,7 @@ fn delegation_requests() -> Vec<SandboxRequest> {
             agent: spec.clone(),
             machine: None,
             from: None,
+            model: None,
         },
         SandboxRequest::List,
         SandboxRequest::AddAgent {
