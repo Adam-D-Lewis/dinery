@@ -1014,6 +1014,8 @@ async fn a_documents_images_are_served_to_whom_may_see_it_as_images_that_run_not
         "content-security-policy: default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox",
         "x-content-type-options: nosniff",
         "cross-origin-resource-policy: same-origin",
+        // Not kept in the browser's cache past sign-out or removal.
+        "cache-control: private, no-store",
     ] {
         assert!(head.contains(h), "{h} in {head}");
     }

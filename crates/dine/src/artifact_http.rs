@@ -178,7 +178,7 @@ fn answer_head(media: &str, size: u64) -> String {
          X-Content-Type-Options: nosniff\r\n\
          Cross-Origin-Resource-Policy: same-origin\r\n\
          Referrer-Policy: no-referrer\r\n\
-         Cache-Control: private, max-age=300\r\n\
+         Cache-Control: private, no-store\r\n\
          Connection: close\r\n\r\n"
     )
 }
