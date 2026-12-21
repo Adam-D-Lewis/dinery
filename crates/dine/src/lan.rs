@@ -305,14 +305,20 @@ impl LanGate {
 /// preview (`host`, `ip:port`). Every port of one address is one site, so
 /// the browser sends this preview's cookie on what another port's page
 /// asks for: that is refused, but for a navigation (a link). A WebSocket
-/// must come from a page of this preview. Without fetch metadata it comes
-/// from no browser page.
+/// must come from a page of this preview. Browsers send no fetch metadata
+/// to a plain http LAN address, so a request naming another `Origin` is
+/// refused too.
 pub fn from_this_port(method: &Method, headers: &HeaderMap, host: &str) -> bool {
     let get = |n: &str| headers.get(n).and_then(|v| v.to_str().ok());
     let this = format!("http://{host}");
     let same_origin = || get("origin").is_some_and(|o| o == this);
     if is_websocket(headers) {
         return same_origin();
+    }
+    // A plain http address gets no fetch metadata from browsers, but a page's
+    // request names its page's origin (a form post too): another port's is refused.
+    if get("origin").is_some_and(|o| o != this) {
+        return false;
     }
     let navigation =
         get("sec-fetch-mode") == Some("navigate") && matches!(*method, Method::GET | Method::HEAD);

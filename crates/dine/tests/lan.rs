@@ -256,6 +256,9 @@ async fn another_ports_page_cannot_post_into_this_preview() {
                 ("sec-fetch-mode", "no-cors"),
             ],
         ),
+        // Plain http on a LAN address: browsers send no fetch metadata, only Origin.
+        ("POST", vec![("origin", other)]),
+        ("GET", vec![("origin", other)]),
     ] {
         let mut h = vec![("cookie", cookie.as_str())];
         h.extend(extra.iter().copied());
