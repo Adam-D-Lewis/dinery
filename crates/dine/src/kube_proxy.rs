@@ -14,12 +14,16 @@
 //! credential might be allowed to impersonate. Under any limits, exec and
 //! attach are refused, and so are the API server's proxies to nodes,
 //! services and pods, RBAC writes and PersistentVolume writes
-//! (`reaches_the_node`). A workload an agent writes (any kind with a pod
-//! template, created, replaced or patched) may use only emptyDir,
-//! configMap, persistentVolumeClaim, ephemeral and downwardAPI volumes,
-//! may not read a Secret or a service account token, and must meet the
-//! "restricted" Pod Security Standard; dine fills in its safe settings
-//! where the agent left them out (`workload_body`).
+//! (`reaches_the_node`), every write outside the built-in workloads
+//! (`WRITABLE`), a namespace's Pod Security labels weaker than
+//! "restricted" (`namespace_body`), and a port-forward to a pod on the
+//! node's network (`port_forward_ok`). A workload an agent writes (any kind
+//! with a pod template, created, replaced or patched) may use only
+//! emptyDir, configMap, persistentVolumeClaim, ephemeral and downwardAPI
+//! volumes, may not read a Secret or a service account token, runs as the
+//! default service account, and must meet the "restricted" Pod Security
+//! Standard; dine sets its safe settings wherever the agent left them out
+//! or put something else there (`workload_body`).
 //!
 //! Revoking a grant (`Proxy::set` without it) refuses its placeholder from
 //! then on and cuts its open watches, log streams and exec sessions.
@@ -254,6 +258,72 @@ fn reaches_the_node(i: &Info) -> Option<String> {
     }
 }
 
+/// The kinds an agent may write (create, change or delete), by API group:
+/// the built-in workloads and what they use. Anything else is refused under
+/// any limits, as a delete too: admission webhooks and policies (a webhook
+/// to an outside address rewrites every new pod after dine's check and is
+/// sent its Secrets), aggregated APIs, CRDs and every custom resource (a
+/// controller such as Argo Workflows or Tekton runs pods dine never sees),
+/// controller revisions (a rollback's pod template), nodes, service
+/// accounts (an annotation gives one cloud credentials), endpoints (the API
+/// server's own address), bindings, priority and runtime classes, leases.
+const WRITABLE: &[(&str, &[&str])] = &[
+    (
+        "",
+        &[
+            "pods",
+            "services",
+            "configmaps",
+            "secrets",
+            "persistentvolumeclaims",
+            "replicationcontrollers",
+            "podtemplates",
+            "namespaces",
+            "events",
+        ],
+    ),
+    (
+        "apps",
+        &["deployments", "statefulsets", "daemonsets", "replicasets"],
+    ),
+    ("batch", &["jobs", "cronjobs"]),
+    ("autoscaling", &["horizontalpodautoscalers"]),
+    ("policy", &["poddisruptionbudgets"]),
+];
+
+/// Why write `i` is off `WRITABLE`, if it is. Of subresources only scaling,
+/// evicting a pod and port-forwarding to one are writes: never a status, a
+/// binding to a node, a token or an approval.
+fn off_the_list(i: &Info) -> Option<String> {
+    if matches!(i.verb.as_str(), "get" | "list" | "watch") {
+        return None;
+    }
+    let r = i.resource.as_deref()?;
+    let group = i.group.as_deref().unwrap_or_default();
+    let kind_ok = WRITABLE
+        .iter()
+        .any(|(g, kinds)| *g == group && kinds.contains(&r));
+    let sub_ok = match i.subresource.as_deref() {
+        None | Some("scale") => true,
+        Some("eviction" | "portforward") => r == "pods",
+        Some(_) => false,
+    };
+    if kind_ok && sub_ok {
+        return None;
+    }
+    let what = match (group, i.subresource.as_deref()) {
+        ("", None) => r.to_owned(),
+        ("", Some(s)) => format!("{r}/{s}"),
+        (g, None) => format!("{r}.{g}"),
+        (g, Some(s)) => format!("{r}.{g}/{s}"),
+    };
+    Some(format!(
+        "{} on {what} is not one of the writes dine lets through: only built-in workloads and what they use; \
+         a webhook, a custom resource's controller, a node or a service account could run or reach what dine never checked",
+        i.verb
+    ))
+}
+
 /// Resources whose objects hold a pod spec.
 fn holds_pods(i: &Info) -> bool {
     matches!(
@@ -273,6 +343,107 @@ pub fn writes_pods(i: &Info) -> bool {
     holds_pods(i)
         && i.subresource.is_none()
         && matches!(i.verb.as_str(), "create" | "update" | "patch")
+}
+
+/// Whether request `i` writes a namespace object (its labels).
+fn writes_namespace(i: &Info) -> bool {
+    i.group.as_deref() == Some("")
+        && i.resource.as_deref() == Some("namespaces")
+        && i.subresource.is_none()
+        && matches!(i.verb.as_str(), "create" | "update" | "patch")
+}
+
+/// Whether request `i`'s body must be read and checked (`checked_body`)
+/// before it goes on.
+pub fn checks_body(i: &Info) -> bool {
+    writes_pods(i) || writes_namespace(i)
+}
+
+/// The body of request `i` (`checks_body`) as it goes on, or why not.
+pub fn checked_body(i: &Info, content_type: &str, body: &[u8]) -> Result<Vec<u8>, String> {
+    match writes_namespace(i) {
+        true => namespace_body(content_type, body).map(|()| body.to_vec()),
+        false => workload_body(i, content_type, body),
+    }
+}
+
+/// The Pod Security Admission labels on a namespace.
+const POD_SECURITY: &str = "pod-security.kubernetes.io/";
+
+/// Whether Pod Security label `key` may be set to `v`: the "restricted"
+/// level, or any version.
+fn pod_security_ok(key: &str, v: &serde_json::Value) -> bool {
+    match key.ends_with("-version") {
+        true => v.is_string(),
+        false => v.as_str() == Some("restricted"),
+    }
+}
+
+/// Why a namespace body (create or patch) would relax the Pod Security
+/// Admission labels, if it would: a level other than "restricted", a label
+/// removed, the labels replaced, or a strategic merge directive.
+fn namespace_body(content_type: &str, body: &[u8]) -> Result<(), String> {
+    let refused = |why: &str| {
+        Err(format!(
+            "{why} could relax the namespace's Pod Security labels; dine allows only the \"restricted\" level there"
+        ))
+    };
+    if content_type.starts_with("application/json-patch+json") {
+        let ops: Vec<serde_json::Value> = serde_json::from_slice(body)
+            .map_err(|_| "dine reads JSON patches only as JSON".to_string())?;
+        for op in &ops {
+            if op["op"].as_str() == Some("test") {
+                continue;
+            }
+            for p in [op["path"].as_str(), op["from"].as_str()]
+                .into_iter()
+                .flatten()
+            {
+                let p = p.replace("~1", "/").replace("~0", "~");
+                let ok = match p.strip_prefix("/metadata/labels/") {
+                    Some(key) if key.starts_with(POD_SECURITY) => {
+                        matches!(op["op"].as_str(), Some("add" | "replace"))
+                            && op["from"].is_null()
+                            && pod_security_ok(key, &op["value"])
+                    }
+                    Some(_) => true,
+                    None => !matches!(p.as_str(), "" | "/metadata" | "/metadata/labels"),
+                };
+                if !ok {
+                    return refused(&format!("a JSON patch to {p}"));
+                }
+            }
+        }
+        return Ok(());
+    }
+    let v: serde_json::Value = serde_json::from_slice(body).map_err(|_| {
+        "dine reads namespaces only as JSON: send this one as JSON (kubectl does)".to_string()
+    })?;
+    fn directive(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::Object(m) => {
+                m.keys().any(|k| k.starts_with('$')) || m.values().any(directive)
+            }
+            serde_json::Value::Array(a) => a.iter().any(directive),
+            _ => false,
+        }
+    }
+    if directive(&v) {
+        return refused("a patch directive");
+    }
+    match v.pointer("/metadata/labels") {
+        None => Ok(()),
+        Some(serde_json::Value::Object(labels)) => {
+            match labels
+                .iter()
+                .find(|(k, v)| k.starts_with(POD_SECURITY) && !pod_security_ok(k, v))
+            {
+                Some((k, v)) => refused(&format!("{k}: {v}")),
+                None => Ok(()),
+            }
+        }
+        Some(_) => refused("labels that are not an object"),
+    }
 }
 
 /// Volume types a workload may use: none reaches the node, a Secret or a
@@ -414,25 +585,40 @@ fn pod_spec_problem(spec: &serde_json::Map<String, serde_json::Value>) -> Option
     if spec.get("automountServiceAccountToken") == Some(&serde_json::Value::Bool(true)) {
         return Some("a pod mounting its service account's token".into());
     }
-    patch_directive_problem(&serde_json::Value::Object(spec.clone()))
+    // On EKS (IRSA, Pod Identity), GKE and AKS a service account can be
+    // tied to a cloud identity, whose credentials any pod running as it
+    // gets, token mounted or not. Only the namespace's default one.
+    for key in ["serviceAccountName", "serviceAccount"] {
+        match spec.get(key) {
+            None | Some(serde_json::Value::Null) => {}
+            Some(v) if matches!(v.as_str(), Some("" | "default")) => {}
+            Some(v) => return Some(format!("a pod running as service account {v}")),
+        }
+    }
+    patch_directive_problem(&serde_json::Value::Object(spec.clone()), false)
 }
 
-/// Strategic merge patch directives that would strip the safe settings dine
-/// fills in (`$retainKeys`, `$deleteFromPrimitiveList`, `$patch: delete` on
-/// anything but a list item).
-fn patch_directive_problem(v: &serde_json::Value) -> Option<String> {
+/// Strategic merge patch directives in a pod spec that could strip the
+/// safe settings dine fills in. Only two are harmless: `$setElementOrder`
+/// (kubectl apply's list order) and `$patch: delete` on an item of a list,
+/// named by its key, which removes that item (a container, a volume)
+/// whole. `$patch` on a map (`securityContext`), `$patch: replace`,
+/// `$retainKeys`, `$deleteFromPrimitiveList` and any other are refused.
+fn patch_directive_problem(v: &serde_json::Value, list_item: bool) -> Option<String> {
     match v {
         serde_json::Value::Object(m) => {
-            if m.keys()
-                .any(|k| k == "$retainKeys" || k.starts_with("$deleteFromPrimitiveList"))
-                || (m.get("$patch").and_then(|p| p.as_str()) == Some("delete")
-                    && !m.contains_key("name"))
-            {
+            let named = m.keys().any(|k| !k.starts_with('$'));
+            let harmful = m.iter().any(|(k, val)| match k.as_str() {
+                k if k.starts_with("$setElementOrder/") => false,
+                "$patch" => !(val == "merge" || (val == "delete" && list_item && named)),
+                k => k.starts_with('$'),
+            });
+            if harmful {
                 return Some("a patch directive removing a pod's settings".into());
             }
-            m.values().find_map(patch_directive_problem)
+            m.values().find_map(|v| patch_directive_problem(v, false))
         }
-        serde_json::Value::Array(a) => a.iter().find_map(patch_directive_problem),
+        serde_json::Value::Array(a) => a.iter().find_map(|v| patch_directive_problem(v, true)),
         _ => None,
     }
 }
@@ -478,11 +664,21 @@ fn fix_pod_spec(spec: &mut serde_json::Value) {
         "automountServiceAccountToken".into(),
         serde_json::Value::Bool(false),
     );
+    // Whatever stands in a safe setting's place that is not a safe value
+    // (left out, a patch's `null`, the wrong type) is replaced with one.
     let sc = object_at(spec, "securityContext");
-    sc.entry("runAsNonRoot")
-        .or_insert(serde_json::Value::Bool(true));
-    sc.entry("seccompProfile")
-        .or_insert_with(|| serde_json::json!({"type": "RuntimeDefault"}));
+    sc.insert("runAsNonRoot".into(), serde_json::Value::Bool(true));
+    let seccomp_ok = sc
+        .get("seccompProfile")
+        .and_then(|p| p.get("type"))
+        .and_then(|t| t.as_str())
+        .is_some_and(|t| matches!(t, "RuntimeDefault" | "Localhost"));
+    if !seccomp_ok {
+        sc.insert(
+            "seccompProfile".into(),
+            serde_json::json!({"type": "RuntimeDefault"}),
+        );
+    }
     for key in ["containers", "initContainers", "ephemeralContainers"] {
         let Some(list) = spec.get_mut(key).and_then(|v| v.as_array_mut()) else {
             continue;
@@ -492,8 +688,10 @@ fn fix_pod_spec(spec: &mut serde_json::Value) {
                 continue;
             }
             let sc = object_at(c, "securityContext");
-            sc.entry("allowPrivilegeEscalation")
-                .or_insert(serde_json::Value::Bool(false));
+            sc.insert(
+                "allowPrivilegeEscalation".into(),
+                serde_json::Value::Bool(false),
+            );
             let caps = sc
                 .entry("capabilities")
                 .or_insert_with(|| serde_json::json!({}));
@@ -601,6 +799,14 @@ pub fn allowed(limits: &Limits, i: &Info) -> Result<(), String> {
             "{} in a pod would bring its service account token or Secrets within the agent's reach; dine does not allow it",
             i.subresource.as_deref().unwrap_or_default()
         ));
+    }
+    if let Some(why) = off_the_list(i) {
+        return Err(why);
+    }
+    if writes_namespace(i) && i.verb == "update" {
+        return Err(
+            "replacing a namespace could drop its Pod Security labels; patch it instead".into(),
+        );
     }
     let reads = matches!(i.verb.as_str(), "get" | "list" | "watch" | "head");
     if i.resource.is_none() {
@@ -798,8 +1004,15 @@ impl Proxy {
                 return status(StatusCode::FORBIDDEN, "Forbidden", &why);
             }
         };
+        if let Some(i) = info.as_ref().filter(|i| forwards_a_port(i))
+            && let Err(why) = port_forward_ok(&live, i).await
+        {
+            used.refused = Some(why.clone());
+            (self.log)(used);
+            return status(StatusCode::FORBIDDEN, "Forbidden", &why);
+        }
         let (mut parts, body) = req.into_parts();
-        let body: Out = match info.as_ref().is_some_and(writes_pods) {
+        let body: Out = match info.as_ref().is_some_and(checks_body) {
             false => body
                 .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)
                 .boxed_unsync(),
@@ -816,7 +1029,7 @@ impl Proxy {
                             .unwrap_or("application/json")
                             .to_ascii_lowercase();
                         match info.as_ref() {
-                            Some(i) => workload_body(i, &ct, &b.to_bytes()),
+                            Some(i) => checked_body(i, &ct, &b.to_bytes()),
                             None => Err("dine could not read this request".into()),
                         }
                     }
@@ -851,6 +1064,58 @@ impl Proxy {
         used.status = Some(resp.status().as_u16());
         (self.log)(used);
         resp
+    }
+}
+
+/// Whether request `i` port-forwards to a pod.
+fn forwards_a_port(i: &Info) -> bool {
+    i.group.as_deref() == Some("")
+        && i.resource.as_deref() == Some("pods")
+        && i.subresource.as_deref() == Some("portforward")
+}
+
+/// Refuses a port-forward to a pod on the node's network (`hostNetwork`,
+/// as kube-system's static pods are): it would reach the node's own
+/// loopback (the kubelet, etcd). The pod is looked up first, with the
+/// grant's credential; one that cannot be read is refused.
+async fn port_forward_ok(live: &Live, i: &Info) -> Result<(), String> {
+    let (Some(ns), Some(name)) = (&i.namespace, &i.name) else {
+        return Err("a port-forward names its pod's namespace and name".into());
+    };
+    let path = format!("/api/v1/namespaces/{ns}/pods/{name}");
+    let req = Request::builder()
+        .method(Method::GET)
+        .uri(&path)
+        .header(header::ACCEPT, "application/json")
+        .body(
+            http_body_util::Empty::new()
+                .map_err(|e| match e {})
+                .boxed_unsync(),
+        )
+        .map_err(|e| e.to_string())?;
+    let unread = |e: String| format!("dine could not read pod {name} to check its network: {e}");
+    let resp = forward(live, req, &path).await.map_err(unread)?;
+    if resp.status() != StatusCode::OK {
+        return Err(unread(format!("the cluster answered {}", resp.status())));
+    }
+    let mut answer = resp.into_body();
+    let mut body = Vec::new();
+    while let Some(frame) = answer.frame().await {
+        let frame = frame.map_err(|e| unread(e.to_string()))?;
+        if let Ok(d) = frame.into_data() {
+            body.extend_from_slice(&d);
+        }
+        if body.len() > MAX_WORKLOAD {
+            return Err(unread("the answer is too large".into()));
+        }
+    }
+    let pod: serde_json::Value =
+        serde_json::from_slice(&body).map_err(|_| unread("the answer is not JSON".into()))?;
+    match pod.pointer("/spec/hostNetwork") {
+        Some(serde_json::Value::Bool(true)) => Err(format!(
+            "pod {name} is on the node's network: port-forwarding to it would reach the node itself; dine does not allow it"
+        )),
+        _ => Ok(()),
     }
 }
 

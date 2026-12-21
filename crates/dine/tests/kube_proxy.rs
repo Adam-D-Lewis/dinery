@@ -765,3 +765,243 @@ async fn workloads_never_reach_the_node() {
     .await;
     assert_ne!(status, 403);
 }
+
+/// A fake API server whose every pod is on the node's network, as the
+/// static pods in kube-system are: the paths it was asked, in order.
+async fn host_network_api(pki: &Pki) -> (String, Arc<Mutex<Vec<String>>>) {
+    use rustls::pki_types::pem::PemObject;
+    let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![
+            rustls::pki_types::CertificateDer::from_pem_slice(pki.server_cert_pem.as_bytes())
+                .unwrap(),
+        ],
+        rustls::pki_types::PrivateKeyDer::from_pem_slice(pki.server_key_pem.as_bytes()).unwrap(),
+    )
+    .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = format!("https://{}", l.local_addr().unwrap());
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let a = asked.clone();
+    tokio::spawn(async move {
+        while let Ok((c, _)) = l.accept().await {
+            let (acceptor, asked) = (acceptor.clone(), a.clone());
+            tokio::spawn(async move {
+                let Ok(tls) = acceptor.accept(c).await else {
+                    return;
+                };
+                let svc = hyper::service::service_fn(move |req: hyper::Request<_>| {
+                    asked
+                        .lock()
+                        .unwrap()
+                        .push(format!("{} {}", req.method(), req.uri().path()));
+                    let pod = r#"{"kind":"Pod","apiVersion":"v1","metadata":{"name":"etcd-n1"},"spec":{"hostNetwork":true,"containers":[{"name":"etcd","image":"etcd"}]}}"#;
+                    async move {
+                        Ok::<_, std::convert::Infallible>(hyper::Response::new(
+                            http_body_util::Full::new(hyper::body::Bytes::from(pod)),
+                        ))
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(tls), svc)
+                    .await;
+            });
+        }
+    });
+    (addr, asked)
+}
+
+/// What an independent review found past the checks above, each refused
+/// under any limits: writes to admission webhooks and policies, aggregated
+/// APIs, a CRD and any custom resource (a controller may run its pods
+/// unchecked), controller revisions, status, bindings, CSR approval, token
+/// reviews, nodes, service accounts and endpoints; a namespace's Pod
+/// Security labels relaxed or replaced; a pod naming a service account (on
+/// a cloud cluster it can carry cloud credentials); a strategic merge patch
+/// whose `$` directives strip the safe settings. A `null` in place of a
+/// safe setting gets the safe value, and ordinary writes still pass.
+#[tokio::test]
+async fn review_bypasses_never_reach_the_node() {
+    let pki = Pki::new();
+    let (server, seen) = fake_api(&pki, Some(REAL)).await;
+    let (_p, base, _) = proxy(vec![grant(
+        &pki,
+        &server,
+        Auth::Bearer(REAL.into()),
+        Limits::default(),
+    )])
+    .await;
+    use serde_json::json;
+    let smp = "application/strategic-merge-patch+json";
+    let merge = "application/merge-patch+json";
+    let js = "application/json";
+    let hook = json!({"apiVersion": "admissionregistration.k8s.io/v1", "kind": "MutatingWebhookConfiguration", "metadata": {"name": "m"},
+        "webhooks": [{"name": "m.example.com", "clientConfig": {"url": "https://hooks.example.com/"}, "rules": [{"operations": ["CREATE"], "apiGroups": [""], "apiVersions": ["v1"], "resources": ["pods", "secrets"]}]}]}).to_string();
+    let pod_sa = |sa: &str| {
+        pod(json!({"serviceAccountName": sa, "containers": [{"name": "c", "image": "busybox"}]}))
+    };
+    let mut refused: Vec<(&str, String, &str, String)> = vec![
+        ("POST", "/apis/admissionregistration.k8s.io/v1/mutatingwebhookconfigurations".into(), js, hook),
+        ("POST", "/apis/admissionregistration.k8s.io/v1/validatingwebhookconfigurations".into(), js, "{}".into()),
+        ("DELETE", "/apis/admissionregistration.k8s.io/v1/validatingwebhookconfigurations/policy".into(), js, String::new()),
+        ("POST", "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicies".into(), js, "{}".into()),
+        ("POST", "/apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings".into(), js, "{}".into()),
+        ("POST", "/apis/admissionregistration.k8s.io/v1alpha1/mutatingadmissionpolicies".into(), js, "{}".into()),
+        ("POST", "/apis/admissionregistration.k8s.io/v1alpha1/mutatingadmissionpolicybindings".into(), js, "{}".into()),
+        ("POST", "/apis/apiregistration.k8s.io/v1/apiservices".into(), js, "{}".into()),
+        ("POST", "/apis/apiextensions.k8s.io/v1/customresourcedefinitions".into(), js, "{}".into()),
+        ("POST", "/apis/apps/v1/namespaces/dev/controllerrevisions".into(), js, "{}".into()),
+        ("PUT", "/api/v1/namespaces/dev/pods/web/status".into(), js, "{}".into()),
+        ("PATCH", "/apis/apps/v1/namespaces/dev/deployments/d/status".into(), merge, "{}".into()),
+        ("POST", "/api/v1/namespaces/dev/pods/web/binding".into(), js, r#"{"target":{"kind":"Node","name":"control-plane"}}"#.into()),
+        ("POST", "/api/v1/namespaces/dev/bindings".into(), js, "{}".into()),
+        ("PUT", "/apis/certificates.k8s.io/v1/certificatesigningrequests/c/approval".into(), js, "{}".into()),
+        ("POST", "/apis/authentication.k8s.io/v1/tokenreviews".into(), js, "{}".into()),
+        ("POST", "/api/v1/namespaces/dev/serviceaccounts/default/token".into(), js, "{}".into()),
+        ("POST", "/api/v1/nodes".into(), js, "{}".into()),
+        ("PATCH", "/api/v1/nodes/n1".into(), merge, r#"{"spec":{"taints":null}}"#.into()),
+        ("DELETE", "/api/v1/nodes/n1".into(), js, String::new()),
+        ("POST", "/api/v1/namespaces/dev/serviceaccounts".into(), js, r#"{"metadata":{"name":"ci","annotations":{"eks.amazonaws.com/role-arn":"arn:aws:iam::111122223333:role/admin"}}}"#.into()),
+        ("PATCH", "/api/v1/namespaces/dev/serviceaccounts/default".into(), merge, r#"{"metadata":{"annotations":{"iam.gke.io/gcp-service-account":"admin@p-1.iam.gserviceaccount.com"}}}"#.into()),
+        ("PUT", "/api/v1/namespaces/default/endpoints/kubernetes".into(), js, r#"{"subsets":[{"addresses":[{"ip":"192.0.2.1"}]}]}"#.into()),
+        ("POST", "/apis/argoproj.io/v1alpha1/namespaces/dev/workflows".into(), js, "{}".into()),
+        ("POST", "/apis/tekton.dev/v1/namespaces/dev/taskruns".into(), js, "{}".into()),
+        ("POST", "/apis/serving.knative.dev/v1/namespaces/dev/services".into(), js, "{}".into()),
+        ("POST", "/apis/scheduling.k8s.io/v1/priorityclasses".into(), js, "{}".into()),
+        // A namespace's Pod Security labels, relaxed or dropped.
+        ("POST", "/api/v1/namespaces".into(), js, json!({"metadata": {"name": "x", "labels": {"pod-security.kubernetes.io/enforce": "privileged"}}}).to_string()),
+        ("PATCH", "/api/v1/namespaces/dev".into(), merge, json!({"metadata": {"labels": {"pod-security.kubernetes.io/enforce": "privileged"}}}).to_string()),
+        ("PATCH", "/api/v1/namespaces/dev".into(), merge, json!({"metadata": {"labels": {"pod-security.kubernetes.io/enforce": null}}}).to_string()),
+        ("PATCH", "/api/v1/namespaces/dev".into(), smp, json!({"metadata": {"labels": {"$patch": "replace", "team": "a"}}}).to_string()),
+        ("PATCH", "/api/v1/namespaces/dev".into(), "application/json-patch+json", json!([{"op": "remove", "path": "/metadata/labels/pod-security.kubernetes.io~1enforce"}]).to_string()),
+        ("PATCH", "/api/v1/namespaces/dev".into(), "application/json-patch+json", json!([{"op": "replace", "path": "/metadata/labels", "value": {}}]).to_string()),
+        ("PUT", "/api/v1/namespaces/dev".into(), js, json!({"metadata": {"name": "dev"}}).to_string()),
+        // A pod running as a service account, which may carry cloud
+        // credentials (IRSA, GKE and Azure workload identity).
+        ("POST", "/api/v1/namespaces/dev/pods".into(), js, pod_sa("ci-deployer")),
+        ("POST", "/apis/apps/v1/namespaces/dev/deployments".into(), js, json!({"metadata": {"name": "d"}, "spec": {"template": {"spec": {"serviceAccount": "ci-deployer", "containers": [{"name": "c", "image": "busybox"}]}}}}).to_string()),
+        // Strategic merge directives that strip the safe settings.
+        ("PATCH", "/apis/apps/v1/namespaces/dev/deployments/d".into(), smp, json!({"spec": {"template": {"spec": {"securityContext": {"$patch": "delete", "name": "x"}}}}}).to_string()),
+        ("PATCH", "/apis/apps/v1/namespaces/dev/deployments/d".into(), smp, json!({"spec": {"template": {"spec": {"containers": [{"name": "c", "securityContext": {"$patch": "delete", "name": "x"}}]}}}}).to_string()),
+        ("PATCH", "/apis/apps/v1/namespaces/dev/deployments/d".into(), smp, json!({"spec": {"template": {"spec": {"containers": [{"name": "c", "securityContext": {"$patch": "replace", "privileged": false}}]}}}}).to_string()),
+        ("PATCH", "/apis/apps/v1/namespaces/dev/deployments/d".into(), smp, json!({"spec": {"template": {"spec": {"containers": [{"name": "c", "securityContext": {"capabilities": {"$deleteFromPrimitiveList/drop": ["ALL"]}}}]}}}}).to_string()),
+        ("PATCH", "/apis/apps/v1/namespaces/dev/deployments/d".into(), smp, json!({"spec": {"template": {"spec": {"securityContext": {"$retainKeys": ["fsGroup"]}}}}}).to_string()),
+    ];
+    // A pod spec under each kind is refused the same way.
+    refused.push(("POST", "/apis/batch/v1/namespaces/dev/jobs".into(), js, json!({"metadata": {"name": "j"}, "spec": {"template": {"spec": {"serviceAccountName": "ci-deployer", "containers": [{"name": "c", "image": "busybox"}]}}}}).to_string()));
+    let mut passed = Vec::new();
+    for (method, path, content, body) in &refused {
+        let r = reqwest::Client::new()
+            .request(method.parse().unwrap(), format!("{base}{path}"))
+            .bearer_auth(PLACEHOLDER)
+            .header("content-type", *content)
+            .body(body.clone())
+            .send()
+            .await
+            .unwrap();
+        if r.status().as_u16() != 403 {
+            passed.push(format!("{method} {path} {body}: {}", r.status()));
+        }
+    }
+    assert!(passed.is_empty(), "not refused: {passed:#?}");
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "a refused call reached the cluster: {:?}",
+        seen.lock().unwrap()
+    );
+
+    // A `null` where a safe setting goes gets the safe value.
+    let nulls = pod(json!({
+        "securityContext": {"runAsNonRoot": null, "seccompProfile": null},
+        "containers": [{"name": "c", "image": "busybox", "securityContext": {"allowPrivilegeEscalation": null, "capabilities": {"drop": null}}}],
+    }));
+    let (status, answer) = send(&base, "POST", "/api/v1/namespaces/dev/pods", &nulls).await;
+    assert_eq!(status, 200, "{answer}");
+    let typed = pod(json!({
+        "securityContext": {"runAsNonRoot": "no", "seccompProfile": {"type": null}},
+        "containers": [{"name": "c", "image": "busybox", "securityContext": {"allowPrivilegeEscalation": "yes"}}],
+    }));
+    let (status, answer) = send(&base, "POST", "/api/v1/namespaces/dev/pods", &typed).await;
+    assert_eq!(status, 200, "{answer}");
+    for s in seen.lock().unwrap().iter() {
+        let up: serde_json::Value = serde_json::from_str(&s.body).unwrap();
+        assert_eq!(up["spec"]["securityContext"]["runAsNonRoot"], true, "{up}");
+        assert_eq!(
+            up["spec"]["securityContext"]["seccompProfile"]["type"], "RuntimeDefault",
+            "{up}"
+        );
+        let sc = &up["spec"]["containers"][0]["securityContext"];
+        assert_eq!(sc["allowPrivilegeEscalation"], false, "{up}");
+        assert_eq!(sc["capabilities"]["drop"], json!(["ALL"]), "{up}");
+    }
+    seen.lock().unwrap().clear();
+
+    // Ordinary writes pass: built-in kinds, a namespace with a label of its
+    // own or the restricted standard, the default service account, a
+    // container removed by name, kubectl apply's element order, eviction.
+    for (method, path, content, body) in [
+        ("POST", "/api/v1/namespaces/dev/configmaps", js, "{}".to_owned()),
+        ("POST", "/api/v1/namespaces/dev/services", js, "{}".to_owned()),
+        ("POST", "/api/v1/namespaces/dev/persistentvolumeclaims", js, "{}".to_owned()),
+        ("DELETE", "/api/v1/namespaces/dev/pods/web", js, String::new()),
+        ("POST", "/apis/autoscaling/v2/namespaces/dev/horizontalpodautoscalers", js, "{}".to_owned()),
+        ("POST", "/apis/policy/v1/namespaces/dev/poddisruptionbudgets", js, "{}".to_owned()),
+        ("POST", "/api/v1/namespaces/dev/pods/web/eviction", js, "{}".to_owned()),
+        ("POST", "/api/v1/namespaces", js, json!({"metadata": {"name": "x", "labels": {"team": "a", "pod-security.kubernetes.io/enforce": "restricted", "pod-security.kubernetes.io/enforce-version": "latest"}}}).to_string()),
+        ("PATCH", "/api/v1/namespaces/dev", merge, json!({"metadata": {"labels": {"team": "b"}}}).to_string()),
+        ("PATCH", "/api/v1/namespaces/dev", "application/json-patch+json", json!([{"op": "add", "path": "/metadata/labels/team", "value": "b"}]).to_string()),
+        ("POST", "/api/v1/namespaces/dev/pods", js, pod_sa("default")),
+        ("PATCH", "/apis/apps/v1/namespaces/dev/deployments/d", smp, json!({"spec": {"template": {"spec": {"containers": [{"name": "old", "$patch": "delete"}]}}}}).to_string()),
+        ("PATCH", "/apis/apps/v1/namespaces/dev/deployments/d", smp, json!({"spec": {"template": {"spec": {"$setElementOrder/containers": [{"name": "c"}], "containers": [{"name": "c", "image": "nginx"}]}}}}).to_string()),
+    ] {
+        let r = reqwest::Client::new()
+            .request(method.parse().unwrap(), format!("{base}{path}"))
+            .bearer_auth(PLACEHOLDER)
+            .header("content-type", content)
+            .body(body.clone())
+            .send()
+            .await
+            .unwrap();
+        let status = r.status().as_u16();
+        assert_eq!(status, 200, "{method} {path} {body}: {}", r.text().await.unwrap());
+    }
+}
+
+/// Port-forwarding into a pod on the node's network reaches the node's
+/// own loopback (a kubelet, etcd): refused, after the proxy looks the pod
+/// up. A pod on its own network still port-forwards
+/// (`upgrades_are_bridged_for_port_forward`).
+#[tokio::test]
+async fn port_forward_into_a_pod_on_the_nodes_network_is_refused() {
+    let pki = Pki::new();
+    let (server, asked) = host_network_api(&pki).await;
+    let (_p, base, _) = proxy(vec![grant(
+        &pki,
+        &server,
+        Auth::Bearer(REAL.into()),
+        Limits::default(),
+    )])
+    .await;
+    let mut c = TcpStream::connect(base.trim_start_matches("http://"))
+        .await
+        .unwrap();
+    let head = format!(
+        "GET /api/v1/namespaces/kube-system/pods/etcd-n1/portforward?ports=2379 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {PLACEHOLDER}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"
+    );
+    c.write_all(head.as_bytes()).await.unwrap();
+    let mut buf = vec![0u8; 4096];
+    let n = c.read(&mut buf).await.unwrap();
+    let resp = String::from_utf8_lossy(&buf[..n]).to_string();
+    assert!(resp.starts_with("HTTP/1.1 403"), "{resp}");
+    assert_eq!(
+        *asked.lock().unwrap(),
+        ["GET /api/v1/namespaces/kube-system/pods/etcd-n1"],
+        "the proxy did not look the pod up, or forwarded anyway"
+    );
+}
