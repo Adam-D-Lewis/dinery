@@ -727,7 +727,7 @@ impl Daemon {
     /// Hands `w`'s profile back to the control plane as its running
     /// sandbox has it, closing its Chrome first. A sign-in keeps nothing
     /// this way: only its Save does. A failure is logged and keeps nothing
-    /// from stopping.
+    /// from stopping, and each is given up after `CHROME_SAVE_DEADLINE`.
     pub(super) async fn chrome_save(&self, msb: &Backend, w: &Workspace) {
         for (n, c) in w.chrome.iter().enumerate() {
             self.chrome_save_one(msb, w, c, n).await;
@@ -778,7 +778,16 @@ impl Daemon {
             };
             self.chrome_hand_back(c, &w.id, archive, false).await
         };
-        if let Err(e) = r.await {
+        // What the guest wrote must never hold up the stop or pause that
+        // saves it.
+        let r = tokio::time::timeout(CHROME_SAVE_DEADLINE, r)
+            .await
+            .unwrap_or_else(|_| {
+                Err(anyhow::anyhow!(
+                    "saving it took longer than {CHROME_SAVE_DEADLINE:?} and was given up"
+                ))
+            });
+        if let Err(e) = r {
             tracing::warn!(
                 "{}: the Chrome profile {} was not saved back: {e:#}",
                 w.id,
@@ -1022,3 +1031,6 @@ fn decode(b64: &str) -> anyhow::Result<Archive> {
         .map_err(|_| anyhow::anyhow!("the archive is not base64"))?;
     Ok(Archive::parse(&tar)?)
 }
+
+/// The longest saving one sandbox's Chrome profile back may take.
+const CHROME_SAVE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5 * 60);

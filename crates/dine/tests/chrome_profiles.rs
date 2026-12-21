@@ -1431,3 +1431,78 @@ fn guest_cookie_view_is_refused() {
     assert_eq!(again.cookies().unwrap().len(), 2);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Rewrites the `cookies` table of the SQLite file at `path` into a b-tree
+/// whose interior pages each point hundreds of times at the next: a few
+/// dozen KiB that a count walks for hours inside one SQLite step.
+fn cookies_as_a_page_chain(path: &std::path::Path) {
+    const PS: usize = 4096;
+    let c = rusqlite::Connection::open(path).unwrap();
+    let size: i64 = c.query_row("PRAGMA page_size", [], |r| r.get(0)).unwrap();
+    assert_eq!(size as usize, PS);
+    let root: u32 = c
+        .query_row(
+            "SELECT rootpage FROM sqlite_schema WHERE name = 'cookies'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    drop(c);
+    let mut data = std::fs::read(path).unwrap();
+    let pages = (data.len() / PS) as u32;
+    let leaf = data[(root as usize - 1) * PS..root as usize * PS].to_vec();
+    let levels = 17u32;
+    let mut chain = vec![root];
+    chain.extend((0..levels).map(|i| pages + 1 + i));
+    let leaf_no = pages + 1 + levels;
+    let interior = |child: u32| {
+        let n = (PS - 12) / 7;
+        let mut p = vec![0u8; PS];
+        let content = PS - n * 5;
+        p[0] = 0x05;
+        p[3..5].copy_from_slice(&(n as u16).to_be_bytes());
+        p[5..7].copy_from_slice(&(content as u16).to_be_bytes());
+        p[8..12].copy_from_slice(&child.to_be_bytes());
+        for i in 0..n {
+            let off = content + i * 5;
+            p[12 + 2 * i..14 + 2 * i].copy_from_slice(&(off as u16).to_be_bytes());
+            p[off..off + 4].copy_from_slice(&child.to_be_bytes());
+            p[off + 4] = 1;
+        }
+        p
+    };
+    data.resize(leaf_no as usize * PS, 0);
+    for (i, pg) in chain.iter().enumerate() {
+        let child = chain.get(i + 1).copied().unwrap_or(leaf_no);
+        let at = (*pg as usize - 1) * PS;
+        data[at..at + PS].copy_from_slice(&interior(child));
+    }
+    let at = (leaf_no as usize - 1) * PS;
+    data[at..at + PS].copy_from_slice(&leaf);
+    data[28..32].copy_from_slice(&leaf_no.to_be_bytes());
+    std::fs::write(path, data).unwrap();
+}
+
+// Found by the independent review of ISO-F2: a count is one SQLite step,
+// which the progress handler never stops. A cookie table whose b-tree
+// is a chain of pages each pointing hundreds of times at the next made it
+// run for good. Reading it is refused within the read's deadline.
+#[test]
+fn a_guest_cookie_table_that_loops_its_pages_is_refused_in_time() {
+    use dine::chrome_profile::Archive;
+    let dir = chrome_dir(&[("github.com", false)]);
+    cookies_as_a_page_chain(&dir.join("Default/Cookies"));
+    let t = std::time::Instant::now();
+    let r = Archive::from_dir(&dir).and_then(|a| {
+        a.cookies()?;
+        a.with_cookies(&[])?;
+        Ok(())
+    });
+    assert!(r.is_err(), "{r:?}");
+    assert!(
+        t.elapsed() < std::time::Duration::from_secs(20),
+        "{:?}",
+        t.elapsed()
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -397,10 +397,69 @@ impl Budget {
 /// their indexes: no view, no trigger, no other table, no column computed
 /// when read, at most `MAX_COOKIES` cookies. Each value read is then one
 /// stored in the database, whose size an archive caps.
-fn open_db(db: &[u8]) -> rusqlite::Result<rusqlite::Connection> {
+///
+/// Some of SQLite's work is one step the progress handler never sees (a
+/// count walks the whole b-tree inside one, and a guest can chain its
+/// pages so that walk never ends), so the connection also has a deadline:
+/// past `DB_DEADLINE` from opening, whatever runs on it is interrupted.
+fn open_db(db: &[u8]) -> rusqlite::Result<Guarded> {
+    let c = rusqlite::Connection::open_in_memory()?;
+    let mut g = Guarded::new(c);
+    configure(&mut g.conn, db)?;
+    Ok(g)
+}
+
+/// The most reading a guest's cookie database may take.
+const DB_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A connection interrupted once `DB_DEADLINE` has passed, until dropped.
+struct Guarded {
+    conn: rusqlite::Connection,
+    done: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+}
+
+impl Guarded {
+    fn new(conn: rusqlite::Connection) -> Guarded {
+        let done = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let (handle, d) = (conn.get_interrupt_handle(), done.clone());
+        std::thread::spawn(move || {
+            let (lock, cv) = &*d;
+            let finished = cv
+                .wait_timeout_while(lock.lock().unwrap(), DB_DEADLINE, |f| !*f)
+                .map(|(f, _)| *f)
+                .unwrap_or(true);
+            if !finished {
+                handle.interrupt();
+            }
+        });
+        Guarded { conn, done }
+    }
+}
+
+impl std::ops::Deref for Guarded {
+    type Target = rusqlite::Connection;
+    fn deref(&self) -> &rusqlite::Connection {
+        &self.conn
+    }
+}
+
+impl std::ops::DerefMut for Guarded {
+    fn deref_mut(&mut self) -> &mut rusqlite::Connection {
+        &mut self.conn
+    }
+}
+
+impl Drop for Guarded {
+    fn drop(&mut self) {
+        let (lock, cv) = &*self.done;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+}
+
+fn configure(c: &mut rusqlite::Connection, db: &[u8]) -> rusqlite::Result<()> {
     use rusqlite::config::DbConfig;
     use rusqlite::limits::Limit;
-    let mut c = rusqlite::Connection::open_in_memory()?;
     for (flag, on) in [
         (DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true),
         (DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false),
@@ -468,11 +527,20 @@ fn open_db(db: &[u8]) -> rusqlite::Result<rusqlite::Connection> {
             return Err(refused());
         }
     }
-    let n: i64 = c.query_row("SELECT count(*) FROM cookies", [], |r| r.get(0))?;
+    // Counted row by row (a bare count is one step the progress handler
+    // cannot stop), and never past one more than allowed.
+    let n: i64 = c.query_row(
+        &format!(
+            "SELECT count(*) FROM (SELECT 1 FROM cookies LIMIT {})",
+            MAX_COOKIES + 1
+        ),
+        [],
+        |r| r.get(0),
+    )?;
     if n > MAX_COOKIES {
         return Err(refused());
     }
-    Ok(c)
+    Ok(())
 }
 
 fn hashed_values(c: &rusqlite::Connection) -> bool {
