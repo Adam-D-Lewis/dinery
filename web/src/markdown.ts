@@ -1,7 +1,8 @@
 // An agent's answer is Markdown the agent wrote, so it is untrusted: raw
 // HTML in it is shown as text (html: false), and addresses that would run
 // script are dropped (javascript:, vbscript:, file: and data: but images,
-// SVG included: an image never runs script). Links open in a new tab that
+// SVG included: an image never runs script). No image loads from another
+// server until the owner clicks it. Links open in a new tab that
 // gets no handle on this page, and are never to a data: address.
 
 import MarkdownIt from "markdown-it";
@@ -31,17 +32,29 @@ function renderer(linkify: boolean) {
 	};
 	const image = r.renderer.rules.image ?? ((tokens, i, opts, _env, self) => self.renderToken(tokens, i, opts));
 	r.renderer.rules.image = (tokens, i, opts, env, self) => {
-		const files = (env as Env | undefined)?.files;
+		const e = env as Env | undefined;
 		const t = tokens[i];
-		// Offline: nothing is fetched from anywhere to show it, so a text cannot tell anyone it was opened.
-		if ((env as Env | undefined)?.offline && !/^data:image\//i.test(String(t.attrGet("src") ?? ""))) t.attrs = (t.attrs ?? []).filter(([k]) => k !== "src");
-		const path = localRef(String(t.attrGet("src") ?? ""));
-		// In a document, its own image (`artifact.files`) is shown from where the app keeps it; else only https: and data: images
-		// load: not one from the app's own origin, nor plain http.
-		if (files) {
-			const url = path !== null ? files.get(path) : /^(https:|data:image\/)/i.test(String(t.attrGet("src") ?? "")) ? String(t.attrGet("src")) : undefined;
-			if (url) t.attrSet("src", url);
-			else t.attrs = (t.attrs ?? []).filter(([k]) => k !== "src");
+		const src = String(t.attrGet("src") ?? "");
+		const path = localRef(src);
+		const own = e?.files && path !== null ? e.files.get(path) : undefined;
+		// A document's own image (`artifact.files`) shows from where the app keeps it; an image written into the text
+		// itself (data:) shows as is: neither is fetched from anyone else.
+		if (own) t.attrSet("src", own);
+		else if (!/^data:image\//i.test(src)) {
+			// Anything else would tell its server the owner's address and when they read it: it loads nothing, and an
+			// https image (not offline) waits behind a button that shows it (`remoteImageClick`).
+			t.attrs = (t.attrs ?? []).filter(([k]) => k !== "src");
+			if (!e?.offline && /^https:\/\//i.test(src)) {
+				const esc = r.utils.escapeHtml;
+				const alt = self.renderInlineAsText(t.children ?? [], opts, env);
+				let host = "";
+				try {
+					host = new URL(src).host;
+				} catch {
+					return image(tokens, i, opts, env, self);
+				}
+				return `<button type="button" class="remote-image" data-src="${esc(src)}" data-alt="${esc(alt)}">${esc(alt || "Image")} <span class="remote-image-from">from ${esc(host)}: show</span></button>`;
+			}
 		}
 		return image(tokens, i, opts, env, self);
 	};
@@ -62,6 +75,29 @@ export function renderMarkdown(text: string, o: { untrusted?: boolean; files?: M
 
 const PREVIEW_BLOCKS = 2;
 const PREVIEW_CHARS = 160;
+
+/**
+ * A click on a remote image's button (`renderMarkdown`): the image it names, from an https address only, in its place.
+ * Returns whether it was one. The app listens for it once on the whole page (`installRemoteImages`).
+ */
+export function remoteImageClick(target: Element, doc: Document = document): boolean {
+	const b = target.closest("button.remote-image");
+	const src = b?.getAttribute("data-src") ?? "";
+	if (!b || !/^https:\/\//i.test(src)) return false;
+	const img = doc.createElement("img");
+	img.setAttribute("src", src);
+	img.setAttribute("alt", b.getAttribute("data-alt") ?? "");
+	img.setAttribute("referrerpolicy", "no-referrer");
+	b.replaceWith(img);
+	return true;
+}
+
+/** Shows a remote image when its button is clicked, anywhere in the app. */
+export function installRemoteImages(doc: Document = document) {
+	doc.addEventListener("click", (e) => {
+		if (e.target instanceof Element && remoteImageClick(e.target, doc)) e.preventDefault();
+	});
+}
 
 /** The answer's first blocks as one line of plain text, for a list. */
 export function previewText(text: string): string {

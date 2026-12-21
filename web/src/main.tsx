@@ -94,6 +94,7 @@ import "./mac-app.css";
 import { glance } from "./usage-view";
 import { ListVitals } from "./vitals-view";
 import { Dictate } from "./dictate-field";
+import { installRemoteImages } from "./markdown";
 
 /** Each sidebar row's icon (Lucide, as everywhere else in the app). */
 const SIDE_ICON: Record<SideSectionId, JSX.Element> = {
@@ -1349,6 +1350,8 @@ function Root() {
 		Dine.start().then(setDine, (e) => setErr(String(e)));
 	}, []);
 	useMemo(() => {
+		// An image in an agent's or a stranger's text loads only when clicked (markdown.ts).
+		installRemoteImages();
 		if (desktop) return nativeWindow();
 		watchVersion();
 		if (!demo && "serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});

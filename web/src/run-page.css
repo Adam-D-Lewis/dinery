@@ -156,6 +156,32 @@
 	max-width: 100%;
 }
 
+/* An image on another server, shown only when clicked (markdown.ts). */
+.remote-image {
+	display: inline-block;
+	vertical-align: middle;
+	max-width: 100%;
+	padding: var(--s1) var(--s2);
+	border: 1px dashed var(--line-strong);
+	border-radius: var(--r-control);
+	background: var(--surface-2);
+	color: var(--ink);
+	font: inherit;
+	font-size: var(--fs-sm);
+	text-align: start;
+	overflow-wrap: break-word;
+	cursor: pointer;
+}
+
+.remote-image:hover {
+	color: var(--ink);
+	border-color: var(--ink-3);
+}
+
+.remote-image-from {
+	color: var(--accent-text);
+}
+
 .run-terminal pre {
 	margin: var(--s2) 0 0;
 	padding: var(--s3);
