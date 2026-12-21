@@ -7,7 +7,7 @@ import { useEffect, useMemo, useState } from "preact/hooks";
 import type { Dine } from "./dine";
 import { renderMarkdown } from "./markdown";
 import { saveFile } from "./save-file";
-import { Button, Elapsed, Glyph, Icon, KindTile, toast } from "./ui";
+import { Button, Elapsed, Glyph, Icon, KindTile, OsMark, toast } from "./ui";
 import { ConfirmButton } from "./confirm";
 import { goTo, Link } from "./link";
 import { brandOf } from "./brand";
@@ -97,7 +97,7 @@ export function TranscriptsPage({ dine }: { dine: Dine }) {
 						</div>
 						<ul class="ag-rows">
 							{shown.map((t) => (
-								<TranscriptRow key={t.meta.workspace} t={t} />
+								<TranscriptRow key={t.meta.workspace} dine={dine} t={t} />
 							))}
 						</ul>
 						{shown.length === 0 && <p class="tbl-none">No transcript matches “{query.trim()}”.</p>}
@@ -108,7 +108,7 @@ export function TranscriptsPage({ dine }: { dine: Dine }) {
 	);
 }
 
-function TranscriptRow({ t }: { t: Transcript }) {
+function TranscriptRow({ dine, t }: { dine: Dine; t: Transcript }) {
 	const a = t.meta.agents[0];
 	const gone = t.deleted_ms !== undefined && t.deleted_ms !== null;
 	const more = t.meta.agents.length > 1 ? ` + ${t.meta.agents.length - 1} more` : "";
@@ -131,8 +131,8 @@ function TranscriptRow({ t }: { t: Transcript }) {
 					<span class="c-repo-name">{repoText(t)}</span>
 				</span>
 				<span class="c-host">
-					<Icon.server size={14} />
-					<span class="c-host-name">{t.meta.machine_name}</span>
+					<OsMark os={dine.states.get(t.meta.machine)?.os} size={14} />
+					<span class="c-host-name">{dine.states.get(t.meta.machine)?.machine.name ?? t.meta.machine_name}</span>
 				</span>
 				<span class="c-vitals tr-started">{day(t.created_ms)}</span>
 				<span class="c-status">
@@ -304,7 +304,7 @@ function AgentChat({ a, many, entries, loading }: { a: TranscriptAgent; many: bo
 }
 
 function Said({ who, text }: { who: "user" | "assistant"; text: string }) {
-	const html = useMemo(() => (who === "assistant" ? renderMarkdown(text) : ""), [who, text]);
+	const html = useMemo(() => (who === "assistant" ? renderMarkdown(text, { untrusted: true, offline: true }) : ""), [who, text]);
 	if (who === "user")
 		return (
 			<div class="chat-row from-owner">

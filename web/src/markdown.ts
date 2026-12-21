@@ -12,7 +12,7 @@ const BAD = /^(vbscript|javascript|file|data):/;
 const IMAGE_DATA = /^data:image\/(gif|png|jpeg|webp|svg\+xml);/;
 
 /** What the renderer is given with each document: its own images, by path, as addresses. */
-type Env = { files?: Map<string, string> };
+type Env = { files?: Map<string, string>; offline?: boolean };
 
 /** A renderer; `linkify` turns bare addresses in the text into links. */
 function renderer(linkify: boolean) {
@@ -33,6 +33,8 @@ function renderer(linkify: boolean) {
 	r.renderer.rules.image = (tokens, i, opts, env, self) => {
 		const files = (env as Env | undefined)?.files;
 		const t = tokens[i];
+		// Offline: nothing is fetched from anywhere to show it, so a text cannot tell anyone it was opened.
+		if ((env as Env | undefined)?.offline && !/^data:image\//i.test(String(t.attrGet("src") ?? ""))) t.attrs = (t.attrs ?? []).filter(([k]) => k !== "src");
 		const path = localRef(String(t.attrGet("src") ?? ""));
 		// In a document, its own image (`artifact.files`) is shown from where the app keeps it; else only https: and data: images
 		// load: not one from the app's own origin, nor plain http.
@@ -54,8 +56,8 @@ const plain = renderer(false);
  * The answer as HTML that is safe to put in the page. `untrusted` (a bare agent's): bare addresses are not made links.
  * `files` (a document's): its own images by path, as the addresses to show them from.
  */
-export function renderMarkdown(text: string, o: { untrusted?: boolean; files?: Map<string, string> } = {}): string {
-	return (o.untrusted ? plain : md).render(text, { files: o.files } satisfies Env);
+export function renderMarkdown(text: string, o: { untrusted?: boolean; files?: Map<string, string>; offline?: boolean } = {}): string {
+	return (o.untrusted ? plain : md).render(text, { files: o.files, offline: o.offline } satisfies Env);
 }
 
 const PREVIEW_BLOCKS = 2;

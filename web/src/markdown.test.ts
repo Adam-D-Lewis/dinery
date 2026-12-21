@@ -66,3 +66,9 @@ test("in a document, an image that is not https:, data: or one of its own loads 
 	const html = renderMarkdown("![a](/ws/artifacts/0123456789abcdef) ![b](//example.com/b.png) ![c](http://example.com/c.png)", { files: new Map() });
 	assert.ok(html.includes('<img alt="a">') && html.includes('<img alt="b">') && html.includes('<img alt="c">'), html);
 });
+
+test("offline, an image loads from nowhere: only one written into the text itself shows", () => {
+	const html = renderMarkdown("![a](https://tracker.example/x.png) ![b](/api/x) ![c](data:image/png;base64,AAAA)", { untrusted: true, offline: true });
+	assert.doesNotMatch(html, /tracker\.example|\/api\/x/);
+	assert.match(html, /src="data:image\/png;base64,AAAA"/);
+});

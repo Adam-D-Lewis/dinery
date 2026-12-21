@@ -404,7 +404,7 @@ export type Request =
 	| { op: "artifact_get"; id: string }
 		| { op: "artifact_read"; id: string; path?: string; offset: number; version?: string }
 	| { op: "artifact_delete"; id: string }
-	| { op: "transcript_list"; query?: string }
+	| { op: "transcript_list"; query?: string; before?: [number, string] }
 	| { op: "transcript_get"; workspace: string }
 	| { op: "transcript_read"; workspace: string; name: string; offset: number }
 	| { op: "transcript_delete"; workspace: string }
@@ -531,7 +531,7 @@ export type Response =
 	| { result: "ssh_uses"; uses: SshUse[] }
 	| { result: "agent_defs"; defs: AgentDef[]; warnings: Record<string, Warning[]>; runs: Run[] }
 	| { result: "artifacts"; artifacts: Artifact[] }
-	| { result: "transcripts"; transcripts: Transcript[] }
+	| { result: "transcripts"; transcripts: Transcript[]; more?: boolean }
 	| { result: "transcript"; transcript: Transcript }
 	| { result: "transcript_bytes"; data: string; size: number }
 	| { result: "calls"; calls: Call[]; settings?: CallSettings }

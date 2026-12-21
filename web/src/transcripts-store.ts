@@ -53,9 +53,24 @@ export class TranscriptStore {
 		const m = this.machine();
 		if (!m) return;
 		try {
-			const r = await this.dine.request(m.machine, { op: "transcript_list" });
-			if (r.result === "transcripts") this.data = { list: r.transcripts, error: null, loaded: true };
-			else if (r.result === "error") this.data = { ...this.data, error: inPlainWords(r.message, m.machine.name), loaded: true };
+			// Page after page: each reply fits a frame.
+			const list: Transcript[] = [];
+			let before: [number, string] | undefined;
+			for (;;) {
+				const r = await this.dine.request(m.machine, before ? { op: "transcript_list", before } : { op: "transcript_list" });
+				if (r.result === "error") {
+					this.data = { ...this.data, error: inPlainWords(r.message, m.machine.name), loaded: true };
+					break;
+				}
+				if (r.result !== "transcripts") break;
+				list.push(...r.transcripts);
+				const last = r.transcripts.at(-1);
+				if (!r.more || !last) {
+					this.data = { list, error: null, loaded: true };
+					break;
+				}
+				before = [last.updated_ms, last.meta.workspace];
+			}
 		} catch (e) {
 			this.data = { ...this.data, error: inPlainWords(e instanceof Error ? e.message : String(e), m.machine.name), loaded: true };
 		}

@@ -1,6 +1,11 @@
 /* Transcripts (transcript-page.tsx): the list is the All agents table without its pick column; the reader is a run's
    page with the chat's own bubbles and answers (chat.css), tool calls folded. */
 
+.tr-table {
+	--t-memory: 150px;
+	--t-time: 96px;
+}
+
 .tr-table .tbl-head {
 	grid-template-columns: var(--cols);
 }
@@ -177,4 +182,11 @@
 	margin: 0;
 	padding: 0 var(--s4) var(--s3);
 	list-style: none;
+}
+
+/* A phone's row has room for the title, state and time, as an agent's row: the repository and start date go. */
+@media (max-width: 760px) {
+	.tr-table .ag-row-btn > :is(.c-repo, .tr-started) {
+		display: none;
+	}
 }

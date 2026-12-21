@@ -91,8 +91,9 @@ export function transcriptMarkdown(t: Transcript, chats: Map<number, ChatEntry[]
 	if (m.credentials.length) out += `- Credentials: ${m.credentials.join(", ")}\n`;
 	for (const a of m.agents) {
 		out += `\n## Agent ${a.index}: ${a.title} (${a.harness})\n\n`;
-		if (a.prompt) out += `**Prompt**\n\n${a.prompt}\n\n`;
 		const chat = chats.get(a.index);
+		// The chat says the prompt itself when it holds the person's words.
+		if (a.prompt && !chat?.some((e) => e.role === "user" && e.kind === "text")) out += `**Prompt**\n\n${a.prompt}\n\n`;
 		if (chat) out += chat.map(entryMarkdown).join("");
 		else out += a.no_log ? "_Its harness keeps no log dine reads yet._\n\n" : "_No conversation was captured._\n\n";
 		if (a.messages.length) {
