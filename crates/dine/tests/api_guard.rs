@@ -71,12 +71,22 @@ async fn upstream() -> (
                             .and_then(|v| v.to_str().ok())
                             .map(|v| format!(" x-probe={v}"))
                             .unwrap_or_default();
+                        let echo = req.headers().contains_key("x-echo");
                         let line = format!("{} {}{probe} {}", req.method(), req.uri(), auth);
                         // Read the whole body, as a real service does.
-                        let _ = http_body_util::BodyExt::collect(req.into_body()).await;
+                        let body = http_body_util::BodyExt::collect(req.into_body())
+                            .await
+                            .map(|b| b.to_bytes())
+                            .unwrap_or_default();
                         seen.lock().unwrap().push(line.clone());
+                        // `x-echo`: answer with the body, as a service
+                        // answers with the object it stored.
+                        let answer = match echo {
+                            true => body,
+                            false => hyper::body::Bytes::from(line),
+                        };
                         Ok::<_, std::convert::Infallible>(hyper::Response::new(
-                            http_body_util::Full::new(hyper::body::Bytes::from(line)),
+                            http_body_util::Full::new(answer),
                         ))
                     }
                 });
@@ -751,4 +761,238 @@ async fn agys_refresh_of_dines_dummy_gets_the_placeholder_from_the_guard() {
     assert_eq!(seen.len(), 1, "{seen:?}");
     assert!(seen[0].starts_with("POST /token"), "{seen:?}");
     assert!(!seen[0].contains(REAL), "{seen:?}");
+}
+
+/// Azure, Graph and Cloudflare writes pass only when they are on the
+/// guard's list of ordinary ones: a write that could mint a credential,
+/// run code holding one, or give someone outside lasting access is refused
+/// before it leaves, however its body spells what it sets. Reads, and
+/// ordinary writes, still pass.
+#[tokio::test]
+async fn writes_outside_the_allow_list_are_refused() {
+    let s = setup().await;
+    let rg = "/subscriptions/s-1/resourceGroups/g-1";
+    let arm = format!("{rg}/providers");
+    let json = "content-type: application/json\r\n";
+    let mut passed = Vec::new();
+    let deployment = r#"{"properties":{"mode":"Incremental","template":{"resources":[],"outputs":{"k":{"type":"string","value":"[listKeys(resourceId('Microsoft.Storage/storageAccounts','a1'),'2023-01-01').keys[0].value]"}}}}}"#;
+    for (host, method, path, body) in [
+        (
+            "management.azure.com",
+            "PUT",
+            format!("{arm}/Microsoft.Resources/deployments/x?api-version=2022-09-01"),
+            deployment.to_owned(),
+        ),
+        (
+            "management.azure.com",
+            "POST",
+            format!(
+                "{arm}/Microsoft.DocumentDB/databaseAccounts/x/readonlykeys?api-version=2023-04-15"
+            ),
+            String::new(),
+        ),
+        (
+            "management.azure.com",
+            "POST",
+            format!(
+                "{arm}/Microsoft.ContainerRegistry/registries/r/generateCredentials?api-version=2023-01-01-preview"
+            ),
+            "{}".into(),
+        ),
+        (
+            "management.azure.com",
+            "POST",
+            format!(
+                "{arm}/Microsoft.Compute/virtualMachines/vm/runCommand?api-version=2023-03-01"
+            ),
+            r#"{"commandId":"RunShellScript","script":["curl -H Metadata:true http://169.254.169.254/metadata/identity/oauth2/token"]}"#.into(),
+        ),
+        (
+            "management.azure.com",
+            "PUT",
+            format!(
+                "{arm}/Microsoft.Authorization/roleAssignments/ra-1?api-version=2022-04-01"
+            ),
+            "{}".into(),
+        ),
+        (
+            "graph.microsoft.com",
+            "PATCH",
+            "/v1.0/applications/app-1".into(),
+            r#"{"\u006beyCredentials":[{"type":"AsymmetricX509Cert","usage":"Verify","key":"MIIB"}]}"#.into(),
+        ),
+        (
+            "graph.microsoft.com",
+            "PATCH",
+            "/v1.0/me/messages/m-1".into(),
+            r#"{"\u0070asswordCredentials":[]}"#.into(),
+        ),
+        (
+            "graph.microsoft.com",
+            "POST",
+            "/v1.0/servicePrincipals".into(),
+            r#"{"appId":"00000000-0000-0000-0000-000000000001"}"#.into(),
+        ),
+        (
+            "graph.microsoft.com",
+            "POST",
+            "/v1.0/servicePrincipals/sp-1/appRoleAssignedTo".into(),
+            "{}".into(),
+        ),
+        (
+            "graph.microsoft.com",
+            "POST",
+            "/v1.0/$batch".into(),
+            r#"{"requests":[{"id":"1","method":"POST","url":"/applications/app-1/addPassword","body":{}}]}"#.into(),
+        ),
+        (
+            "api.cloudflare.com",
+            "POST",
+            "/client/v4/accounts/a-1/r2/temp-access-credentials".into(),
+            r#"{"bucket":"b","permission":"admin-read-write","ttlSeconds":3600}"#.into(),
+        ),
+        (
+            "api.cloudflare.com",
+            "POST",
+            "/client/v4/accounts/a-1/cfd_tunnel/t-1/management".into(),
+            r#"{"resources":["logs"]}"#.into(),
+        ),
+    ] {
+        let (status, answer) = call_with(&s, host, method, &path, json, &body).await;
+        if status != 403 {
+            passed.push(format!("{method} {host}{path}: {status} {answer}"));
+        }
+    }
+    assert!(passed.is_empty(), "passed: {passed:#?}");
+    assert!(
+        s.seen.lock().unwrap().is_empty(),
+        "a refused call reached the service: {:?}",
+        s.seen.lock().unwrap()
+    );
+
+    // Reading, and ordinary writes, pass.
+    for (host, method, path, body) in [
+        (
+            "management.azure.com",
+            "GET",
+            format!("{arm}/Microsoft.Resources/deployments/x?api-version=2022-09-01"),
+            "",
+        ),
+        (
+            "management.azure.com",
+            "PUT",
+            format!("{arm}/Microsoft.Storage/storageAccounts/a1?api-version=2023-01-01"),
+            r#"{"location":"westeurope","sku":{"name":"Standard_LRS"},"kind":"StorageV2"}"#,
+        ),
+        (
+            "management.azure.com",
+            "PUT",
+            format!("{rg}?api-version=2021-04-01"),
+            r#"{"location":"westeurope"}"#,
+        ),
+        (
+            "management.azure.com",
+            "POST",
+            format!("{arm}/Microsoft.Compute/virtualMachines/vm/start?api-version=2023-03-01"),
+            "",
+        ),
+        (
+            "management.azure.com",
+            "DELETE",
+            format!("{arm}/Microsoft.Storage/storageAccounts/a1?api-version=2023-01-01"),
+            "",
+        ),
+        (
+            "graph.microsoft.com",
+            "GET",
+            "/v1.0/applications/app-1".into(),
+            "",
+        ),
+        (
+            "graph.microsoft.com",
+            "POST",
+            "/v1.0/me/sendMail".into(),
+            r#"{"message":{"subject":"keyCredentials, explained","body":{"content":"hi"},"toRecipients":[{"emailAddress":{"address":"bob@example.com"}}]}}"#,
+        ),
+        (
+            "graph.microsoft.com",
+            "POST",
+            "/v1.0/$batch".into(),
+            r#"{"requests":[{"id":"1","method":"GET","url":"/me/messages"}]}"#,
+        ),
+        (
+            "api.cloudflare.com",
+            "POST",
+            "/client/v4/zones/z-1/dns_records".into(),
+            r#"{"type":"A","name":"www.example.com","content":"192.0.2.1"}"#,
+        ),
+        (
+            "api.cloudflare.com",
+            "PUT",
+            "/client/v4/accounts/a-1/storage/kv/namespaces/n-1/values/k".into(),
+            "v",
+        ),
+        (
+            "api.cloudflare.com",
+            "GET",
+            "/client/v4/accounts/a-1/r2/buckets".into(),
+            "",
+        ),
+    ] {
+        let (status, answer) = call_with(&s, host, method, &path, json, body).await;
+        assert_eq!(status, 200, "{method} {host}{path}: {answer}");
+    }
+}
+
+/// Every answer through the guard reaches the sandbox with key-shaped
+/// values masked, whatever call it answers: account keys, connection
+/// strings, client secrets and temporary keys. Names and the rest stay.
+#[tokio::test]
+async fn key_shaped_values_in_every_answer_are_masked() {
+    let s = setup().await;
+    let account_key = format!(
+        "{}==",
+        "Ab3dEf6hIj9lMn2pQr5tUv8x".repeat(4).get(..86).unwrap()
+    );
+    let sas_key = format!(
+        "{}=",
+        "Zy1xWv4uTs7rQp0oNm3lKj6i".repeat(2).get(..43).unwrap()
+    );
+    let client_secret = "abc8Q~Zx1Yw2Vu3Ts4Rq5Po6Nm7Lk8Ji9Hg0Fe1Dc";
+    let answer = format!(
+        r#"{{"name":"a1","properties":{{"provisioningState":"Succeeded","outputs":{{"k":{{"type":"String","value":"{account_key}"}}}},"primaryConnectionString":"Endpoint=sb://n.servicebus.windows.net/;SharedAccessKeyName=root;SharedAccessKey={sas_key}","conn":"DefaultEndpointsProtocol=https;AccountName=a1;AccountKey={account_key};EndpointSuffix=core.windows.net","secretText":"{client_secret}","credentials":{{"accessKeyId":"0123456789abcdef0123456789abcdef","secretAccessKey":"r2-secret-0a1b2c3d4e5f","sessionToken":"r2-session-6a7b8c9d"}}}}}}"#
+    );
+    let echo = "content-type: application/json\r\nx-echo: 1\r\n";
+    let rg = "/subscriptions/s-1/resourceGroups/g-1/providers";
+    for (host, method, path) in [
+        (
+            "management.azure.com",
+            "PUT",
+            format!("{rg}/Microsoft.Storage/storageAccounts/a1?api-version=2023-01-01"),
+        ),
+        ("graph.microsoft.com", "POST", "/v1.0/me/sendMail".into()),
+        (
+            "api.cloudflare.com",
+            "POST",
+            "/client/v4/zones/z-1/dns_records".into(),
+        ),
+    ] {
+        let (status, body) = call_with(&s, host, method, &path, echo, &answer).await;
+        assert_eq!(status, 200, "{host}: {body}");
+        for secret in [
+            account_key.as_str(),
+            sas_key.as_str(),
+            client_secret,
+            "r2-secret-0a1b2c3d4e5f",
+            "r2-session-6a7b8c9d",
+        ] {
+            assert!(
+                !body.contains(secret),
+                "{host}: {secret} reached the sandbox: {body}"
+            );
+        }
+        for kept in ["\"a1\"", "Succeeded", "AccountName=a1"] {
+            assert!(body.contains(kept), "{host}: {kept} was masked: {body}");
+        }
+    }
 }

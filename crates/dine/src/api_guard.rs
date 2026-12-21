@@ -46,6 +46,15 @@ pub const PORT: u16 = 443;
 /// whole to check what it sets.
 const MAX_BODY: usize = 1 << 20;
 const CONNECT: Duration = Duration::from_secs(15);
+/// The most of an answer that is text the guard reads to mask keys in it.
+const MAX_ANSWER: usize = 32 << 20;
+/// The hosts whose answers have every key-shaped value masked
+/// (`scrub::mask_api_keys`).
+const KEYED: &[&str] = &[
+    "management.azure.com",
+    "graph.microsoft.com",
+    "api.cloudflare.com",
+];
 
 /// Whether `host` is one the guard stands in for.
 pub fn guarded(host: &str) -> bool {
@@ -401,72 +410,50 @@ fn plain_path(path: &str) -> Option<String> {
 }
 
 /// Why a call to `host` would hand the sandbox a credential, if it would.
+/// On Azure Resource Manager, Microsoft Graph and Cloudflare, reading
+/// passes and a write passes only when it is on the guard's list of
+/// ordinary writes (`arm_write_ok`, `graph_write_ok`, `cloudflare_write_ok`):
+/// any other could mint a credential, run code holding one (a deployment
+/// whose outputs call `listKeys()`, a VM's run command), or give someone
+/// outside lasting access (a role assignment, a service principal).
 pub fn refused(host: &str, method: &Method, path: &str, body: &[u8]) -> Option<String> {
     let why = |what: &str| {
         Some(format!(
             "dine: {what} would hand the sandbox a credential; dine keeps credentials outside it"
         ))
     };
-    if host.eq_ignore_ascii_case("api.cloudflare.com") {
-        return cloudflare_refused(method, path).and_then(|w| why(&w));
-    }
-    if *method == Method::GET || *method == Method::HEAD || *method == Method::OPTIONS {
-        return None;
-    }
-    let lower = path.split('?').next().unwrap_or(path).to_ascii_lowercase();
-    let segs: Vec<&str> = lower.split('/').filter(|s| !s.is_empty()).collect();
-    let last = segs.last().copied().unwrap_or("");
-    let has = |s: &str| segs.contains(&s);
-    let why = |what: &str| {
+    let off_list = || {
         Some(format!(
-            "dine: {what} would hand the sandbox a credential; dine keeps credentials outside it"
+            "dine: {method} {} is not one of the ordinary writes dine lets through to {host}: \
+             it could mint a credential, run code holding one, or give someone lasting access; \
+             dine keeps credentials outside the sandbox",
+            path.split('?').next().unwrap_or(path)
         ))
     };
+    let read = matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
     match host.to_ascii_lowercase().as_str() {
+        "api.cloudflare.com" => {
+            if let Some(w) = cloudflare_refused(method, path) {
+                return why(&w);
+            }
+            (!read && !cloudflare_write_ok(path))
+                .then(off_list)
+                .flatten()
+        }
         "management.azure.com" => {
-            const SECRET: &[&str] = &[
-                "key",
-                "secret",
-                "credential",
-                "sas",
-                "connectionstring",
-                "password",
-                "token",
-                "appsettings",
-            ];
-            let list = last.starts_with("list") && SECRET.iter().any(|w| last.contains(w));
-            let listed = last == "list"
-                && segs
-                    .iter()
-                    .rev()
-                    .nth(1)
-                    .is_some_and(|p| SECRET.iter().any(|w| p.contains(w)));
-            if list || listed || last.starts_with("regenerate") || last == "publishxml" {
-                return why(&format!("POST {last}"));
-            }
-            if has("federatedidentitycredentials") {
-                return why("a federated identity credential");
-            }
-            None
+            let ok = read || plain_path(path).is_some_and(|p| arm_write_ok(method, &p));
+            (!ok).then(off_list).flatten()
         }
         "graph.microsoft.com" => {
-            for s in [
-                "addpassword",
-                "addkey",
-                "addtokensigningcertificate",
-                "federatedidentitycredentials",
-                "temporaryaccesspassmethods",
-                "resetpassword",
-            ] {
-                if has(s) {
-                    return why(s);
-                }
+            if read {
+                return None;
             }
-            let text = String::from_utf8_lossy(body).to_ascii_lowercase();
-            if text.contains("passwordcredentials") || text.contains("keycredentials") {
-                return why("setting passwordCredentials or keyCredentials");
+            if let Some(name) = graph_sets_credential(body) {
+                return why(&format!("setting {name}"));
             }
-            None
+            (!graph_write_ok(method, path, body))
+                .then(off_list)
+                .flatten()
         }
         // Antigravity's: guarded so each call gets the current access token
         // (msb would keep one per connection). What its token may reach on
@@ -478,12 +465,330 @@ pub fn refused(host: &str, method: &Method, path: &str, body: &[u8]) -> Option<S
             let p = decoded(path).to_ascii_lowercase();
             let hmac = p.split(['/', ';']).any(|seg| seg == "hmackeys");
             let batch = p.starts_with("/batch/storage");
-            (hmac || batch).then(|| format!("dine: {method} a Cloud Storage HMAC key would hand the sandbox a credential; dine keeps credentials outside it"))
+            (!read && (hmac || batch)).then(|| format!("dine: {method} a Cloud Storage HMAC key would hand the sandbox a credential; dine keeps credentials outside it"))
         }
         // No token of dine's goes in there: what it hands out, it hands to
         // a sign-in the sandbox already has.
         TOKEN_HOST => None,
         _ => why("a call to a host dine does not guard"),
+    }
+}
+
+/// Resource types (provider namespace and type chain, lower case) an ARM
+/// PUT, PATCH or DELETE may name: ones that hold no code to run, no
+/// identity and no grant of access, and whose keys come only from a POST
+/// the guard refuses. Anything else (deployments, VMs and their
+/// extensions and run commands, web and function apps, key vaults, role
+/// assignments, managed identities) is refused.
+const ARM_TYPES: &[&str] = &[
+    "microsoft.resources/tags",
+    "microsoft.storage/storageaccounts",
+    "microsoft.storage/storageaccounts/blobservices",
+    "microsoft.storage/storageaccounts/blobservices/containers",
+    "microsoft.storage/storageaccounts/fileservices",
+    "microsoft.storage/storageaccounts/fileservices/shares",
+    "microsoft.storage/storageaccounts/queueservices",
+    "microsoft.storage/storageaccounts/queueservices/queues",
+    "microsoft.storage/storageaccounts/tableservices",
+    "microsoft.storage/storageaccounts/tableservices/tables",
+    "microsoft.storage/storageaccounts/managementpolicies",
+    "microsoft.network/virtualnetworks",
+    "microsoft.network/virtualnetworks/subnets",
+    "microsoft.network/virtualnetworks/virtualnetworkpeerings",
+    "microsoft.network/networksecuritygroups",
+    "microsoft.network/networksecuritygroups/securityrules",
+    "microsoft.network/applicationsecuritygroups",
+    "microsoft.network/publicipaddresses",
+    "microsoft.network/networkinterfaces",
+    "microsoft.network/loadbalancers",
+    "microsoft.network/natgateways",
+    "microsoft.network/privateendpoints",
+    "microsoft.network/routetables",
+    "microsoft.network/routetables/routes",
+    "microsoft.network/dnszones",
+    "microsoft.network/dnszones/a",
+    "microsoft.network/dnszones/aaaa",
+    "microsoft.network/dnszones/caa",
+    "microsoft.network/dnszones/cname",
+    "microsoft.network/dnszones/mx",
+    "microsoft.network/dnszones/ns",
+    "microsoft.network/dnszones/ptr",
+    "microsoft.network/dnszones/srv",
+    "microsoft.network/dnszones/txt",
+    "microsoft.network/privatednszones",
+    "microsoft.network/privatednszones/a",
+    "microsoft.network/privatednszones/aaaa",
+    "microsoft.network/privatednszones/cname",
+    "microsoft.network/privatednszones/mx",
+    "microsoft.network/privatednszones/ptr",
+    "microsoft.network/privatednszones/srv",
+    "microsoft.network/privatednszones/txt",
+    "microsoft.network/privatednszones/virtualnetworklinks",
+    "microsoft.compute/disks",
+    "microsoft.compute/snapshots",
+    "microsoft.compute/images",
+    "microsoft.compute/availabilitysets",
+    "microsoft.compute/proximityplacementgroups",
+    "microsoft.insights/actiongroups",
+    "microsoft.insights/activitylogalerts",
+    "microsoft.insights/components",
+    "microsoft.insights/diagnosticsettings",
+    "microsoft.insights/metricalerts",
+    "microsoft.insights/scheduledqueryrules",
+    "microsoft.operationalinsights/workspaces",
+    "microsoft.sql/servers/databases",
+    "microsoft.sql/servers/firewallrules",
+    "microsoft.dbforpostgresql/flexibleservers/databases",
+    "microsoft.dbforpostgresql/flexibleservers/firewallrules",
+    "microsoft.dbformysql/flexibleservers/databases",
+    "microsoft.dbformysql/flexibleservers/firewallrules",
+    "microsoft.web/serverfarms",
+];
+
+/// ARM actions (a POST's last segment) that change only whether something
+/// runs, or read: starting a VM runs what the owner set it up to run.
+const ARM_ACTIONS: &[&str] = &[
+    "start",
+    "stop",
+    "restart",
+    "deallocate",
+    "poweroff",
+    "redeploy",
+    "checknameavailability",
+    "register",
+];
+
+/// ARM reads asked with a POST: a Resource Graph or cost query.
+const ARM_QUERIES: &[&str] = &[
+    "microsoft.resourcegraph/resources",
+    "microsoft.costmanagement/query",
+];
+
+/// Whether ARM write `method` on `path` (decoded, `plain_path`) is an
+/// ordinary one: a resource group, a resource of an `ARM_TYPES` type, or
+/// an `ARM_ACTIONS` action.
+fn arm_write_ok(method: &Method, path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    let segs: Vec<&str> = lower.split('/').filter(|s| !s.is_empty()).collect();
+    let changes = matches!(*method, Method::PUT | Method::PATCH | Method::DELETE);
+    if let ["subscriptions", _, "resourcegroups", _] = segs.as_slice() {
+        return changes;
+    }
+    // The resource is named after the last `providers`: a namespace, then
+    // type and name in turn; a POST's action follows the last name.
+    let Some(at) = segs.iter().rposition(|s| *s == "providers") else {
+        return false;
+    };
+    let Some((ns, rest)) = segs[at + 1..].split_first() else {
+        return false;
+    };
+    let chain = |types: &[&str]| {
+        std::iter::once(*ns)
+            .chain(types.iter().step_by(2).copied())
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    match (method, rest.len() % 2) {
+        (m, 0) if !rest.is_empty() && m != Method::POST => {
+            ARM_TYPES.contains(&chain(rest).as_str())
+        }
+        (&Method::POST, 1) => {
+            let action = rest[rest.len() - 1];
+            ARM_ACTIONS.contains(&action) || ARM_QUERIES.contains(&chain(rest).as_str())
+        }
+        _ => false,
+    }
+}
+
+/// Members of a Graph body that would set a credential.
+const GRAPH_CREDENTIAL_MEMBERS: &[&str] = &[
+    "passwordcredentials",
+    "keycredentials",
+    "passwordprofile",
+    "federatedidentitycredentials",
+];
+
+/// The credential member a Graph body sets, if it sets one: every member
+/// name, at any depth (a `$batch`'s requests too), as Graph reads it, so a
+/// name spelled with JSON escapes counts. A body that is not JSON is read
+/// as text.
+fn graph_sets_credential(body: &[u8]) -> Option<&'static str> {
+    fn walk(v: &serde_json::Value) -> Option<&'static str> {
+        match v {
+            serde_json::Value::Object(m) => m
+                .iter()
+                .find_map(|(k, _)| {
+                    let k = k.to_ascii_lowercase();
+                    GRAPH_CREDENTIAL_MEMBERS.iter().copied().find(|c| *c == k)
+                })
+                .or_else(|| m.values().find_map(walk)),
+            serde_json::Value::Array(a) => a.iter().find_map(walk),
+            _ => None,
+        }
+    }
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return None;
+    }
+    match serde_json::from_slice::<serde_json::Value>(body) {
+        Ok(v) => walk(&v),
+        Err(_) => {
+            let text = String::from_utf8_lossy(body).to_ascii_lowercase();
+            GRAPH_CREDENTIAL_MEMBERS
+                .iter()
+                .copied()
+                .find(|c| text.contains(c))
+        }
+    }
+}
+
+/// What under `/me` or `/users/{id}` is the user's own data, which Graph
+/// writes may change: mail, calendar, files, to-do, contacts, notes, chats.
+const GRAPH_USER_DATA: &[&str] = &[
+    "messages",
+    "mailfolders",
+    "sendmail",
+    "events",
+    "calendar",
+    "calendars",
+    "calendargroups",
+    "drive",
+    "todo",
+    "contacts",
+    "contactfolders",
+    "onenote",
+    "outlook",
+    "chats",
+    "planner",
+];
+
+/// Path segments no Graph write may name, wherever: sharing, membership,
+/// sign-in methods, app grants and mail forwarding rules all give someone
+/// lasting access.
+const GRAPH_NEVER: &[&str] = &[
+    "permissions",
+    "invite",
+    "createlink",
+    "members",
+    "owners",
+    "$ref",
+    "authentication",
+    "approleassignments",
+    "approleassignedto",
+    "oauth2permissiongrants",
+    "messagerules",
+    "calendarpermissions",
+];
+
+/// Whether Graph write `method` on `path` (`/v1.0/...` or `/beta/...`)
+/// is an ordinary one: on the user's own data (`GRAPH_USER_DATA`), a
+/// SharePoint drive or list item, a chat or channel message, a read asked
+/// with a POST; a `$batch` whose every request is one of those.
+fn graph_write_ok(method: &Method, path: &str, body: &[u8]) -> bool {
+    let Some(p) = plain_path(path) else {
+        return false;
+    };
+    let lower = p.to_ascii_lowercase();
+    let segs: Vec<&str> = lower.split('/').filter(|s| !s.is_empty()).collect();
+    let ["v1.0" | "beta", rest @ ..] = segs.as_slice() else {
+        return false;
+    };
+    if rest == ["$batch"] {
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+            return false;
+        };
+        let Some(reqs) = v.get("requests").and_then(|r| r.as_array()) else {
+            return false;
+        };
+        return reqs.iter().all(|r| {
+            let (Some(m), Some(url)) = (
+                r.get("method").and_then(|m| m.as_str()),
+                r.get("url").and_then(|u| u.as_str()),
+            ) else {
+                return false;
+            };
+            let Ok(m) = Method::from_bytes(m.to_ascii_uppercase().as_bytes()) else {
+                return false;
+            };
+            if matches!(m, Method::GET | Method::HEAD) {
+                return true;
+            }
+            let Some(p) = plain_path(&format!("/{}", url.trim_start_matches('/'))) else {
+                return false;
+            };
+            let lower = p.to_ascii_lowercase();
+            let segs: Vec<&str> = lower.split('/').filter(|s| !s.is_empty()).collect();
+            graph_call_ok(&m, &segs)
+        });
+    }
+    graph_call_ok(method, rest)
+}
+
+/// `graph_write_ok` for one call, its path's segments after the version.
+fn graph_call_ok(method: &Method, segs: &[&str]) -> bool {
+    if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        return true;
+    }
+    if segs.iter().any(|s| GRAPH_NEVER.contains(s)) {
+        return false;
+    }
+    let reads = [
+        "getbyids",
+        "checkmembergroups",
+        "getmembergroups",
+        "checkmemberobjects",
+        "getmemberobjects",
+    ];
+    if *method == Method::POST
+        && (segs == ["search", "query"] || segs.last().is_some_and(|l| reads.contains(l)))
+    {
+        return true;
+    }
+    match segs {
+        ["me", sub, ..] | ["users", _, sub, ..] => GRAPH_USER_DATA.contains(sub),
+        ["drives", _, _, ..] => true,
+        ["sites", _, "drive" | "drives" | "lists", ..] => true,
+        ["chats", _, "messages", ..] => true,
+        ["teams", _, "channels", _, "messages", ..] => true,
+        _ => false,
+    }
+}
+
+/// Whether a Cloudflare write on `path` is an ordinary one: Workers, KV,
+/// R2 buckets (not R2's temporary credentials), D1, Pages, Queues,
+/// Vectorize, Workers AI and Images on an account; a new zone; a zone's DNS
+/// records, cache, settings, rules, Workers routes and firewall.
+fn cloudflare_write_ok(path: &str) -> bool {
+    let Some(p) = plain_path(path) else {
+        return false;
+    };
+    let lower = p.to_ascii_lowercase();
+    let segs: Vec<&str> = lower.split('/').filter(|s| !s.is_empty()).collect();
+    match segs.as_slice() {
+        ["client", "v4", "accounts", _, rest @ ..] => matches!(
+            rest,
+            ["workers", ..]
+                | ["storage", "kv", ..]
+                | ["r2", "buckets", ..]
+                | ["d1", ..]
+                | ["pages", ..]
+                | ["queues", ..]
+                | ["vectorize", ..]
+                | ["ai", ..]
+                | ["images", ..]
+        ),
+        ["client", "v4", "zones"] => true,
+        ["client", "v4", "zones", _, area, ..] => matches!(
+            *area,
+            "dns_records"
+                | "purge_cache"
+                | "settings"
+                | "rulesets"
+                | "workers"
+                | "pagerules"
+                | "firewall"
+                | "filters"
+        ),
+        _ => false,
     }
 }
 
@@ -786,9 +1091,36 @@ impl Guard {
             }
         }
         let keep = secrets.iter().map(Vec::len).max().unwrap_or(1) - 1;
+        let scrubbed = Scrub::new(body, secrets, keep, None, "");
+        // An Azure, Graph or Cloudflare answer that is text is read whole,
+        // so a key anywhere in it (a deployment's outputs, a connection
+        // string) is masked wherever it falls. Files and event streams
+        // stream as they are, with only the token masked.
+        let text = parts
+            .headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_ascii_lowercase)
+            .is_none_or(|t| {
+                !t.starts_with("text/event-stream")
+                    && (t.starts_with("text/") || t.contains("json") || t.contains("xml"))
+            });
+        if !(text && KEYED.contains(&host)) {
+            return Ok(Response::from_parts(parts, scrubbed.boxed_unsync()));
+        }
+        let mut whole = http_body_util::Limited::new(scrubbed, MAX_ANSWER)
+            .collect()
+            .await
+            .map_err(|e| anyhow::anyhow!("reading {host}'s answer: {e}"))?
+            .to_bytes()
+            .to_vec();
+        crate::scrub::mask_api_keys(&mut whole);
+        parts.headers.remove(header::CONTENT_LENGTH);
         Ok(Response::from_parts(
             parts,
-            Scrub::new(body, secrets, keep, None, "").boxed_unsync(),
+            http_body_util::Full::new(Bytes::from(whole))
+                .map_err(|e| match e {})
+                .boxed_unsync(),
         ))
     }
 }

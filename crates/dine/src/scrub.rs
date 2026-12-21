@@ -1,6 +1,7 @@
 //! Masking secrets out of what a sandbox is sent: header values and
 //! response bodies, chunk by chunk, keeping lengths. Used by the AWS proxy
-//! (the real keys) and the cookie proxy (a profile's cookie values).
+//! (the real keys), the API guard (its tokens, and every key-shaped value)
+//! and the cookie proxy (a profile's cookie values).
 
 use hyper::body::{Body, Bytes, Frame, Incoming};
 use std::future::Future;
@@ -140,9 +141,84 @@ pub const CREDENTIAL_FIELDS: &[&str] = &[
 /// field in `b` (JSON, JSON inside a JSON string, XML, `KEY=value`,
 /// `key = value`) and the body of every PEM private key. Whether it found one.
 pub fn mask_credentials(b: &mut [u8]) -> bool {
+    mask_fields(b, &[CREDENTIAL_FIELDS])
+}
+
+/// More field names whose value is a key, a secret or a connection string
+/// holding one, as Azure, Microsoft Graph and Cloudflare name them.
+pub const API_KEY_FIELDS: &[&str] = &[
+    "accountkey",
+    "sharedaccesskey",
+    "sharedaccesssignature",
+    "primarykey",
+    "secondarykey",
+    "primarymasterkey",
+    "secondarymasterkey",
+    "primaryreadonlymasterkey",
+    "secondaryreadonlymasterkey",
+    "primaryconnectionstring",
+    "secondaryconnectionstring",
+    "connectionstring",
+    "clientsecret",
+    "client_secret",
+    "secrettext",
+    "sig",
+    "token",
+    "accesstoken",
+    "access_token",
+    "refreshtoken",
+    "refresh_token",
+];
+
+/// `mask_credentials`, and also the values of `API_KEY_FIELDS` and every
+/// quoted value shaped like a key whatever it is named: base64 of 32 or 64
+/// bytes (Azure's account, Service Bus and Cosmos DB keys) and Microsoft
+/// Entra client secrets. Whether it found one.
+pub fn mask_api_keys(b: &mut [u8]) -> bool {
+    mask_fields(b, &[CREDENTIAL_FIELDS, API_KEY_FIELDS]) | mask_key_shapes(b)
+}
+
+/// Overwrites every `"..."` whose contents look like a key.
+fn mask_key_shapes(b: &mut [u8]) -> bool {
+    let b64 = |c: &u8| c.is_ascii_alphanumeric() || *c == b'+' || *c == b'/';
+    let key = |v: &[u8]| match v.len() {
+        44 => v[..43].iter().all(b64) && v[43] == b'=',
+        88 => v[..86].iter().all(b64) && v.ends_with(b"=="),
+        // Entra client secrets: three characters, a digit, `Q~`, the rest.
+        34..=48 => {
+            v[3].is_ascii_digit()
+                && v[4] == b'Q'
+                && v[5] == b'~'
+                && v.iter()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_~.-".contains(c))
+        }
+        _ => false,
+    };
+    let mut found = false;
+    let mut i = 0;
+    while let Some(open) = b[i..].iter().position(|&c| c == b'"').map(|j| i + j) {
+        let Some(close) = b[open + 1..]
+            .iter()
+            .position(|&c| c == b'"')
+            .map(|j| open + 1 + j)
+        else {
+            break;
+        };
+        if key(&b[open + 1..close]) {
+            b[open + 1..close].fill(b'*');
+            found = true;
+        }
+        i = close + 1;
+    }
+    found
+}
+
+/// Masks the value of every field named in `fields`, and the body of every
+/// PEM private key.
+fn mask_fields(b: &mut [u8], fields: &[&[&str]]) -> bool {
     let lower = b.to_ascii_lowercase();
     let mut found = false;
-    for f in CREDENTIAL_FIELDS {
+    for f in fields.iter().flat_map(|f| f.iter()) {
         let mut from = 0;
         while let Some(i) = find(&lower[from..], f.as_bytes()).map(|i| i + from) {
             from = i + f.len();
