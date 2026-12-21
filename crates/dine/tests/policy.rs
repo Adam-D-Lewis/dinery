@@ -26,15 +26,51 @@ fn net_with(p: &Policy, lan: &[std::net::IpAddr]) -> Vec<String> {
         .iter()
         .position(|x| x.starts_with("--net"))
         .unwrap_or(a.len());
-    a[i..].iter().take_while(|x| *x != "-v").cloned().collect()
+    let rules: Vec<String> = a[i..].iter().take_while(|x| *x != "-v").cloned().collect();
+    without_fixed(&rules)
+}
+
+/// The rules every sandbox gets first (the host and the cloud host
+/// services denied), left out so a test shows its own; checked by
+/// `every_sandbox_is_denied_the_host_its_addresses_and_host_services_first`.
+fn without_fixed(rules: &[String]) -> Vec<String> {
+    let fixed: Vec<String> = std::iter::once("deny@host".to_string())
+        .chain(
+            dine::addrs::HOST_SERVICES
+                .iter()
+                .map(|c| format!("deny@{}", dine::addrs::Cidr::parse(c).unwrap().rule())),
+        )
+        .collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < rules.len() {
+        if rules[i] == "--net-rule" && rules.get(i + 1).is_some_and(|r| fixed.contains(r)) {
+            i += 2;
+        } else {
+            out.push(rules[i].clone());
+            i += 1;
+        }
+    }
+    out
 }
 
 #[test]
 fn the_default_policy_is_public_internet_with_default_resources() {
     let p = Policy::default();
     assert_eq!(
-        restore_args(&p, &Reach::default()),
-        s(&["-c", "2", "-m", "1024M"])
+        without_fixed(&restore_args(&p, &Reach::default())),
+        s(&[
+            "-c",
+            "2",
+            "-m",
+            "1024M",
+            "--net-default",
+            "deny",
+            "--net-rule",
+            "allow@dns",
+            "--net-rule",
+            "allow@public"
+        ])
     );
 }
 
@@ -94,7 +130,7 @@ fn an_allowlist_drops_the_public_internet() {
     assert!(net(&p).contains(&"allow@pypi.org".to_string()));
     assert!(!net(&p).contains(&"allow@public".to_string()));
     let reset = apply(&p, &PolicyChange::NetReset).unwrap();
-    assert_eq!(net(&reset), Vec::<String>::new());
+    assert_eq!(net(&reset), net(&Policy::default()));
 }
 
 #[test]
@@ -127,7 +163,7 @@ fn hosts_cannot_smuggle_rules_or_name_groups() {
     }
     for host in [
         "1.2.3.4",
-        "10.0.0.0/8",
+        "10.0.0.0/24",
         "2001:db8::1",
         "sub.example.co.uk",
         "*.example.com",
@@ -1225,7 +1261,13 @@ fn an_allowlist_still_reaches_the_hosts_of_granted_credentials() {
         ..Default::default()
     };
     let a = restore_args(&p, &reach);
-    let rules: Vec<&String> = a.iter().skip_while(|x| *x != "--net-default").collect();
+    let rules: Vec<String> = a
+        .iter()
+        .skip_while(|x| *x != "--net-default")
+        .cloned()
+        .collect();
+    let rules = without_fixed(&rules);
+    let rules: Vec<&String> = rules.iter().collect();
     assert_eq!(
         rules,
         s(&[
@@ -1276,18 +1318,19 @@ fn a_lan_address_the_user_allowed_is_reachable() {
     let only = apply(
         &Policy::default(),
         &PolicyChange::NetSet {
-            network: network(true, &["10.0.0.30", "10.1.0.0/16"], &[]),
+            network: network(true, &["10.0.0.30", "10.1.0.0/24"], &[]),
         },
     )
     .unwrap();
     let a = net(&only);
     assert!(
-        a.windows(2).any(|w| w == ["--net-rule", "allow@10.0.0.30"]),
+        a.windows(2)
+            .any(|w| w == ["--net-rule", "allow@10.0.0.30:tcp"]),
         "{a:?}"
     );
     assert!(
         a.windows(2)
-            .any(|w| w == ["--net-rule", "allow@10.1.0.0/16"]),
+            .any(|w| w == ["--net-rule", "allow@10.1.0.0/24:tcp"]),
         "{a:?}"
     );
     assert!(!a.iter().any(|x| x == "allow@public"), "{a:?}");
@@ -2091,4 +2134,174 @@ fn swapped_credentials_come_with_the_value_a_request_carries() {
             ("gh".into(), "value-of-gh".into(), s(&["api.github.com"])),
         ]
     );
+}
+
+// ISO-1: `--allow` with an address is never a way to cloud metadata, the
+// host's loopback (msb dials its gateway pool and loopback from the host),
+// shared address space or a whole network, on any path that sets a
+// network: the most anyone opens a sandbox to is the internet or a few
+// addresses on a private network, on TCP 443.
+#[test]
+fn an_allow_never_opens_metadata_loopback_or_a_whole_network() {
+    for target in [
+        "169.254.169.254",
+        "169.254.0.0/16",
+        "100.64.0.0/10",
+        "100.100.100.200",
+        "127.0.0.1",
+        "127.0.0.0/8",
+        "0.0.0.0/0",
+        "0.0.0.0",
+        "::/0",
+        "::1",
+        "::ffff:127.0.0.1",
+        "64:ff9b::a9fe:a9fe",
+        "fe80::1",
+        "fd00::/8",
+        "fd00:ec2::254",
+        "192.168.0.0/16",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "168.63.129.16",
+        "8.0.0.0/5",
+        "224.0.0.1",
+    ] {
+        let changes = [
+            PolicyChange::NetAllow {
+                host: target.into(),
+            },
+            PolicyChange::NetOnly {
+                hosts: s(&[target]),
+            },
+            PolicyChange::NetSet {
+                network: network(false, &[target], &[]),
+            },
+            PolicyChange::NetSet {
+                network: network(true, &[target], &[]),
+            },
+        ];
+        for c in changes {
+            let r = apply(&Policy::default(), &c);
+            assert!(
+                matches!(r, Err(PolicyError::NotReachable(_))),
+                "{target} accepted by {c:?}: {r:?}"
+            );
+        }
+        // Blocking it stays possible.
+        assert!(
+            apply(
+                &Policy::default(),
+                &PolicyChange::NetDeny {
+                    host: target.into()
+                }
+            )
+            .is_ok(),
+            "{target}: deny refused"
+        );
+    }
+    // A private address or a small private range: TCP 443 only, as a LAN
+    // host. A public address or range: as the rest of the internet.
+    let p = apply(
+        &Policy::default(),
+        &PolicyChange::NetSet {
+            network: network(
+                true,
+                &["192.168.1.20", "10.1.2.0/24", "fd12::7", "203.0.113.0/24"],
+                &[],
+            ),
+        },
+    )
+    .unwrap();
+    let a = net(&p);
+    for ip in ["192.168.1.20", "10.1.2.0/24", "[fd12::7]"] {
+        for rule in [
+            format!("deny@{ip}:tcp:1-442"),
+            format!("deny@{ip}:tcp:444-65535"),
+            format!("allow@{ip}:tcp"),
+        ] {
+            assert!(a.contains(&rule), "{rule} missing: {a:?}");
+        }
+        assert!(!a.contains(&format!("allow@{ip}")), "all ports: {a:?}");
+    }
+    assert!(a.contains(&"allow@203.0.113.0/24".to_string()), "{a:?}");
+    // A stored policy from before keeps none of what is refused now.
+    let old = Policy {
+        network: network(true, &["169.254.169.254", "127.0.0.1", "example.com"], &[]),
+        ..Default::default()
+    };
+    let a = net(&old);
+    assert!(
+        !a.iter()
+            .any(|r| r.contains("169.254.169.254") && r.starts_with("allow")),
+        "{a:?}"
+    );
+    assert!(!a.iter().any(|r| r.contains("127.0.0.1")), "{a:?}");
+    assert!(a.contains(&"allow@example.com".to_string()), "{a:?}");
+}
+
+// ISO-2 and ISO-5: whatever the network setting, msb is told to deny the
+// sandbox's gateway (the host), the cloud host services (Azure's
+// WireServer is a public address to msb) and every address of the machine
+// itself and its global IPv6 subnets, before anything is allowed.
+#[test]
+fn every_sandbox_is_denied_the_host_its_addresses_and_host_services_first() {
+    let own = vec![
+        dine::addrs::Cidr::parse("203.0.113.10").unwrap(),
+        dine::addrs::Cidr::parse("2001:db8:5::10").unwrap(),
+        dine::addrs::Cidr::parse("2001:db8:5::/64").unwrap(),
+        dine::addrs::Cidr::parse("192.168.1.10").unwrap(),
+    ];
+    let shapes = [
+        Policy::default(),
+        apply(
+            &Policy::default(),
+            &PolicyChange::NetDeny {
+                host: "ads.example.com".into(),
+            },
+        )
+        .unwrap(),
+        apply(
+            &Policy::default(),
+            &PolicyChange::NetOnly {
+                hosts: s(&["github.com", "192.168.1.0/24", "203.0.113.0/24"]),
+            },
+        )
+        .unwrap(),
+        apply(&Policy::default(), &PolicyChange::NetOnly { hosts: vec![] }).unwrap(),
+    ];
+    for p in shapes {
+        let a = restore_args(
+            &p,
+            &Reach {
+                own: own.clone(),
+                lan: vec!["192.168.1.10".parse().unwrap()],
+                ..Default::default()
+            },
+        );
+        let at = |r: &str| a.iter().position(|x| x == r);
+        assert_eq!(
+            a.iter()
+                .position(|x| x == "--net-default")
+                .map(|i| &a[i + 1]),
+            Some(&"deny".to_string()),
+            "{a:?}"
+        );
+        let first_allow = a
+            .iter()
+            .position(|x| x.starts_with("allow@") && x != "allow@dns")
+            .unwrap_or(a.len());
+        for deny in [
+            "deny@host",
+            "deny@168.63.129.16",
+            "deny@169.254.169.254",
+            "deny@[fd00:ec2::254]",
+            "deny@203.0.113.10",
+            "deny@[2001:db8:5::10]",
+            "deny@[2001:db8:5::/64]",
+            "deny@192.168.1.10",
+        ] {
+            let i = at(deny).unwrap_or_else(|| panic!("{deny} missing: {a:?}"));
+            assert!(i < first_allow, "{deny} after an allow: {a:?}");
+        }
+    }
 }

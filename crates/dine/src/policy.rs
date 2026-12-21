@@ -10,6 +10,8 @@ use std::net::IpAddr;
 pub enum PolicyError {
     #[error("{0:?} is not a host, wildcard (*.example.com), IP address or CIDR range")]
     BadHost(String),
+    #[error("a sandbox cannot be opened to {0}")]
+    NotReachable(String),
     #[error("cannot mount there: {0}")]
     BadMount(String),
     #[error("{0}")]
@@ -130,18 +132,34 @@ fn host(h: &str) -> Result<String, PolicyError> {
     }
 }
 
+/// A host a sandbox may be opened to: a name, or an address or range that
+/// [`crate::addrs::allow_target`] accepts (the internet, or a few
+/// addresses on a private network). Never metadata, loopback, link-local,
+/// shared address space or a whole network, for anyone: wider reach is
+/// the machine's LAN hosts, which only the owner sets.
+fn allowed_host(h: &str) -> Result<String, PolicyError> {
+    let h = host(h)?;
+    match crate::addrs::Cidr::parse(&h) {
+        None => Ok(h),
+        Some(c) => match crate::addrs::allow_target(&c) {
+            Ok(_) => Ok(h),
+            Err(why) => Err(PolicyError::NotReachable(why)),
+        },
+    }
+}
+
 /// Hosts checked and tidied (lowercase, once each). A blocked host is
 /// meaningless to an allowlist, so the pair is refused rather than dropped.
 fn checked_network(n: &Network) -> Result<Network, PolicyError> {
-    let tidy = |hosts: &[String]| -> Result<Vec<String>, PolicyError> {
+    let tidy = |hosts: &[String], check: fn(&str) -> Result<String, PolicyError>| {
         let mut out: Vec<String> = Vec::new();
         for h in hosts {
-            let h = host(h)?;
+            let h = check(h)?;
             if !out.contains(&h) {
                 out.push(h);
             }
         }
-        Ok(out)
+        Ok::<_, PolicyError>(out)
     };
     if n.allowlist && !n.deny.is_empty() {
         return Err(PolicyError::BadNetwork(
@@ -150,8 +168,8 @@ fn checked_network(n: &Network) -> Result<Network, PolicyError> {
     }
     Ok(Network {
         allowlist: n.allowlist,
-        allow: tidy(&n.allow)?,
-        deny: tidy(&n.deny)?,
+        allow: tidy(&n.allow, allowed_host)?,
+        deny: tidy(&n.deny, host)?,
     })
 }
 
@@ -210,7 +228,7 @@ pub fn apply(p: &Policy, change: &PolicyChange) -> Result<Policy, PolicyError> {
     let mut p = p.clone();
     match change {
         PolicyChange::NetAllow { host: h } => {
-            let h = host(h)?;
+            let h = allowed_host(h)?;
             p.network.deny.retain(|d| d != &h);
             if !p.network.allow.contains(&h) {
                 p.network.allow.push(h);
@@ -224,7 +242,10 @@ pub fn apply(p: &Policy, change: &PolicyChange) -> Result<Policy, PolicyError> {
             }
         }
         PolicyChange::NetOnly { hosts } => {
-            p.network.allow = hosts.iter().map(|h| host(h)).collect::<Result<_, _>>()?;
+            p.network.allow = hosts
+                .iter()
+                .map(|h| allowed_host(h))
+                .collect::<Result<_, _>>()?;
             p.network.deny.clear();
             p.network.allowlist = true;
         }
@@ -313,6 +334,11 @@ pub struct Reach {
     /// Where the sandbox's traffic is logged (`crate::egress`), when the
     /// network audit is on.
     pub audit: Option<NetAudit>,
+    /// The machine's own addresses and global IPv6 subnets
+    /// (`crate::addrs::own`): denied before anything is allowed, since msb
+    /// dials a sandbox's connections from the host, where they would land
+    /// on the host's own services.
+    pub own: Vec<crate::addrs::Cidr>,
 }
 
 /// A sandbox's address at the egress proxy: msb dials all of its TCP and
@@ -543,6 +569,13 @@ fn rule_ip(ip: &IpAddr) -> String {
 }
 
 /// Flags for `msb restore`: resources, network rules, then mounts.
+///
+/// Every sandbox gets rules, the open internet too: msb's own default
+/// ("public") counts the machine's own public addresses and Azure's
+/// WireServer as the internet. First, before anything is allowed: the
+/// sandbox's gateway (the host), the cloud host services
+/// (`crate::addrs::HOST_SERVICES`) and the machine's own addresses
+/// (`Reach::own`).
 pub fn restore_args(p: &Policy, reach: &Reach) -> Vec<String> {
     let mut a = vec![
         "-c".into(),
@@ -565,53 +598,74 @@ pub fn restore_args(p: &Policy, reach: &Reach) -> Vec<String> {
             .collect(),
         false => Vec::new(),
     };
-    if n.allowlist
-        || !n.deny.is_empty()
-        || !n.allow.is_empty()
-        || !lan.is_empty()
-        || !reach.withheld.is_empty()
-        || reach.audit.is_some()
+    a.extend(["--net-default".to_string(), "deny".to_string()]);
+    let mut rule = |r: String| a.extend(["--net-rule".into(), r]);
+    match reach.audit {
+        // They close the host already.
+        Some(_) => audit_rules().into_iter().for_each(&mut rule),
+        None => {
+            rule("allow@dns".into());
+            rule("deny@host".into());
+        }
+    }
+    for c in crate::addrs::HOST_SERVICES
+        .iter()
+        .filter_map(|c| crate::addrs::Cidr::parse(c))
+        .chain(reach.own.iter().copied())
     {
-        let mut rule = |r: String| a.extend(["--net-rule".into(), r]);
-        match reach.audit {
-            Some(_) => audit_rules().into_iter().for_each(&mut rule),
-            None => rule("allow@dns".into()),
+        rule(format!("deny@{}", c.rule()));
+    }
+    n.deny
+        .iter()
+        .for_each(|h| rule(format!("deny@{}", msb_host(h))));
+    reach
+        .withheld
+        .iter()
+        .for_each(|h| rule(format!("deny@{h}")));
+    // A private address is a LAN host: TCP 443 only.
+    let https_only = |ip: &str, rule: &mut dyn FnMut(String)| {
+        rule(format!("deny@{ip}:tcp:1-442"));
+        rule(format!("deny@{ip}:tcp:444-65535"));
+        rule(format!("allow@{ip}:tcp"));
+    };
+    // With the audit, the egress proxy keeps to the names: msb cannot
+    // once DNS goes through the proxy (it matches names by what its
+    // own resolver answered). Its IP rules stay.
+    if reach.audit.is_none() {
+        for h in n.allow.iter().chain(creds.iter().copied()) {
+            match crate::addrs::Cidr::parse(h) {
+                None => rule(format!("allow@{h}")),
+                // Checked when set; a policy stored before is checked here.
+                Some(c) => match crate::addrs::allow_target(&c) {
+                    Ok(crate::addrs::Target::Public) => rule(format!("allow@{}", c.rule())),
+                    Ok(crate::addrs::Target::Private) => https_only(&c.rule(), &mut rule),
+                    Err(why) => tracing::warn!("left out of a sandbox's network: {why}"),
+                },
+            }
         }
-        n.deny.iter().for_each(|h| rule(format!("deny@{h}")));
-        reach
-            .withheld
-            .iter()
-            .for_each(|h| rule(format!("deny@{h}")));
-        // With the audit, the egress proxy keeps to the names: msb cannot
-        // once DNS goes through the proxy (it matches names by what its
-        // own resolver answered). Its IP rules stay.
-        if reach.audit.is_none() {
-            n.allow.iter().for_each(|h| rule(format!("allow@{h}")));
-            creds.iter().for_each(|h| rule(format!("allow@{h}")));
-        }
-        // msb drops a DNS answer with a private address unless a rule
-        // without ports allows that address, so the allow has none and the
-        // other TCP ports are denied before it.
-        for ip in lan {
-            let ip = rule_ip(ip);
-            rule(format!("deny@{ip}:tcp:1-442"));
-            rule(format!("deny@{ip}:tcp:444-65535"));
-            rule(format!("allow@{ip}:tcp"));
-        }
-        if !n.allowlist || reach.audit.is_some() {
-            rule("allow@public".into());
-        }
-        let at = a
-            .iter()
-            .position(|x| x == "--net-rule")
-            .expect("a rule was added");
-        a.splice(at..at, ["--net-default".to_string(), "deny".to_string()]);
+    }
+    // msb drops a DNS answer with a private address unless a rule
+    // without ports allows that address, so the allow has none and the
+    // other TCP ports are denied before it.
+    for ip in lan {
+        https_only(&rule_ip(ip), &mut rule);
+    }
+    if !n.allowlist || reach.audit.is_some() {
+        rule("allow@public".into());
     }
     for m in &p.mounts {
         let ro = if m.read_only { ":ro" } else { "" };
         a.extend(["-v".into(), format!("{}:{}{ro}", m.host, m.guest)]);
     }
     a
+}
+
+/// A host as an msb rule names it: an IPv6 address or range in brackets.
+fn msb_host(h: &str) -> String {
+    match crate::addrs::Cidr::parse(h) {
+        Some(c) => c.rule(),
+        None => h.to_string(),
+    }
 }
 
 /// The hosts the sandbox's granted credentials go to, each once, in the

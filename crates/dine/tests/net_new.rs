@@ -112,14 +112,14 @@ async fn the_starters_default_network_applies_unless_flags_choose_another() {
 
     let boot = w.boot_with(&["--net", "open"]).await;
     assert!(
-        !boot.contains("--net-default"),
+        boot.contains("allow@public"),
         "flags win over the default: {boot}"
     );
 
     w.cli_ok(&["net", "default", "--reset"]);
     let boot = w.boot_with(&[]).await;
     assert!(
-        !boot.contains("--net-default"),
+        boot.contains("allow@public"),
         "back to the public internet: {boot}"
     );
 }
@@ -141,4 +141,58 @@ async fn a_bad_host_is_refused_before_anything_boots() {
     let said = w.cli_err(&["net", "default", "--allow", "exa mple.com"]);
     assert!(said.contains("is not a host"), "{said}");
     assert!(w.boots().is_empty());
+}
+
+// ISO-1 through real dined: no path that sets a network opens a sandbox to
+// cloud metadata, the host's loopback, shared address space or a whole
+// private network, so nothing boots.
+#[tokio::test]
+async fn no_path_opens_a_sandbox_to_metadata_loopback_or_a_whole_network() {
+    let w = World::start();
+    for target in [
+        "169.254.169.254",
+        "100.64.0.0/10",
+        "127.0.0.1",
+        "192.168.0.0/16",
+    ] {
+        let said = w.cli_err(&[
+            "new",
+            "--agent",
+            SHELL,
+            "--no-attach",
+            "--net",
+            "only",
+            "--allow",
+            target,
+        ]);
+        assert!(said.contains("cannot be opened to"), "{target}: {said}");
+        let said = w.cli_err(&["net", "default", "--allow", target]);
+        assert!(said.contains("cannot be opened to"), "{target}: {said}");
+    }
+    assert!(w.boots().is_empty());
+    let id = w.d.new_agent(&["--agent", SHELL]);
+    w.d.wait_started(&id).await;
+    let ws = id.workspace.to_string();
+    let said = w.cli_err(&["net", "allow", &ws, "169.254.169.254"]);
+    assert!(said.contains("cannot be opened to"), "{said}");
+}
+
+// ISO-2 through real dined: an open-internet sandbox is denied the
+// machine's own addresses before msb's "public" lets it out.
+#[tokio::test]
+async fn an_open_sandbox_is_denied_the_machines_own_addresses() {
+    let w = World::start();
+    let boot = w.boot_with(&["--net", "open"]).await;
+    let own = dine::addrs::own();
+    assert!(!own.is_empty(), "this machine has an address");
+    let public = boot.find("allow@public").expect("open internet");
+    for c in own {
+        let deny = format!("--net-rule deny@{} ", c.rule());
+        let at = boot
+            .find(&deny)
+            .unwrap_or_else(|| panic!("{deny}missing: {boot}"));
+        assert!(at < public, "{boot}");
+    }
+    assert!(boot.contains("--net-rule deny@host "), "{boot}");
+    assert!(boot.contains("--net-rule deny@168.63.129.16 "), "{boot}");
 }

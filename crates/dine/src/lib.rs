@@ -1,4 +1,5 @@
 pub mod activation;
+pub mod addrs;
 pub mod admission;
 pub mod agentdef;
 pub mod antigravity;

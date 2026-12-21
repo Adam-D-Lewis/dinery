@@ -1408,6 +1408,7 @@ async fn reach(
         credential_hosts: needed,
         withheld: withheld.into_iter().chain(minting).collect(),
         audit,
+        own: crate::addrs::own(),
     }
 }
 
