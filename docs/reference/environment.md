@@ -40,7 +40,7 @@ Set these in front of the install command, like `curl -fsSL .../install.sh | DIN
 | `DINE_APP_URL` | The web app's address, with the trailing slash, like `https://dine.example.com/`. LAN-open mode accepts only this Origin. Default `http://127.0.0.1:7433/`. Kept. |
 | `DINE_LAN_ADDR` | The address for previews on the home network (a private or tailnet IPv4 address), or `off`. Default: the machine's private address. Kept. [previews.md](../previews.md) |
 | `DINE_PREVIEW_DOMAIN` | Serve previews at `https://<port>-<sandbox>.<domain>/` behind your HTTPS proxy. `off` removes it and the two below. Kept. |
-| `DINE_PREVIEW_LISTEN` | `ip:port` where that preview server listens, on the machine the proxy reaches. Kept. |
+| `DINE_PREVIEW_LISTEN` | `ip:port` where that preview server listens, on the machine the proxy reaches: a private, link-local or loopback address (a public one is refused), or every address, answering only those. Kept. |
 | `DINE_PREVIEW_PROXY` | With `DINE_PREVIEW_LISTEN`: the only addresses (comma separated) that may connect to it, the proxy's. Kept. |
 | `DINE_LAN_OPEN` | `1` starts `dined` with `--lan-open`: the app's requests on port 7435 with no sign-in, only behind an authenticating proxy. Kept; `0` turns it off. [users.md](../users.md) |
 | `DINE_NO_SETUP` | `1` skips building the sandbox base image during install. |

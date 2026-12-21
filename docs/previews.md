@@ -68,7 +68,7 @@ Each port gets an address of its own, such as `https://3000-k3x9ab2q.example-pre
 1. On the machine the proxy reaches, rerun the installer with the preview settings. Use your own domain and addresses: `DINE_PREVIEW_LISTEN` is where `dined` serves previews (plain HTTP, for the proxy only), and `DINE_PREVIEW_PROXY` is the proxy's address (`dined` closes connections from any other):
 
    ```sh
-   curl -fsSL https://dinery.aktech.app/install.sh | DINE_APP_URL=https://dine.example.com/ DINE_PREVIEW_DOMAIN=example-preview.net DINE_PREVIEW_LISTEN=192.0.2.10:7437 DINE_PREVIEW_PROXY=192.0.2.1 sh
+   curl -fsSL https://dinery.aktech.app/install.sh | DINE_APP_URL=https://dine.example.com/ DINE_PREVIEW_DOMAIN=example-preview.net DINE_PREVIEW_LISTEN=10.0.0.10:7437 DINE_PREVIEW_PROXY=10.0.0.1 sh
    ```
 
 2. On every other machine of the fleet, set the domain alone. These machines open no port; their previews reach the proxy's machine over the fleet's encrypted connection.
@@ -93,7 +93,7 @@ Each port gets an address of its own, such as `https://3000-k3x9ab2q.example-pre
        dine-previews:
          loadBalancer:
            servers:
-             - url: http://192.0.2.10:7437/
+             - url: http://10.0.0.10:7437/
    ```
 
 4. Tap a port in the app.

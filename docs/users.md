@@ -56,7 +56,7 @@ One person needs none of this: `dine app` and signed-in devices reach `dined` di
        dine-ws:
          loadBalancer:
            servers:
-             - url: http://192.0.2.10:7435/
+             - url: http://10.0.0.10:7435/
    ```
 
 3. Give Traefik's container `DINE_PROXY_SECRET` with the contents of `~/.config/dine/lan-proxy-secret` from `dined`'s machine, from your secret store, never from git. Templating works only in Traefik's dynamic configuration files.
