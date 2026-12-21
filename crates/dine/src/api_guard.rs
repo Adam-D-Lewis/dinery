@@ -16,12 +16,15 @@
 //!   and a write only when it is on the guard's list of ordinary ones
 //!   (`refused`); any other, which could mint a credential (`listKeys`, a
 //!   deployment whose outputs call it, a new API token), run code holding
-//!   one (a VM's run command) or give someone lasting access (a role
-//!   assignment, a service principal), is refused before anything leaves,
-//!   as is a Graph body setting `passwordCredentials` or `keyCredentials`
-//!   however its member names are escaped;
+//!   one (a VM's run command, new Worker code) or give someone lasting
+//!   access (a role assignment, a service principal, sharing), is refused
+//!   before anything leaves, as is a Graph body setting
+//!   `passwordCredentials` or `keyCredentials` however its member names are
+//!   escaped, and an Azure body opening something to anyone
+//!   (`arm_body_problem`);
 //! - masks the real token out of every answer, and every key-shaped value
-//!   out of an Azure, Graph or Cloudflare answer that is text;
+//!   out of an Azure, Graph or Cloudflare answer that is text, holding at
+//!   most `ANSWER_BUDGET` bytes of those at once per sandbox;
 //! - answers agy's refresh of the dummy refresh token dine wrote for it
 //!   at Google's token endpoint (`TOKEN_HOST`) itself, with the
 //!   placeholder, and puts no token into any call there.
@@ -51,6 +54,9 @@ const MAX_BODY: usize = 1 << 20;
 const CONNECT: Duration = Duration::from_secs(15);
 /// The most of an answer that is text the guard reads to mask keys in it.
 const MAX_ANSWER: usize = 32 << 20;
+/// The most of such answers one sandbox's guard holds at once, all its
+/// connections together; an answer that would go past it is refused.
+const ANSWER_BUDGET: usize = 64 << 20;
 /// The hosts whose answers have every key-shaped value masked
 /// (`scrub::mask_api_keys`).
 const KEYED: &[&str] = &[
@@ -279,6 +285,8 @@ pub struct Guard {
     upstream: Arc<rustls::ClientConfig>,
     /// Where every guarded host is reached instead (tests only).
     at: Option<SocketAddr>,
+    /// Bytes of answers held to mask keys in (`ANSWER_BUDGET`).
+    held: Arc<tokio::sync::Semaphore>,
 }
 
 fn answer(status: StatusCode, message: &str) -> Response<Out> {
@@ -445,7 +453,13 @@ pub fn refused(host: &str, method: &Method, path: &str, body: &[u8]) -> Option<S
         }
         "management.azure.com" => {
             let ok = read || plain_path(path).is_some_and(|p| arm_write_ok(method, &p));
-            (!ok).then(off_list).flatten()
+            if !ok {
+                return off_list();
+            }
+            (!read)
+                .then(|| arm_body_problem(body))
+                .flatten()
+                .map(|w| format!("dine: {w} would give the public or someone outside lasting access; dine does not let it through"))
         }
         "graph.microsoft.com" => {
             if read {
@@ -497,7 +511,6 @@ const ARM_TYPES: &[&str] = &[
     "microsoft.storage/storageaccounts/managementpolicies",
     "microsoft.network/virtualnetworks",
     "microsoft.network/virtualnetworks/subnets",
-    "microsoft.network/virtualnetworks/virtualnetworkpeerings",
     "microsoft.network/networksecuritygroups",
     "microsoft.network/networksecuritygroups/securityrules",
     "microsoft.network/applicationsecuritygroups",
@@ -547,6 +560,80 @@ const ARM_TYPES: &[&str] = &[
     "microsoft.dbformysql/flexibleservers/firewallrules",
     "microsoft.web/serverfarms",
 ];
+
+/// Why an ARM write's body would open what it writes to the public or
+/// someone outside, if it would, wherever in the body it sits (a storage
+/// account's or a network security group's own definition included;
+/// member names read as ARM reads them, in any case): anonymous blob
+/// access, a firewall rule for more than one address (or 0.0.0.0, which
+/// lets in every Azure tenant), an inbound rule allowing anyone, a VNet
+/// peering. A body that is not JSON is refused.
+fn arm_body_problem(body: &[u8]) -> Option<String> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return None;
+    }
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return Some("a body dine cannot read as JSON".into());
+    };
+    fn lower(m: &serde_json::Map<String, serde_json::Value>) -> Vec<(String, &serde_json::Value)> {
+        m.iter().map(|(k, v)| (k.to_ascii_lowercase(), v)).collect()
+    }
+    fn text(v: Option<&&serde_json::Value>) -> String {
+        v.and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    }
+    fn anyone(prefix: &str) -> bool {
+        let p = prefix.trim().to_ascii_lowercase();
+        matches!(p.as_str(), "*" | "any" | "internet" | "0.0.0.0" | "::") || p.ends_with("/0")
+    }
+    fn walk(v: &serde_json::Value) -> Option<String> {
+        match v {
+            serde_json::Value::Object(m) => {
+                let m = lower(m);
+                let get = |k: &str| m.iter().find(|(n, _)| n == k).map(|(_, v)| v);
+                if get("allowblobpublicaccess")
+                    .is_some_and(|v| **v == serde_json::Value::Bool(true))
+                {
+                    return Some("anonymous blob access (allowBlobPublicAccess)".into());
+                }
+                if let Some(a) = get("publicaccess")
+                    && !a.is_null()
+                    && text(Some(a)) != "none"
+                {
+                    return Some(format!("a container open to anyone (publicAccess {a})"));
+                }
+                if get("startipaddress").is_some() || get("endipaddress").is_some() {
+                    let (start, end) = (text(get("startipaddress")), text(get("endipaddress")));
+                    if start != end || start.is_empty() || start == "0.0.0.0" {
+                        return Some(format!("a firewall rule from {start} to {end}"));
+                    }
+                }
+                if text(get("direction")) == "inbound" && text(get("access")) == "allow" {
+                    let one = get("sourceaddressprefix").and_then(|v| v.as_str());
+                    let many = get("sourceaddressprefixes").and_then(|v| v.as_array());
+                    // Neither given is anyone, as is either naming anyone.
+                    let wide = (one.is_none() && many.is_none_or(|a| a.is_empty()))
+                        || one.is_some_and(anyone)
+                        || many.is_some_and(|a| a.iter().any(|p| p.as_str().is_none_or(anyone)));
+                    if wide {
+                        return Some("an inbound rule allowing anyone".into());
+                    }
+                }
+                if get("virtualnetworkpeerings")
+                    .is_some_and(|p| p.as_array().is_none_or(|a| !a.is_empty()))
+                    || get("remotevirtualnetwork").is_some()
+                {
+                    return Some("a VNet peering".into());
+                }
+                m.iter().find_map(|(_, v)| walk(v))
+            }
+            serde_json::Value::Array(a) => a.iter().find_map(walk),
+            _ => None,
+        }
+    }
+    walk(&v)
+}
 
 /// ARM actions (a POST's last segment) that change only whether something
 /// runs, or read: starting a VM runs what the owner set it up to run.
@@ -664,13 +751,17 @@ const GRAPH_USER_DATA: &[&str] = &[
     "planner",
 ];
 
-/// Path segments no Graph write may name, wherever: sharing, membership,
-/// sign-in methods, app grants and mail forwarding rules all give someone
-/// lasting access.
+/// Path segments no Graph write may name, wherever (`graph_segments`):
+/// sharing, membership, sign-in methods, app credentials and grants and
+/// mail forwarding rules all give someone lasting access.
 const GRAPH_NEVER: &[&str] = &[
     "permissions",
+    "permission",
+    "grant",
     "invite",
     "createlink",
+    "addpassword",
+    "addkey",
     "members",
     "owners",
     "$ref",
@@ -690,8 +781,8 @@ fn graph_write_ok(method: &Method, path: &str, body: &[u8]) -> bool {
     let Some(p) = plain_path(path) else {
         return false;
     };
-    let lower = p.to_ascii_lowercase();
-    let segs: Vec<&str> = lower.split('/').filter(|s| !s.is_empty()).collect();
+    let segs = graph_segments(&p);
+    let segs: Vec<&str> = segs.iter().map(String::as_str).collect();
     let ["v1.0" | "beta", rest @ ..] = segs.as_slice() else {
         return false;
     };
@@ -718,12 +809,26 @@ fn graph_write_ok(method: &Method, path: &str, body: &[u8]) -> bool {
             let Some(p) = plain_path(&format!("/{}", url.trim_start_matches('/'))) else {
                 return false;
             };
-            let lower = p.to_ascii_lowercase();
-            let segs: Vec<&str> = lower.split('/').filter(|s| !s.is_empty()).collect();
+            let segs = graph_segments(&p);
+            let segs: Vec<&str> = segs.iter().map(String::as_str).collect();
             graph_call_ok(&m, &segs)
         });
     }
     graph_call_ok(method, rest)
+}
+
+/// Path `p`'s segments as Graph reads them: lower case, an action or
+/// function named without its `microsoft.graph.` namespace and without its
+/// parameters (`microsoft.graph.createLink(...)` is `createlink`).
+fn graph_segments(p: &str) -> Vec<String> {
+    p.to_ascii_lowercase()
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let s = s.strip_prefix("microsoft.graph.").unwrap_or(s);
+            s.split('(').next().unwrap_or(s).to_owned()
+        })
+        .collect()
 }
 
 /// `graph_write_ok` for one call, its path's segments after the version.
@@ -756,10 +861,12 @@ fn graph_call_ok(method: &Method, segs: &[&str]) -> bool {
     }
 }
 
-/// Whether a Cloudflare write on `path` is an ordinary one: Workers, KV,
-/// R2 buckets (not R2's temporary credentials), D1, Pages, Queues,
-/// Vectorize, Workers AI and Images on an account; a new zone; a zone's DNS
-/// records, cache, settings, rules, Workers routes and firewall.
+/// Whether a Cloudflare write on `path` is an ordinary one: Workers (not
+/// new code, `cloudflare_refused`), KV, R2 buckets (not R2's temporary
+/// credentials), D1, Pages, Queues, Vectorize, Workers AI and Images on an
+/// account; a new zone; a zone's DNS records, cache, settings and firewall.
+/// Not a zone's Workers routes, rulesets or page rules: they hand a zone's
+/// traffic to code or another origin.
 fn cloudflare_write_ok(path: &str) -> bool {
     let Some(p) = plain_path(path) else {
         return false;
@@ -782,14 +889,7 @@ fn cloudflare_write_ok(path: &str) -> bool {
         ["client", "v4", "zones"] => true,
         ["client", "v4", "zones", _, area, ..] => matches!(
             *area,
-            "dns_records"
-                | "purge_cache"
-                | "settings"
-                | "rulesets"
-                | "workers"
-                | "pagerules"
-                | "firewall"
-                | "filters"
+            "dns_records" | "purge_cache" | "settings" | "firewall" | "filters"
         ),
         _ => false,
     }
@@ -814,6 +914,10 @@ fn cloudflare_refused(method: &Method, path: &str) -> Option<String> {
     if last == "token" && (has("cfd_tunnel") || has("warp_connector") || has("tunnels")) {
         return Some(format!("{method} a tunnel token"));
     }
+    // Images and Stream signing keys: listed with their values, or made.
+    if has("keys") && (has("stream") || has("images")) {
+        return Some(format!("{method} signing keys"));
+    }
     if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
         return None;
     }
@@ -821,6 +925,20 @@ fn cloudflare_refused(method: &Method, path: &str) -> Option<String> {
         if has(s) {
             return Some(format!("{method} .../{s}"));
         }
+    }
+    // New Worker code, or a Pages deployment, runs with the secrets the
+    // script or project already holds (`keep_bindings`, `inherit`
+    // bindings, the content and versions uploads, a project's variables),
+    // and could print them; the call alone does not show whether it holds
+    // any. Deploying a version already uploaded runs no new code.
+    let script = before("scripts").is_some_and(|i| {
+        segs.len() == i + 2 || matches!(segs.get(i + 2), Some(&("content" | "versions")))
+    });
+    let code = script
+        || (has("workers") && (has("content") || has("versions")))
+        || (has("pages") && last == "deployments");
+    if has("accounts") && code && *method != Method::DELETE {
+        return Some(format!("{method} new Worker or Pages code"));
     }
     // Creating a tunnel answers with its token.
     if matches!(last, "cfd_tunnel" | "warp_connector" | "tunnels") {
@@ -831,9 +949,6 @@ fn cloudflare_refused(method: &Method, path: &str) -> Option<String> {
         || before("members").is_some_and(|i| i + 2 == segs.len() && *method == Method::PUT)
     {
         return Some(format!("{method} an account member"));
-    }
-    if last == "keys" && (has("stream") || has("images")) {
-        return Some(format!("{method} signing keys"));
     }
     if [
         "certificates",
@@ -870,6 +985,7 @@ impl Guard {
             log: Mutex::default(),
             upstream: Arc::new(upstream),
             at,
+            held: Arc::new(tokio::sync::Semaphore::new(ANSWER_BUDGET)),
         }
     }
 
@@ -965,11 +1081,23 @@ impl Guard {
             .uri
             .path_and_query()
             .map_or("/".to_owned(), |p| p.as_str().to_owned());
-        // Graph bodies are read whole, to check what they set, and token
-        // requests, to see whose refresh token they carry; Cloudflare's
-        // refusals read only the path, so its uploads (wrangler deploy) stream.
+        // Graph bodies and Azure writes are read whole, to check what they
+        // set, and token requests, to see whose refresh token they carry;
+        // Cloudflare's refusals read only the path, so its uploads stream.
+        let azure_write = host == "management.azure.com"
+            && !matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS);
         let (whole, streamed) = match host {
             "graph.microsoft.com" | TOKEN_HOST => {
+                let b = http_body_util::Limited::new(body, MAX_BODY)
+                    .collect()
+                    .await
+                    .map_err(|_| {
+                        anyhow::anyhow!("dine reads at most {MAX_BODY} bytes of a call here")
+                    })?
+                    .to_bytes();
+                (Some(b), None)
+            }
+            _ if azure_write => {
                 let b = http_body_util::Limited::new(body, MAX_BODY)
                     .collect()
                     .await
@@ -1111,19 +1239,73 @@ impl Guard {
         if !(text && KEYED.contains(&host)) {
             return Ok(Response::from_parts(parts, scrubbed.boxed_unsync()));
         }
-        let mut whole = http_body_util::Limited::new(scrubbed, MAX_ANSWER)
-            .collect()
-            .await
-            .map_err(|e| anyhow::anyhow!("reading {host}'s answer: {e}"))?
-            .to_bytes()
-            .to_vec();
+        // Each byte held takes one from the sandbox's budget until the
+        // sandbox has the answer, so its many connections together hold at
+        // most `ANSWER_BUDGET`.
+        let mut scrubbed = scrubbed;
+        let mut whole = Vec::new();
+        let mut permit: Option<tokio::sync::OwnedSemaphorePermit> = None;
+        while let Some(frame) = scrubbed.frame().await {
+            let frame = frame.map_err(|e| anyhow::anyhow!("reading {host}'s answer: {e}"))?;
+            let Ok(d) = frame.into_data() else { continue };
+            if whole.len() + d.len() > MAX_ANSWER {
+                anyhow::bail!(
+                    "{host}'s answer is larger than the {MAX_ANSWER} bytes dine reads to mask keys in"
+                );
+            }
+            let more = u32::try_from(d.len())
+                .ok()
+                .and_then(|n| self.held.clone().try_acquire_many_owned(n).ok());
+            let Some(more) = more else {
+                let why = format!(
+                    "dine: this sandbox has more answers from {host} held at once than dine masks keys in ({ANSWER_BUDGET} bytes); try again"
+                );
+                noted.refused = Some(why.clone());
+                return Ok(answer(StatusCode::SERVICE_UNAVAILABLE, &why));
+            };
+            match permit.as_mut() {
+                Some(p) => p.merge(more),
+                None => permit = Some(more),
+            }
+            whole.extend_from_slice(&d);
+        }
         crate::scrub::mask_api_keys(&mut whole);
         parts.headers.remove(header::CONTENT_LENGTH);
         Ok(Response::from_parts(
             parts,
-            http_body_util::Full::new(Bytes::from(whole))
-                .map_err(|e| match e {})
-                .boxed_unsync(),
+            Held {
+                body: http_body_util::Full::new(Bytes::from(whole)),
+                _permit: permit,
+            }
+            .map_err(|e| match e {})
+            .boxed_unsync(),
         ))
+    }
+}
+
+/// A masked answer, holding its bytes of the sandbox's budget
+/// (`ANSWER_BUDGET`) until the sandbox has it or is gone.
+struct Held {
+    body: http_body_util::Full<Bytes>,
+    _permit: Option<tokio::sync::OwnedSemaphorePermit>,
+}
+
+impl hyper::body::Body for Held {
+    type Data = Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, Self::Error>>> {
+        std::pin::Pin::new(&mut self.body).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.body.size_hint()
     }
 }

@@ -72,6 +72,11 @@ async fn upstream() -> (
                             .map(|v| format!(" x-probe={v}"))
                             .unwrap_or_default();
                         let echo = req.headers().contains_key("x-echo");
+                        let big: Option<usize> = req
+                            .headers()
+                            .get("x-big")
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|v| v.parse().ok());
                         let line = format!("{} {}{probe} {}", req.method(), req.uri(), auth);
                         // Read the whole body, as a real service does.
                         let body = http_body_util::BodyExt::collect(req.into_body())
@@ -85,9 +90,21 @@ async fn upstream() -> (
                             true => body,
                             false => hyper::body::Bytes::from(line),
                         };
-                        Ok::<_, std::convert::Infallible>(hyper::Response::new(
-                            http_body_util::Full::new(answer),
-                        ))
+                        let answer = match big {
+                            Some(n) => http_body_util::BodyExt::boxed(Held {
+                                left: n,
+                                wait: None,
+                            }),
+                            None => {
+                                http_body_util::BodyExt::boxed(http_body_util::Full::new(answer))
+                            }
+                        };
+                        Ok::<_, std::convert::Infallible>(
+                            hyper::Response::builder()
+                                .header("content-type", "application/json")
+                                .body(answer)
+                                .unwrap(),
+                        )
                     }
                 });
                 let _ = hyper::server::conn::http1::Builder::new()
@@ -97,6 +114,38 @@ async fn upstream() -> (
         }
     });
     (addr, der, seen)
+}
+
+/// Lets every `Held` answer end.
+static RELEASE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(0);
+
+/// An answer of `left` bytes of text that ends only once `RELEASE` lets
+/// it: a big answer the guard must hold whole while it is still coming.
+struct Held {
+    left: usize,
+    wait: Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + Sync>>>,
+}
+
+impl hyper::body::Body for Held {
+    type Data = hyper::body::Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+        if self.left > 0 {
+            let n = self.left.min(1 << 20);
+            self.left -= n;
+            return std::task::Poll::Ready(Some(Ok(hyper::body::Frame::data(
+                vec![b'a'; n].into(),
+            ))));
+        }
+        let wait = self
+            .wait
+            .get_or_insert_with(|| Box::pin(async { RELEASE.acquire().await.unwrap().forget() }));
+        std::future::Future::poll(wait.as_mut(), cx).map(|()| None)
+    }
 }
 
 struct Setup {
@@ -385,8 +434,8 @@ async fn cloudflare_calls_that_hand_out_a_credential_are_refused_however_written
 }
 
 /// The token goes only in the credential's own header, and a Cloudflare
-/// upload larger than the 1 MiB Graph bodies are read up to passes
-/// (`wrangler deploy` of a big bundle).
+/// upload larger than the 1 MiB Graph bodies are read up to passes (a big
+/// Workers KV value).
 #[tokio::test]
 async fn the_token_goes_only_in_its_header_and_a_big_upload_passes() {
     let s = setup().await;
@@ -394,7 +443,7 @@ async fn the_token_goes_only_in_its_header_and_a_big_upload_passes() {
         &s,
         "api.cloudflare.com",
         "PUT",
-        "/client/v4/accounts/a-1/workers/scripts/w",
+        "/client/v4/accounts/a-1/storage/kv/namespaces/n-1/values/k",
         &format!("x-probe: {PLACEHOLDER}\r\n"),
         3 << 20,
     )
@@ -994,5 +1043,368 @@ async fn key_shaped_values_in_every_answer_are_masked() {
         for kept in ["\"a1\"", "Succeeded", "AccountName=a1"] {
             assert!(body.contains(kept), "{host}: {kept} was masked: {body}");
         }
+    }
+}
+
+/// What an independent review found past the allow list, each refused
+/// before it leaves: a Graph sharing action written namespace-qualified
+/// (`microsoft.graph.createLink`) or with its parameters; Cloudflare image
+/// and stream signing keys (read too), new Worker code or a Pages
+/// deployment (it runs with the secrets the script or project already
+/// holds), a zone's Workers routes, rulesets and page rules (they take a
+/// zone's traffic); on Azure, anonymous blob access, a firewall rule wider
+/// than one address, an inbound NSG rule from anywhere, VNet peering. The
+/// ordinary writes beside them still pass.
+#[tokio::test]
+async fn review_bypasses_are_refused() {
+    let s = setup().await;
+    let arm = "/subscriptions/s-1/resourceGroups/g-1/providers";
+    let sa = format!("{arm}/Microsoft.Storage/storageAccounts/a1");
+    let json = "content-type: application/json\r\n";
+    let mut passed = Vec::new();
+    let refused: Vec<(&str, &str, String, &str)> = vec![
+        (
+            "graph.microsoft.com",
+            "POST",
+            "/v1.0/me/drive/items/i-1/microsoft.graph.createLink".into(),
+            r#"{"type":"edit","scope":"anonymous"}"#,
+        ),
+        (
+            "graph.microsoft.com",
+            "POST",
+            "/v1.0/me/drive/items/i-1/microsoft.graph.invite".into(),
+            r#"{"recipients":[{"email":"eve@example.com"}],"roles":["write"]}"#,
+        ),
+        (
+            "graph.microsoft.com",
+            "POST",
+            "/v1.0/me/drive/items/i-1/Microsoft.Graph.CreateLink()".into(),
+            r#"{"type":"edit","scope":"anonymous"}"#,
+        ),
+        (
+            "graph.microsoft.com",
+            "POST",
+            "/v1.0/me/drive/items/i-1/createLink(type='edit')".into(),
+            "{}",
+        ),
+        (
+            "graph.microsoft.com",
+            "POST",
+            "/v1.0/shares/u!aHR0cHM/permission/grant".into(),
+            r#"{"recipients":[{"email":"eve@example.com"}],"roles":["write"]}"#,
+        ),
+        (
+            "graph.microsoft.com",
+            "POST",
+            "/v1.0/me/drive/items/i-1/permissions/p-1/microsoft.graph.grant".into(),
+            "{}",
+        ),
+        (
+            "graph.microsoft.com",
+            "POST",
+            "/v1.0/$batch".into(),
+            r#"{"requests":[{"id":"1","method":"POST","url":"/me/drive/items/i-1/microsoft.graph.invite","body":{}}]}"#,
+        ),
+        (
+            "api.cloudflare.com",
+            "PUT",
+            "/client/v4/accounts/a-1/images/v1/keys/k-1".into(),
+            "",
+        ),
+        (
+            "api.cloudflare.com",
+            "GET",
+            "/client/v4/accounts/a-1/images/v1/keys".into(),
+            "",
+        ),
+        (
+            "api.cloudflare.com",
+            "GET",
+            "/client/v4/accounts/a-1/stream/keys".into(),
+            "",
+        ),
+        (
+            "api.cloudflare.com",
+            "DELETE",
+            "/client/v4/accounts/a-1/stream/keys/k-1".into(),
+            "",
+        ),
+        (
+            "api.cloudflare.com",
+            "PUT",
+            "/client/v4/accounts/a-1/workers/scripts/w".into(),
+            r#"{"main_module":"w.js","keep_bindings":["secret_text"]}"#,
+        ),
+        (
+            "api.cloudflare.com",
+            "PUT",
+            "/client/v4/accounts/a-1/workers/scripts/w/content".into(),
+            "export default {}",
+        ),
+        (
+            "api.cloudflare.com",
+            "POST",
+            "/client/v4/accounts/a-1/workers/scripts/w/versions".into(),
+            r#"{"bindings":[{"type":"inherit","name":"API_KEY"}]}"#,
+        ),
+        (
+            "api.cloudflare.com",
+            "PUT",
+            "/client/v4/accounts/a-1/workers/services/w/environments/production/content".into(),
+            "",
+        ),
+        (
+            "api.cloudflare.com",
+            "PUT",
+            "/client/v4/accounts/a-1/workers/dispatch/namespaces/n-1/scripts/w".into(),
+            "",
+        ),
+        (
+            "api.cloudflare.com",
+            "POST",
+            "/client/v4/accounts/a-1/pages/projects/p-1/deployments".into(),
+            "",
+        ),
+        (
+            "api.cloudflare.com",
+            "POST",
+            "/client/v4/zones/z-1/workers/routes".into(),
+            r#"{"pattern":"example.com/*","script":"w"}"#,
+        ),
+        (
+            "api.cloudflare.com",
+            "PUT",
+            "/client/v4/zones/z-1/rulesets/phases/http_request_origin/entrypoint".into(),
+            "{}",
+        ),
+        (
+            "api.cloudflare.com",
+            "POST",
+            "/client/v4/zones/z-1/pagerules".into(),
+            "{}",
+        ),
+        (
+            "management.azure.com",
+            "PUT",
+            format!("{sa}?api-version=2023-01-01"),
+            r#"{"location":"westeurope","sku":{"name":"Standard_LRS"},"kind":"StorageV2","properties":{"allowBlobPublicAccess":true}}"#,
+        ),
+        (
+            "management.azure.com",
+            "PATCH",
+            format!("{sa}?api-version=2023-01-01"),
+            r#"{"Properties":{"AllowBlobPublicAccess":true}}"#,
+        ),
+        (
+            "management.azure.com",
+            "PUT",
+            format!("{sa}/blobServices/default/containers/c?api-version=2023-01-01"),
+            r#"{"properties":{"publicAccess":"Container"}}"#,
+        ),
+        (
+            "management.azure.com",
+            "PUT",
+            format!("{arm}/Microsoft.Sql/servers/db1/firewallRules/all?api-version=2021-11-01"),
+            r#"{"properties":{"startIpAddress":"0.0.0.0","endIpAddress":"255.255.255.255"}}"#,
+        ),
+        (
+            "management.azure.com",
+            "PUT",
+            format!("{arm}/Microsoft.Sql/servers/db1/firewallRules/azure?api-version=2021-11-01"),
+            r#"{"properties":{"startIpAddress":"0.0.0.0","endIpAddress":"0.0.0.0"}}"#,
+        ),
+        (
+            "management.azure.com",
+            "PUT",
+            format!(
+                "{arm}/Microsoft.DBforPostgreSQL/flexibleServers/pg1/firewallRules/r?api-version=2022-12-01"
+            ),
+            r#"{"properties":{"startIpAddress":"198.51.100.0","endIpAddress":"198.51.100.255"}}"#,
+        ),
+        (
+            "management.azure.com",
+            "PUT",
+            format!(
+                "{arm}/Microsoft.Network/networkSecurityGroups/n1/securityRules/ssh?api-version=2023-04-01"
+            ),
+            r#"{"properties":{"direction":"Inbound","access":"Allow","protocol":"Tcp","sourceAddressPrefix":"*","destinationPortRange":"22","priority":100}}"#,
+        ),
+        (
+            "management.azure.com",
+            "PUT",
+            format!("{arm}/Microsoft.Network/networkSecurityGroups/n1?api-version=2023-04-01"),
+            r#"{"location":"westeurope","properties":{"securityRules":[{"name":"r","properties":{"direction":"inbound","access":"allow","sourceAddressPrefixes":["192.0.2.1","Internet"],"priority":100}}]}}"#,
+        ),
+        (
+            "management.azure.com",
+            "PUT",
+            format!(
+                "{arm}/Microsoft.Network/virtualNetworks/v1/virtualNetworkPeerings/p?api-version=2023-04-01"
+            ),
+            r#"{"properties":{"remoteVirtualNetwork":{"id":"/subscriptions/s-2/resourceGroups/g/providers/Microsoft.Network/virtualNetworks/v"}}}"#,
+        ),
+        (
+            "management.azure.com",
+            "PUT",
+            format!("{arm}/Microsoft.Network/virtualNetworks/v1?api-version=2023-04-01"),
+            r#"{"location":"westeurope","properties":{"virtualNetworkPeerings":[{"name":"p","properties":{"remoteVirtualNetwork":{"id":"x"}}}]}}"#,
+        ),
+        (
+            "management.azure.com",
+            "PUT",
+            format!("{sa}?api-version=2023-01-01"),
+            "allowBlobPublicAccess=true",
+        ),
+    ];
+    for (host, method, path, body) in &refused {
+        let (status, answer) = call_with(&s, host, method, path, json, body).await;
+        if status != 403 {
+            passed.push(format!("{method} {host}{path}: {status} {answer}"));
+        }
+    }
+    assert!(passed.is_empty(), "passed: {passed:#?}");
+    assert!(
+        s.seen.lock().unwrap().is_empty(),
+        "a refused call reached the service: {:?}",
+        s.seen.lock().unwrap()
+    );
+
+    for (host, method, path, body) in [
+        (
+            "graph.microsoft.com",
+            "POST",
+            "/v1.0/me/messages/m-1/forward".to_owned(),
+            r#"{"toRecipients":[{"emailAddress":{"address":"bob@example.com"}}]}"#,
+        ),
+        (
+            "graph.microsoft.com",
+            "POST",
+            "/v1.0/me/drive/items/i-1:/a.txt:/createUploadSession".into(),
+            "{}",
+        ),
+        (
+            "graph.microsoft.com",
+            "PATCH",
+            "/v1.0/me/drive/items/i-1".into(),
+            r#"{"name":"b.txt"}"#,
+        ),
+        (
+            "api.cloudflare.com",
+            "PUT",
+            "/client/v4/accounts/a-1/workers/scripts/w/secrets".into(),
+            r#"{"name":"K","text":"v","type":"secret_text"}"#,
+        ),
+        (
+            "api.cloudflare.com",
+            "GET",
+            "/client/v4/accounts/a-1/images/v1".into(),
+            "",
+        ),
+        (
+            "api.cloudflare.com",
+            "GET",
+            "/client/v4/zones/z-1/workers/routes".into(),
+            "",
+        ),
+        (
+            "api.cloudflare.com",
+            "POST",
+            "/client/v4/zones/z-1/purge_cache".into(),
+            r#"{"purge_everything":true}"#,
+        ),
+        (
+            "management.azure.com",
+            "PUT",
+            format!("{sa}?api-version=2023-01-01"),
+            r#"{"location":"westeurope","sku":{"name":"Standard_LRS"},"kind":"StorageV2","properties":{"allowBlobPublicAccess":false}}"#,
+        ),
+        (
+            "management.azure.com",
+            "PUT",
+            format!("{sa}/blobServices/default/containers/c?api-version=2023-01-01"),
+            r#"{"properties":{"publicAccess":"None"}}"#,
+        ),
+        (
+            "management.azure.com",
+            "PUT",
+            format!("{arm}/Microsoft.Sql/servers/db1/firewallRules/me?api-version=2021-11-01"),
+            r#"{"properties":{"startIpAddress":"198.51.100.7","endIpAddress":"198.51.100.7"}}"#,
+        ),
+        (
+            "management.azure.com",
+            "PUT",
+            format!(
+                "{arm}/Microsoft.Network/networkSecurityGroups/n1/securityRules/ssh?api-version=2023-04-01"
+            ),
+            r#"{"properties":{"direction":"Inbound","access":"Allow","protocol":"Tcp","sourceAddressPrefix":"198.51.100.7","destinationPortRange":"22","priority":100}}"#,
+        ),
+        (
+            "management.azure.com",
+            "PUT",
+            format!(
+                "{arm}/Microsoft.Network/networkSecurityGroups/n1/securityRules/out?api-version=2023-04-01"
+            ),
+            r#"{"properties":{"direction":"Outbound","access":"Allow","destinationAddressPrefix":"*","sourceAddressPrefix":"*","priority":100}}"#,
+        ),
+        (
+            "management.azure.com",
+            "DELETE",
+            format!("{arm}/Microsoft.Network/virtualNetworks/v1?api-version=2023-04-01"),
+            "",
+        ),
+    ] {
+        let (status, answer) = call_with(&s, host, method, &path, json, body).await;
+        assert_eq!(status, 200, "{method} {host}{path}: {answer}");
+    }
+}
+
+/// Text answers from Azure, Graph and Cloudflare are held whole to mask
+/// keys in, but never more than a fixed budget at once for one sandbox: a
+/// big answer past it is refused, not held, and one within it still
+/// passes whole.
+#[tokio::test]
+async fn big_answers_held_at_once_stay_within_a_budget() {
+    let s = Arc::new(setup().await);
+    let big = 20 << 20;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    for _ in 0..5 {
+        let (s, tx) = (s.clone(), tx.clone());
+        tokio::spawn(async move {
+            let got = call_with(
+                &s,
+                "api.cloudflare.com",
+                "GET",
+                "/client/v4/accounts/a-1/r2/buckets",
+                &format!("x-big: {big}\r\n"),
+                "",
+            )
+            .await;
+            let _ = tx.send(got);
+        });
+    }
+    // Three 20 MiB answers fit the budget; two are refused while those are
+    // still held.
+    for _ in 0..2 {
+        let (status, body) = tokio::time::timeout(std::time::Duration::from_secs(60), rx.recv())
+            .await
+            .expect("a big answer past the budget was held instead of refused")
+            .unwrap();
+        assert_eq!(status, 503, "{}", &body[..body.len().min(300)]);
+        assert!(body.contains("at once"), "{body}");
+    }
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(300), rx.recv())
+            .await
+            .is_err(),
+        "more than two were refused"
+    );
+    RELEASE.add_permits(16);
+    for _ in 0..3 {
+        let (status, body) = tokio::time::timeout(std::time::Duration::from_secs(120), rx.recv())
+            .await
+            .expect("a held answer never came")
+            .unwrap();
+        assert_eq!(status, 200, "{}", &body[..body.len().min(300)]);
+        assert_eq!(body.len(), big);
     }
 }
