@@ -1176,7 +1176,12 @@ impl Daemon {
 
     /// Stops dined when the fleet log names another control plane.
     pub(super) fn check_role(&self) {
-        if self.role_changed() {
+        let waiting = self
+            .handing_over
+            .lock()
+            .unwrap()
+            .is_some_and(|(_, until)| std::time::Instant::now() < until);
+        if self.role_changed() && !waiting {
             tracing::warn!("the fleet's control plane moved; dined restarts in its new role");
             self.role_moved.notify_one();
         }
@@ -2308,22 +2313,52 @@ impl Daemon {
             }
             f.hand_over(&self.identity, target, super::now())?;
         }
-        // The machine taking over hears of it before this one restarts in
-        // its new role (once the log is saved).
-        if target != me {
-            let told =
-                tokio::time::timeout(Duration::from_secs(20), self.push_fleet(&target_info)).await;
-            if !matches!(told, Ok(Ok(()))) {
-                tracing::warn!(
-                    "{} did not hear of the handover yet; it will on the next fleet sync",
-                    target_info.name
-                );
-            }
-        }
+        // This machine restarts in its new role only once the machine taking
+        // over has heard of it (told now, or asking for the log itself), or
+        // a minute passed: restarted at once, nobody might know.
+        *self.handing_over.lock().unwrap() =
+            Some((target, std::time::Instant::now() + HANDOVER_WAIT));
         self.save_fleet()?;
+        let d = self.clone();
+        tokio::spawn(async move {
+            let until = tokio::time::Instant::now() + HANDOVER_WAIT;
+            while tokio::time::Instant::now() < until && d.still_handing_over() {
+                let told =
+                    tokio::time::timeout(Duration::from_secs(10), d.push_fleet(&target_info)).await;
+                if matches!(told, Ok(Ok(()))) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            d.handed_over();
+        });
         Ok(Response::Ok)
     }
+
+    fn still_handing_over(&self) -> bool {
+        self.handing_over.lock().unwrap().is_some()
+    }
+
+    /// The machine this control plane handed its role to has heard of it
+    /// (or the wait is over): this machine restarts in its new role.
+    pub(super) fn handed_over(&self) {
+        *self.handing_over.lock().unwrap() = None;
+        self.check_role();
+    }
+
+    /// Whether `from`, syncing the fleet log, is the machine this control
+    /// plane is handing its role to: it then holds the handover.
+    pub(super) fn handover_heard_by(&self, from: &iroh::PublicKey) -> bool {
+        self.handing_over
+            .lock()
+            .unwrap()
+            .is_some_and(|(to, _)| to == *from)
+    }
 }
+
+/// How long a control plane that handed its role on waits for the machine
+/// taking it to hear of it before it restarts as a worker anyway.
+const HANDOVER_WAIT: Duration = Duration::from_secs(60);
 
 /// `e` from machine `m`, without the name `ask_peer_ok` puts first: the
 /// status names the machine itself.

@@ -216,6 +216,11 @@ pub struct Daemon {
     /// The fleet log named another control plane: dined stops so its
     /// service manager starts it again in its new role.
     role_moved: tokio::sync::Notify,
+    /// The machine this control plane just handed its role to, and until
+    /// when it waits for that machine to hear of it before it restarts
+    /// (`control_plane_set`): restarted at once, it could leave the fleet
+    /// with no machine that knows it is the control plane.
+    handing_over: Mutex<Option<(iroh::PublicKey, std::time::Instant)>>,
     /// The fleet relay changed and this machine's turn to move came: dined
     /// restarts in place on it (`relay`).
     relay_moved: tokio::sync::Notify,
@@ -599,6 +604,7 @@ pub async fn run(
         cp_conn: Mutex::default(),
         handover: Mutex::new(own_import.into_iter().collect()),
         role_moved: tokio::sync::Notify::new(),
+        handing_over: Mutex::new(None),
         relay_moved: tokio::sync::Notify::new(),
         cp_profile: std::sync::atomic::AtomicBool::new(false),
         profile_unreadable: std::sync::atomic::AtomicBool::new(profile_unreadable),

@@ -317,7 +317,17 @@ impl Daemon {
         if let Some(m) = sender.filter(|m| self.is_from_control_plane(m)) {
             self.cp_profile_head(profile_head, m);
         }
-        self.fleet_log(None)
+        let answer = self.fleet_log(None);
+        // The machine taking the role over now has the log naming it.
+        if from.is_some_and(|k| self.handover_heard_by(&k)) {
+            let d = self.clone();
+            tokio::spawn(async move {
+                // Once the answer is on its way.
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                d.handed_over();
+            });
+        }
+        answer
     }
 
     /// The answer to a join or a fleet push: our log and what goes with it.

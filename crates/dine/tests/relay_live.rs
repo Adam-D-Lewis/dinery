@@ -393,7 +393,14 @@ async fn roles_hold_over_the_relay_whatever_a_request_claims() {
         f.w.d.cli(&["user", "add", who, "--role", role]);
     }
     let gw = SecretKey::generate();
-    f.w.d.add_device(&gw, "gateway");
+    f.w.d.cli(&[
+        "device",
+        "add",
+        &gw.public().to_string(),
+        "--name",
+        "gateway",
+        "--gateway",
+    ]);
     let ep = endpoint(gw, &f.relay.url, &[]).await;
     let conn = dial(
         &ep,
