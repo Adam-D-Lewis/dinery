@@ -638,6 +638,8 @@ fn enable_asks_sudo_for_the_port_permission_itself() {
 fn the_relay_answers_the_internet_only_on_443_and_quic() {
     const HERE: &str = "203.0.113.1";
     const STRANGER: &str = "198.51.100.7";
+    // Fetched out here: the network namespace has no way out.
+    let relay_bin = common::relay::relay_bin();
     if !common::netns::enter(
         "relay_host::the_relay_answers_the_internet_only_on_443_and_quic",
         &[HERE, STRANGER],
@@ -682,7 +684,7 @@ fn the_relay_answers_the_internet_only_on_443_and_quic() {
         "{}",
         String::from_utf8_lossy(&made.stderr)
     );
-    let mut relay = Command::new(common::relay::relay_bin())
+    let mut relay = Command::new(relay_bin)
         .arg("--config-path")
         .arg(dir.join("iroh-relay.toml"))
         .stdout(std::process::Stdio::null())
