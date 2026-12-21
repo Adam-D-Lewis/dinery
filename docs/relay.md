@@ -18,7 +18,7 @@ By default, machines and devices reach each other through the public iroh relays
 ## Steps
 
 1. At your DNS provider, add an `A` record (and `AAAA` for IPv6) for `relay.example.com` with the machine's public address.
-2. Open these ports to the machine (in its firewall, and the cloud's security group if it has one): TCP 443 and UDP 7842, and TCP 7843 only if you will connect AWS accounts. Keep everything else closed; the relay answers nothing else.
+2. Open these ports to the machine (in its firewall, and the cloud's security group if it has one): TCP 443 and UDP 7842, and TCP 7843 only if you will connect AWS accounts (then enable with `--aws-callback`). Keep everything else closed; the relay answers nothing else.
 3. On that machine, install and start the relay:
 
    ```sh
@@ -44,7 +44,7 @@ By default, machines and devices reach each other through the public iroh relays
 
 - Downloads n0's iroh-relay at the version dinery uses, checks it against a SHA-256 pinned in dinery, and installs it in `~/.local/share/dine/relay/`.
 - Gets a Let's Encrypt certificate and writes the relay's config, with rate limits and access limited to the fleet.
-- Runs it as the user service `dine-relay.service`, plus `dine-connect-callback.service` for Connect AWS, and keeps them running at boot.
+- Runs it as the user service `dine-relay.service`, and keeps it running at boot. With `--aws-callback`, also `dine-connect-callback.service` for Connect AWS; without it, one an earlier run left is stopped and removed.
 - Has `dined` answer the relay's access checks on `127.0.0.1:7436`.
 
 Run it again to change the name or contact, or to repair. It restarts the relay only when something changed. No secret is involved: the relay holds no key of the fleet.
@@ -70,13 +70,13 @@ It may use the relay for that long; if it is not a member by then, it is dropped
 | --- | --- |
 | TCP 443 | The relay, and Let's Encrypt's certificate check |
 | UDP 7842 | Address discovery, so machines behind NAT can connect directly |
-| TCP 7843 | Connect AWS's callback |
+| TCP 7843 | Connect AWS's callback, only with `dine relay enable --aws-callback` |
 | TCP 7436 on 127.0.0.1 | `dined`'s access check, on a port systemd holds (`dine-relay-access.socket`) so no other local user can take it while `dined` restarts. Never open it. |
 | TCP 9090 on 127.0.0.1 | The relay's counters (connections, refusals, traffic) in Prometheus text: `curl -s http://127.0.0.1:9090/metrics` on the relay's machine. Never open it. |
 
 ## Connect AWS's callback
 
-When you connect an AWS account, the CloudFormation stack reports back to `https://relay.example.com:7843/dine/aws-connect` ([cloud accounts](cloud.md#once-per-fleet)). `dine relay enable` sets this up as `dine-connect-callback.service`, a process of its own, so restarting `dined` never stops it. It accepts only one-time codes the control plane issued. Calls that arrive while `dined` is down are kept and handled when it is back.
+When you connect an AWS account, the CloudFormation stack reports back to `https://relay.example.com:7843/dine/aws-connect` ([cloud accounts](cloud.md#once-per-fleet)). `dine relay enable --aws-callback` sets this up as `dine-connect-callback.service` (it is the one dine listener that answers the internet on purpose, so it is never on by default; add TCP 7843 to `.github/exposure.toml` when you turn it on), a process of its own, so restarting `dined` never stops it. It accepts only one-time codes the control plane issued. Calls that arrive while `dined` is down are kept and handled when it is back.
 
 ## Check that no traffic goes to n0
 

@@ -433,7 +433,16 @@ fn write_if_new(path: &Path, text: &str) -> anyhow::Result<bool> {
 /// Sets the relay up on this host and starts it. Port 443 stays the
 /// relay's: a relay binary that could not bind it is never put in place,
 /// and the relay is restarted only when its binary or config changed.
-pub async fn enable(paths: &Paths, host: &str, contact: &str, port: u16) -> anyhow::Result<()> {
+/// `aws_callback` also serves Connect AWS's callback on TCP 7843 of every
+/// address: the one dine listener that answers the internet on purpose, so
+/// only when the owner asks; without it, one an earlier enable left goes.
+pub async fn enable(
+    paths: &Paths,
+    host: &str,
+    contact: &str,
+    port: u16,
+    aws_callback: bool,
+) -> anyhow::Result<()> {
     check_host(host)?;
     check_contact(contact)?;
     let l = Layout::from(paths);
@@ -445,11 +454,18 @@ pub async fn enable(paths: &Paths, host: &str, contact: &str, port: u16) -> anyh
     relay_changed |= write_if_new(&l.config(), &render_config(host, contact, port, &l.certs()))?;
     relay_changed |= write_if_new(&l.unit(), &render_unit(&l.bin(), &l.config()))?;
     let callback_dir = paths.data.join("connect-callback");
-    let mut callback_changed = install_callback_bin(&l.callback_bin())?;
-    callback_changed |= write_if_new(
-        &l.callback_unit(),
-        &render_callback_unit(&l.callback_bin(), &callback_dir, host),
-    )?;
+    let mut callback_changed = false;
+    if aws_callback {
+        callback_changed |= install_callback_bin(&l.callback_bin())?;
+        callback_changed |= write_if_new(
+            &l.callback_unit(),
+            &render_callback_unit(&l.callback_bin(), &callback_dir, host),
+        )?;
+    } else if l.callback_unit().exists() {
+        let _ = systemctl(&["disable", "--now", CALLBACK_UNIT]);
+        std::fs::remove_file(l.callback_unit())?;
+        let _ = std::fs::remove_file(l.callback_bin());
+    }
     write(&l.dropin(), &render_dropin(port))?;
     write(&l.access_socket(), &render_access_socket(port))?;
     systemctl(&["daemon-reload"])?;
@@ -471,19 +487,23 @@ pub async fn enable(paths: &Paths, host: &str, contact: &str, port: u16) -> anyh
     if relay_changed {
         systemctl(&["restart", UNIT])?;
     }
-    systemctl(&["enable", "--now", CALLBACK_UNIT])?;
-    if callback_changed {
-        systemctl(&["restart", CALLBACK_UNIT])?;
+    if aws_callback {
+        systemctl(&["enable", "--now", CALLBACK_UNIT])?;
+        if callback_changed {
+            systemctl(&["restart", CALLBACK_UNIT])?;
+        }
     }
     // User services keep running after logout and start at boot.
     if loginctl(&["enable-linger"]).is_none() {
         println!("Could not turn on lingering; `dine relay check` says what to do.");
     }
     println!("dine relay: iroh-relay {VERSION} on https://{host}, fleet members only.");
-    println!(
-        "Open TCP {} too: Connect AWS's callback.",
-        crate::connect_callback::PORT
-    );
+    if aws_callback {
+        println!(
+            "Open TCP {} too: Connect AWS's callback. Add it to the fleet's outside check (.github/exposure.toml).",
+            crate::connect_callback::PORT
+        );
+    }
     println!("Next: `dine relay check` until all is ok, then `dine relay set https://{host}`.");
     Ok(())
 }
@@ -657,16 +677,28 @@ pub async fn check(paths: &Paths) -> anyhow::Result<bool> {
         &enable,
     );
 
-    let cb = systemctl(&["is-active", CALLBACK_UNIT]).unwrap_or_default();
-    r.line(
-        cb == "active",
-        CALLBACK_UNIT,
-        &format!(
-            "{cb} (TCP {}, Connect AWS's callback)",
-            crate::connect_callback::PORT
-        ),
-        &format!("{enable}; its log: journalctl --user -u {CALLBACK_UNIT}"),
-    );
+    if l.callback_unit().exists() {
+        let cb = systemctl(&["is-active", CALLBACK_UNIT]).unwrap_or_default();
+        r.line(
+            cb == "active",
+            CALLBACK_UNIT,
+            &format!(
+                "{cb} (TCP {}, Connect AWS's callback)",
+                crate::connect_callback::PORT
+            ),
+            &format!("{enable} --aws-callback; its log: journalctl --user -u {CALLBACK_UNIT}"),
+        );
+    } else {
+        r.line(
+            true,
+            CALLBACK_UNIT,
+            &format!(
+                "off: nothing of dine answers on TCP {} (dine relay enable --aws-callback serves Connect AWS's callback)",
+                crate::connect_callback::PORT
+            ),
+            "",
+        );
+    }
 
     let uid = rustix::process::geteuid().as_raw().to_string();
     let linger = loginctl(&["show-user", &uid, "-p", "Linger", "--value"]).unwrap_or_default();
@@ -746,8 +778,14 @@ pub async fn check(paths: &Paths) -> anyhow::Result<bool> {
         );
     }
     println!(
-        "note     UDP 7842 (QUIC address discovery) and TCP {} (Connect AWS's callback) are not checked from here: open them to this host",
-        crate::connect_callback::PORT
+        "note     UDP 7842 (QUIC address discovery) is not checked from here: open it to this host{}",
+        match l.callback_unit().exists() {
+            true => format!(
+                ", and TCP {} for Connect AWS's callback",
+                crate::connect_callback::PORT
+            ),
+            false => String::new(),
+        }
     );
 
     let reach = dined(

@@ -5,7 +5,7 @@ Status: built; the relay's host needs one step ([Deploying](#deploying)). The ow
 ## The rule
 
 1. No dine process answers a connection from an address that routes on the internet, except the fleet relay on TCP 443 and its QUIC address discovery on UDP 7842, and iroh's own QUIC socket, which answers only fleet keys (below).
-2. "Not the internet" is decided by the TCP peer address the kernel reports, never by a header: loopback, RFC 1918 (10/8, 172.16/12, 192.168/16), RFC 4193 (fc00::/7) and link-local (169.254/16, fe80::/10). IPv4-mapped IPv6 addresses count as their IPv4 address. A tailnet address (100.64/10) counts only on a listener the owner put on the tailnet's own address (`DINE_LAN_ADDR`). One function decides: `crates/dine/src/exposure.rs`.
+2. For every listener dine opens for people (not the sandbox-side egress and DNS listeners, which bind the sandbox link only), "not the internet" is decided by the TCP peer address the kernel reports, never by a header: loopback, RFC 1918 (10/8, 172.16/12, 192.168/16), RFC 4193 (fc00::/7) and link-local (169.254/16, fe80::/10). IPv4-mapped IPv6 addresses count as their IPv4 address. A tailnet address (100.64/10) counts only on a listener the owner put on the tailnet's own address (`DINE_LAN_ADDR`). One function decides: `crates/dine/src/exposure.rs`.
 3. A listener refuses to start on a public address. Binding every address (`0.0.0.0`, `[::]`) stays allowed, because then each connection is checked by rule 2 before a byte of it is read.
 4. Everything else reaches `dined` through iroh: QUIC with TLS 1.3, both ends proven by key, the key mapped to a fleet member before a request is read.
 
@@ -26,7 +26,7 @@ Why the peer address and not the listen address: a cloud VM's interface carries 
 | Fleet relay (iroh-relay) | TCP 443, UDP 7842 (QUIC address discovery) | relay host only | the internet, by design | admits only current fleet members, asked of `dined` at every connect; dropped when they leave | [The relay](#the-relay) |
 | iroh-relay's captive-portal HTTP | 127.0.0.1, a port the OS picks | relay host only | this host | none (loopback); TCP 80 is closed | `relay_host::the_relay_answers_the_internet_only_on_443_and_quic` |
 | Relay counters | 127.0.0.1:9090 | relay host only | this host | none (loopback) | same test: not reachable from outside |
-| Connect AWS callback | TCP 7843, all addresses | relay host only | closed from outside today (host firewall); the daily check fails if it opens | one-time codes | daily outside check |
+| Connect AWS callback | TCP 7843, all addresses | off; only with `dine relay enable --aws-callback` | the internet, on purpose, when on (closed on Box today; the daily check fails if it opens) | one-time codes | `relay_host::enable_keeps_443_for_the_relay_and_runs_the_callback_on_its_own`, daily outside check |
 
 ## The relay
 
@@ -78,7 +78,16 @@ All of these run in every CI run: the tests that need an address on the internet
 - A tailnet address counts as private only on a listener the owner put on the tailnet's own address (`DINE_LAN_ADDR`).
 - The relay's guest places are gone. A new machine or a device that asks for a code needs the owner at the relay's host (`dine relay admit KEY`), or `dine device add KEY`.
 - LAN-open has no mode without the proxy's secret, and the first owner is listed with `dine user add EMAIL --role owner`.
-- Connect AWS's callback (TCP 7843) is left as it is; it is closed from outside today and the daily check fails if it opens.
+- Connect AWS's callback (TCP 7843) is the one dine listener meant for the internet, so it is off unless the owner asks (`dine relay enable --aws-callback`); a default enable stops one an earlier run left. Turning it on is a decision to add TCP 7843 to `.github/exposure.toml`.
+
+## Known limits (from the independent review)
+
+- iroh-relay (and the AWS callback, when on) run as `dined`'s own user. A remote bug in iroh-relay's TLS or WebSocket code would reach `dined`'s data directory. Running them as a system user of their own, with only the certificate directory writable, needs root once: a job for the host's Ansible.
+- A relay restart on every revoke drops every member for a moment; iroh-relay 1.4.1's binary offers no per-key disconnect.
+- A preview key's grants are read when its connection opens, so a removed person's open preview connection keeps its tunnels until the grant's 12 hours end; a home-network preview connection already open lives until 5 minutes idle.
+- Anyone who reaches a machine's iroh UDP port directly can hold the 16 pair and 8 join places, which keeps new devices and machines waiting (no data reached).
+- A forwarder that rewrites the source address (Docker's userland proxy, a tunnel such as Cloudflare Tunnel, ngrok or Tailscale Funnel) makes internet traffic look local. LAN-open still needs the proxy's secret; the home-network app and LAN previews have only the source check, their link and cookie: never put such a forwarder in front of them.
+- GitHub's runners have no IPv6, so the outside check cannot scan IPv6 addresses; a host with an AAAA record fails the check as unreachable rather than passing. London is not in `.github/exposure.toml`: its public address is not in this repository.
 
 ## Not done
 

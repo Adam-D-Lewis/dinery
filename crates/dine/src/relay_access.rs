@@ -87,17 +87,18 @@ impl Gate {
         }
     }
 
-    /// Keys the relay let on that may no longer be on it. Forgets them all
-    /// when there are any: the caller restarts the relay, which then asks
-    /// again for every key that reconnects.
-    pub fn departed(&self) -> Vec<PublicKey> {
+    /// Keys the relay let on that may no longer be on it.
+    fn departed(&self) -> Vec<PublicKey> {
+        let a = self.answered.lock().unwrap();
+        a.iter().filter(|k| !(self.admits)(k)).copied().collect()
+    }
+
+    /// After a restart of the relay: every key must connect, and be asked
+    /// about, again.
+    fn forget_all(&self) {
         let mut a = self.answered.lock().unwrap();
-        let gone: Vec<_> = a.iter().filter(|k| !(self.admits)(k)).copied().collect();
-        if !gone.is_empty() {
-            a.clear();
-            self.save(&a);
-        }
-        gone
+        a.clear();
+        self.save(&a);
     }
 }
 
@@ -132,8 +133,13 @@ pub async fn drop_departed(
             gone.len(),
             gone[0].fmt_short()
         );
-        if let Err(e) = restart() {
-            tracing::warn!("could not restart the relay to drop them: {e:#}");
+        // Forgotten only once the relay restarted: a failed restart is
+        // tried again at the next tick, never left with the key on it.
+        match restart() {
+            Ok(()) => gate.forget_all(),
+            Err(e) => {
+                tracing::warn!("could not restart the relay to drop them, trying again: {e:#}")
+            }
         }
     }
 }
@@ -224,6 +230,41 @@ pub fn admit(data: &Path, key: &PublicKey, minutes: u64, now: u64) -> anyhow::Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A restart that fails forgets nobody: the departed key is dropped by
+    /// the next restart that works, never left on the relay for good.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_restart_is_tried_again_until_the_departed_key_is_dropped() {
+        let dir = std::env::temp_dir().join(format!("dine-relay-gate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let gone = iroh::SecretKey::generate().public();
+        let member = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let m = member.clone();
+        let gate = Arc::new(Gate::new(
+            Arc::new(move |_| m.load(std::sync::atomic::Ordering::SeqCst)),
+            &dir,
+        ));
+        assert!(gate.allows(&gone));
+        member.store(false, std::sync::atomic::Ordering::SeqCst);
+        let tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let t = tries.clone();
+        let task = tokio::spawn(drop_departed(
+            gate.clone(),
+            Duration::from_secs(2),
+            move || match t.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => anyhow::bail!("systemctl failed"),
+                _ => Ok(()),
+            },
+        ));
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        task.abort();
+        assert_eq!(
+            tries.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "tried again after a failure, then not again"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn an_admitted_key_is_let_on_until_its_time_only() {

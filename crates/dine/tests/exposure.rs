@@ -365,11 +365,27 @@ async fn by_default_dined_listens_on_loopback_only_and_iroh_refuses_strangers() 
         "the fleet's own device: {member:?}\n{}",
         w.d.log()
     );
-    let stranger = direct(SecretKey::generate()).await;
-    assert!(
-        !matches!(stranger, Ok(Ok(_))),
-        "a stranger got an answer: {stranger:?}"
-    );
+    // On every channel that needs a fleet key; join and pair take any key
+    // by design (one invite, or a code a person approves).
+    for alpn in [
+        dine::net::CLIENT_ALPN,
+        dine::net::FLEET_ALPN,
+        dine::net::PREVIEW_ALPN,
+    ] {
+        let stranger = request_direct(
+            SecretKey::generate(),
+            &machine,
+            &udp,
+            alpn,
+            dine_proto::Request::List,
+        )
+        .await;
+        assert!(
+            !matches!(stranger, Ok(Ok(_))),
+            "a stranger got an answer on {}: {stranger:?}",
+            String::from_utf8_lossy(alpn)
+        );
+    }
 }
 
 /// No header makes anyone the owner: with nobody listed, the person the

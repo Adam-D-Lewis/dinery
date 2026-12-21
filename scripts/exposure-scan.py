@@ -150,10 +150,9 @@ def main():
         name = host["name"]
         allowed_tcp = set(host.get("tcp", []))
         allowed_udp = set(host.get("udp", []))
-        udp = (
-            [int(p) for p in args.udp_ports.split(",")]
-            if args.udp_ports
-            else sorted(set(UDP_PROBE) | allowed_udp)
+        udp = sorted(
+            (set(int(p) for p in args.udp_ports.split(",")) if args.udp_ports else set(UDP_PROBE))
+            | allowed_udp
         )
         addrs = addresses_of(host)
         if not addrs:
@@ -164,11 +163,17 @@ def main():
             for p in open_tcp:
                 if p not in allowed_tcp:
                     problems.append(f"{name} {addr}: TCP {p} answers and is not allowed")
+            # A host that answers nothing is unreachable from here, not safe.
+            scanned = set(ports(args.tcp_ports))
+            for p in sorted(allowed_tcp & scanned - set(open_tcp)):
+                problems.append(f"{name} {addr}: TCP {p} is allowed but does not answer")
             open_udp = [p for p in udp if udp_answers(addr, p)]
             print(f"{name} {addr}: UDP answering {open_udp}")
             for p in open_udp:
                 if p not in allowed_udp:
                     problems.append(f"{name} {addr}: UDP {p} answers and is not allowed")
+            for p in sorted(allowed_udp - set(open_udp)):
+                problems.append(f"{name} {addr}: UDP {p} is allowed but does not answer")
             if args.no_https or 443 not in open_tcp:
                 continue
             for path, want in host.get("https", {}).items():

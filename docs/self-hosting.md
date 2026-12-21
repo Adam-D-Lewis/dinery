@@ -128,7 +128,7 @@ No TCP port listens on a public interface by default; iroh's UDP socket accepts 
 | `DINE_PREVIEW_LISTEN` (for example TCP 7437) | the machine the HTTPS proxy reaches | preview domain only | Previews at their own address, plain HTTP from the proxy. `dined` closes connections from addresses `DINE_PREVIEW_PROXY` does not name. Other machines' previews arrive over the fleet, with no port of their own. |
 | TCP, picked per preview | the machine running the sandbox | home-network previews only | One listener per previewed port, on the private or tailnet address only. |
 | TCP 443, TCP 80, UDP 7842 | the relay host | self-hosted relay only | The relay (and its TLS-ALPN certificate challenge), iroh's captive-portal probe, and address discovery. |
-| TCP 7843 | the relay host | self-hosted relay, Connect AWS | AWS's CloudFormation callback ([cloud accounts](cloud.md)). |
+| TCP 7843 | the relay host | `dine relay enable --aws-callback` only | AWS's CloudFormation callback ([cloud accounts](cloud.md)). |
 | TCP 7436 on 127.0.0.1 | the relay host | self-hosted relay only | `dined` answering the relay's membership checks. Never open it. |
 
 ## Configuration

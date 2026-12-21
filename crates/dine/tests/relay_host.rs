@@ -390,8 +390,8 @@ fn allow_ports_needs_root() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("sudo"));
 }
 
-/// Port 443 is iroh-relay's, always. Connect AWS's callback is a process
-/// of its own on port 7843, installed by `enable` from a copy of this dine,
+/// Port 443 is iroh-relay's, always. Connect AWS's callback, when asked
+/// for, is a process of its own on port 7843, installed from a copy of this dine,
 /// so neither a dined upgrade nor a dined restart touches it. A front an
 /// earlier dine put on 443 is taken away and the relay given 443 back.
 #[test]
@@ -428,6 +428,13 @@ fn enable_keeps_443_for_the_relay_and_runs_the_callback_on_its_own() {
         "443 is let go before the relay takes it\n{calls}"
     );
 
+    // Connect AWS's callback answers the internet on 7843, so it is the
+    // owner's choice (`--aws-callback`), never the default; a default
+    // enable takes away one an earlier enable left.
+    assert!(!h.unit("dine-connect-callback.service").exists());
+    assert!(!data.join("relay/dine-connect-callback").exists());
+    let with_aws: Vec<&str> = ENABLE.iter().copied().chain(["--aws-callback"]).collect();
+    h.ok(&home, &with_aws);
     let cb = data.join("relay/dine-connect-callback");
     assert_eq!(
         std::fs::read(&cb).unwrap(),
@@ -451,14 +458,19 @@ fn enable_keeps_443_for_the_relay_and_runs_the_callback_on_its_own() {
         h.calls()
     );
 
-    h.ok(&home, &["relay", "disable"]);
+    // Enable again without it: the callback goes.
+    h.ok(&home, ENABLE);
     assert!(!h.unit("dine-connect-callback.service").exists());
+    assert!(!cb.exists());
     assert!(
         h.calls()
             .contains("--user disable --now dine-connect-callback.service"),
         "{}",
         h.calls()
     );
+    h.ok(&home, &with_aws);
+    h.ok(&home, &["relay", "disable"]);
+    assert!(!h.unit("dine-connect-callback.service").exists());
 }
 
 /// `enable` run again with nothing new keeps the relay running: no

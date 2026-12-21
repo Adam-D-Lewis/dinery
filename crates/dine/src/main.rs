@@ -600,6 +600,11 @@ enum RelayCmd {
         /// Where dined answers the relay's access checks, on 127.0.0.1.
         #[arg(long, default_value_t = dine::relay_host::ACCESS_PORT)]
         access_port: u16,
+        /// Also serve Connect AWS's callback on TCP 7843 of every address,
+        /// the one dine listener that answers the internet on purpose
+        /// (docs/relay.md). Without it, one served before is stopped.
+        #[arg(long)]
+        aws_callback: bool,
     },
     /// Stop running the relay on this host.
     Disable,
@@ -1429,7 +1434,11 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     host,
                     contact,
                     access_port,
-                }) => dine::relay_host::enable(&paths, &host, &contact, access_port).await?,
+                    aws_callback,
+                }) => {
+                    dine::relay_host::enable(&paths, &host, &contact, access_port, aws_callback)
+                        .await?
+                }
                 Some(RelayCmd::Disable) => dine::relay_host::disable(&paths)?,
                 Some(RelayCmd::Admit { key, minutes }) => {
                     let k: iroh::PublicKey = key.trim().parse().map_err(|_| {
