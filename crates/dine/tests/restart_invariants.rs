@@ -1,13 +1,16 @@
 //! A dined restart (every deploy is one) never disturbs a running agent.
-//! A real dined drives the stand-in `msb` of `common::fake` with four
-//! agents: one mid-turn, one idle, one waiting for input and one whose
-//! sandbox holds a cloud credential behind its service ports. dined is
-//! restarted again and again, every way it goes down, and after each
-//! restart every agent must be as it was (`assert_undisturbed`): the same
-//! program (pid) with the same status, never started, ended, reaped or
-//! killed, no note, not stalled, no crash counted, its terminal showing
-//! everything its program printed, in order, and its service ports
-//! answering.
+//! A real dined drives the stand-in `msb` of `common::fake` with its
+//! agents: one mid-turn, one idle, one waiting for input, one whose
+//! sandbox holds a cloud credential behind its service ports, the owner's
+//! orchestrator, a stopped agent beside the idle one and a paused sandbox.
+//! dined is restarted again and again, every way it goes down, and
+//! upgraded to builds that make other secret rules or ship another
+//! dine-guest. After each, every agent must be as it was
+//! (`assert_undisturbed`): the same program (pid) with the same status,
+//! never started, ended, reaped or killed, no note, not stalled, no crash
+//! counted, its terminal showing everything its program printed, in order,
+//! and its service ports answering; the stopped agent still stopped and
+//! the paused sandbox still paused, neither started.
 
 use crate::common;
 use common::fake::{WIDGET, World};
@@ -34,6 +37,8 @@ enum Doing {
     NeedsInput,
     /// Idle, in the sandbox granted a GCP account.
     Credentialed,
+    /// The owner's orchestrator (`ChatStart`), idle.
+    Orchestrator,
 }
 
 impl Doing {
@@ -41,7 +46,7 @@ impl Doing {
         match self {
             Doing::Working => AgentStatus::Working,
             Doing::NeedsInput => AgentStatus::NeedsInput,
-            Doing::Idle | Doing::Credentialed => AgentStatus::Idle,
+            Doing::Idle | Doing::Credentialed | Doing::Orchestrator => AgentStatus::Idle,
         }
     }
 
@@ -50,7 +55,7 @@ impl Doing {
         match self {
             Doing::Working => Some("working"),
             Doing::NeedsInput => Some("needs_input"),
-            Doing::Idle | Doing::Credentialed => None,
+            Doing::Idle | Doing::Credentialed | Doing::Orchestrator => None,
         }
     }
 }
@@ -62,10 +67,15 @@ struct Agent {
     printed: Vec<String>,
 }
 
-/// A dined with the four agents.
+/// A dined with the agents.
 struct Crew {
     host: Host,
     agents: Vec<Agent>,
+    /// A second agent in the idle agent's sandbox, stopped (`StopAgent`)
+    /// while its sandbox runs: it must stay stopped.
+    stopped: Option<AgentId>,
+    /// An agent whose sandbox is paused (`Pause`): it must stay paused.
+    paused: Option<AgentId>,
     /// Where the credentialed sandbox's metadata server answers.
     gcp_at: u16,
 }
@@ -146,6 +156,8 @@ impl Crew {
         let mut crew = Crew {
             host,
             agents: Vec::new(),
+            stopped: None,
+            paused: None,
             gcp_at: free_port(),
         };
         let w = crew.w();
@@ -157,12 +169,37 @@ impl Crew {
         )
         .unwrap();
         let mut agents = Vec::new();
+        // The orchestrator is the owner's own, asked for on a machine of
+        // their own.
+        let orchestrator = matches!(crew.host, Host::Solo(_)).then_some(Doing::Orchestrator);
         for doing in [
             Doing::Working,
             Doing::Idle,
             Doing::NeedsInput,
             Doing::Credentialed,
-        ] {
+        ]
+        .into_iter()
+        .chain(orchestrator)
+        {
+            if doing == Doing::Orchestrator {
+                let id = match w
+                    .d
+                    .request(Request::ChatStart {
+                        harness: dine_proto::Harness::Claude,
+                    })
+                    .await
+                {
+                    Response::Created { agent, .. } => agent,
+                    other => panic!("{other:?}\n{}", w.d.log()),
+                };
+                w.wait_running(&id).await;
+                agents.push(Agent {
+                    id,
+                    doing,
+                    printed: Vec::new(),
+                });
+                continue;
+            }
             let mut args = vec![WIDGET, "--agent", "claude", "--cred", "anthropic"];
             if doing == Doing::Credentialed {
                 args.extend(["--cred", "gcp-demo-project"]);
@@ -184,7 +221,63 @@ impl Crew {
                 printed: Vec::new(),
             });
         }
+        // A second agent beside the idle one, stopped.
+        let idle = &agents.iter().find(|a| a.doing == Doing::Idle).unwrap().id;
+        let r =
+            w.d.request(Request::AddAgent {
+                workspace: idle.workspace.clone(),
+                agent: dine_proto::AgentSpec {
+                    harness: dine_proto::Harness::Claude,
+                    prompt: Some("Stopped".into()),
+                },
+            })
+            .await;
+        let Response::Created { agent: stopped, .. } = r else {
+            panic!("{r:?}\n{}", w.d.log())
+        };
+        let r =
+            w.d.request(Request::StopAgent {
+                agent: stopped.clone(),
+            })
+            .await;
+        assert!(matches!(r, Response::Ok), "{r:?}");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !matches!(
+            w.d.agent(&stopped).await.1.status,
+            AgentStatus::Exited { .. }
+        ) {
+            assert!(Instant::now() < deadline, "never stopped\n{}", w.d.log());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // A sandbox of its own, paused.
+        let args = [WIDGET, "--agent", "claude", "--cred", "anthropic", "Paused"];
+        let paused = match &crew.host {
+            Host::Solo(w) => w.d.new_agent(&args),
+            Host::Worker(f) => common::device::new_on_worker(f, &args).await,
+        };
+        w.wait_running(&paused).await;
+        let r =
+            w.d.request(Request::Pause {
+                workspace: paused.workspace.clone(),
+            })
+            .await;
+        assert!(matches!(r, Response::Ok), "{r:?}\n{}", w.d.log());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let (ws, _) = w.d.agent(&paused).await;
+            if ws.state == SandboxState::Stopped && ws.paused.is_some() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "never paused: {ws:?}\n{}",
+                w.d.log()
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         crew.agents = agents;
+        crew.stopped = Some(stopped);
+        crew.paused = Some(paused);
         crew.settled().await;
         crew
     }
@@ -274,10 +367,9 @@ impl Crew {
     }
 
     fn disturbances(&self) -> Vec<String> {
-        let sandboxes: Vec<String> = self
-            .agents
-            .iter()
-            .map(|a| a.id.workspace.sandbox_name())
+        let sandboxes: Vec<String> = (self.agents.iter().map(|a| &a.id))
+            .chain(&self.paused)
+            .map(|id| id.workspace.sandbox_name())
             .collect();
         self.w()
             .events()
@@ -287,7 +379,10 @@ impl Crew {
                 let (Some(what), Some(who)) = (words.next(), words.next()) else {
                     return false;
                 };
-                let agent = self.agents.iter().any(|a| a.id.to_string() == who);
+                let agent = (self.agents.iter().map(|a| &a.id))
+                    .chain(&self.stopped)
+                    .chain(&self.paused)
+                    .any(|id| id.to_string() == who);
                 let vm = sandboxes.iter().any(|s| s == who);
                 match what {
                     "launch" | "end" | "reap" | "kill" => agent,
@@ -358,6 +453,22 @@ impl Crew {
                 log()
             );
             pids += usize::from(info.pid.is_some());
+        }
+        if let Some(id) = &self.paused {
+            let (ws, _) = self.listed(id).await;
+            assert!(
+                ws.state == SandboxState::Stopped && ws.paused.is_some(),
+                "the paused sandbox: {ws:?}\n{}",
+                log()
+            );
+        }
+        if let Some(id) = &self.stopped {
+            let (_, info) = self.listed(id).await;
+            assert!(
+                info.stopped && matches!(info.status, AgentStatus::Exited { .. }),
+                "the stopped agent: {info:?}\n{}",
+                log()
+            );
         }
         pids
     }
