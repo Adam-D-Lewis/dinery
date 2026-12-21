@@ -68,6 +68,37 @@ pub fn admit(c: &Caller, req: &SandboxRequest) -> Result<(), String> {
     }
 }
 
+/// Whether `req` starts, stops or changes anything, which no agent of a
+/// person who is a viewer now may do (the person's role is checked on
+/// every such request, so a demotion takes effect at once).
+pub fn changes(req: &SandboxRequest) -> bool {
+    match req {
+        SandboxRequest::New { .. }
+        | SandboxRequest::SetModel { .. }
+        | SandboxRequest::AddAgent { .. }
+        | SandboxRequest::Send { .. }
+        | SandboxRequest::Ask { .. }
+        | SandboxRequest::Pause { .. }
+        | SandboxRequest::Stop { .. }
+        | SandboxRequest::Start { .. }
+        | SandboxRequest::StopAgent { .. }
+        | SandboxRequest::Interrupt { .. } => true,
+        SandboxRequest::Models
+        | SandboxRequest::List
+        | SandboxRequest::Show { .. }
+        | SandboxRequest::Say { .. }
+        | SandboxRequest::Notify { .. }
+        | SandboxRequest::ArtifactPublish { .. }
+        | SandboxRequest::ArtifactBegin { .. }
+        | SandboxRequest::ArtifactPiece { .. }
+        | SandboxRequest::ArtifactFinish { .. }
+        | SandboxRequest::ArtifactList
+        | SandboxRequest::Call { .. }
+        | SandboxRequest::CallGet { .. }
+        | SandboxRequest::CallList => false,
+    }
+}
+
 const NOT_ALLOWED: &str = "the owner did not allow agents in this sandbox to start other agents; they can turn on \"Allow agents to start other agents\" in its Sandbox settings";
 
 /// The new child of `c`, or why it may not have one. A child may start

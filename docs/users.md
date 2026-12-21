@@ -79,7 +79,7 @@ Every connection without the right secret is refused, from the first one, and so
 | --- | --- |
 | Owner | Everything a member may, plus edit the list of people and change what everyone shares: machine settings, the mail server, the fleet's GitHub App. |
 | Member | Start agents, and see and control only the agents they started. Keep their own credentials and profile. |
-| Viewer | Read only what is theirs or shared with them. Cannot open a terminal, start, stop or change anything. |
+| Viewer | Read only what is theirs or shared with them. Cannot open a terminal, start, stop or change anything. Their agents cannot either: a sandbox or orchestrator a person started before they became a viewer starts, stops, messages and changes no agent from its next request on. |
 
 Two people with the owner role are still two people: each sees only their own agents. The owner at the machine (`dine` on its command line) and the fleet's devices see and can stop every sandbox, so a runaway agent can always be stopped.
 

@@ -163,6 +163,9 @@ impl Daemon {
         // Checked on every request against the current setting, here and
         // on every other machine, so turning it off takes effect at once.
         admit(caller, &req).map_err(anyhow::Error::msg)?;
+        if crate::delegate::changes(&req) {
+            self.may_change(caller)?;
+        }
         // A request about one sandbox goes where that sandbox runs.
         let target = match &req {
             SandboxRequest::AddAgent { workspace, .. } => Some(workspace.clone()),
@@ -379,6 +382,23 @@ impl Daemon {
             SandboxRequest::Call { ask, from } => self.call_ask(caller, ask, from),
             SandboxRequest::CallGet { id } => self.sandbox_call(caller, &id),
             SandboxRequest::CallList => Ok(self.sandbox_calls(caller)),
+        }
+    }
+
+    /// Whether the person whose sandbox `caller` is may still start, stop
+    /// or change anything: not once they are a viewer, or removed.
+    fn may_change(&self, caller: &Caller) -> anyhow::Result<()> {
+        match self
+            .acting_as(caller.owner.as_deref())
+            .map_err(anyhow::Error::msg)?
+        {
+            crate::authz::Principal::User {
+                email,
+                role: dine_proto::profile::Role::Viewer,
+            } => anyhow::bail!(
+                "{email} is a viewer now: their agents start, stop and change nothing"
+            ),
+            _ => Ok(()),
         }
     }
 

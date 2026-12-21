@@ -68,6 +68,7 @@ Anything more takes the owner: they start the agent themselves, or approve the o
 - **Depth:** at most two levels below the sandbox you started.
 - **Width:** at most 4 running children per sandbox. Remove finished ones to start more.
 - A workflow whose definition does not allow delegation stays off, whatever the level.
+- The person who owns the sandbox is checked on every request that starts, stops or changes anything: once they are a viewer, or removed, it does nothing more.
 
 ## The orchestrator
 

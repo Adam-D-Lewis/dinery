@@ -1394,3 +1394,89 @@ async fn each_person_sees_only_their_own_sandboxes_network_calls() {
     );
     assert_eq!(seen(None, bobs).await, ["bbbb2222"]);
 }
+
+/// bob, a member, starts a sandbox that may start agents and his
+/// orchestrator; demoted to viewer, neither starts or drives anything
+/// more, on the next request.
+#[tokio::test]
+async fn a_demoted_persons_sandbox_starts_no_agents() {
+    let w = people().await;
+    let r = as_(
+        &w,
+        BOB,
+        Request::New {
+            bare: None,
+            projects: vec![],
+            agent: AgentSpec {
+                harness: Harness::Command {
+                    line: common::SHELL.into(),
+                },
+                prompt: None,
+            },
+            credentials: Some(vec![]),
+            files: vec![],
+            network: None,
+            delegate: 1,
+            browser_profiles: vec![],
+            tune: Default::default(),
+        },
+    )
+    .await;
+    let parent = match r {
+        Response::Created { agent, .. } => agent,
+        other => panic!("{other:?}\n{}", w.d.log()),
+    };
+    let orch = match as_(
+        &w,
+        BOB,
+        Request::ChatStart {
+            harness: Harness::Claude,
+            credential: None,
+        },
+    )
+    .await
+    {
+        Response::Created { agent, .. } => agent,
+        other => panic!("{other:?}\n{}", w.d.log()),
+    };
+    w.wait_running(&parent).await;
+    w.wait_running(&orch).await;
+    // While a member, he may.
+    let o = w.inside(&parent, &["new", "--agent", common::SHELL]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let child = String::from_utf8_lossy(&o.stdout)
+        .split_whitespace()
+        .find_map(|t| t.parse::<AgentId>().ok())
+        .unwrap();
+    w.wait_running(&child).await;
+
+    let r = as_(
+        &w,
+        ALICE,
+        Request::ProfileUpdate {
+            change: ProfileChange::SetUser {
+                email: BOB.into(),
+                role: Role::Viewer,
+            },
+        },
+    )
+    .await;
+    assert!(!matches!(r, Response::Error { .. }), "{r:?}");
+
+    for (from, args) in [
+        (&parent, vec!["new", "--agent", common::SHELL]),
+        (
+            &parent,
+            vec!["agent", child.workspace.as_str(), "--agent", common::SHELL],
+        ),
+        (&orch, vec!["new", "--agent", "claude", "look around"]),
+        (&orch, vec!["stop", child.workspace.as_str()]),
+    ] {
+        let o = w.inside(from, &args);
+        let said = String::from_utf8_lossy(&o.stderr);
+        assert!(
+            !o.status.success() && said.contains("viewer"),
+            "{args:?}: {said}"
+        );
+    }
+}
