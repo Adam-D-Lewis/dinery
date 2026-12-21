@@ -32,3 +32,23 @@ jobs:
         run: python3 -I scripts/exposure_scan_test.py
       - name: Scan the fleet from outside
         run: python3 -I scripts/exposure-scan.py .github/exposure.toml
+
+  # Through the relay protocol itself: a key no fleet has is refused by
+  # every fleet relay, checked with the relay test dine runs in CI.
+  relay-strangers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rustup
+      - uses: ./.github/actions/sccache
+      - name: A stranger's key gets onto no fleet relay
+        run: |
+          set -euo pipefail
+          relays=$(python3 -I -c 'import tomllib,sys; print("\n".join(h["relay"] for h in tomllib.load(open(sys.argv[1],"rb"))["host"] if "relay" in h))' .github/exposure.toml)
+          for r in $relays; do
+            echo "checking $r"
+            DINE_LIVE_RELAY="$r" cargo test --locked -p dine --test it relay_live::a_live_relay_refuses_a_stranger -- --ignored --exact
+          done

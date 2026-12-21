@@ -458,3 +458,25 @@ async fn roles_hold_over_the_relay_whatever_a_request_claims() {
     let r = as_("mallory@example.com", Request::List).await;
     assert!(refused(&r), "someone not listed: {r:?}");
 }
+
+/// A live check of a deployed relay from outside, by hand:
+/// `DINE_LIVE_RELAY=https://relay.example.com cargo test -p dine --test it relay_live::a_live_relay -- --ignored`.
+/// A fresh key, which no fleet has, must not get on.
+#[tokio::test]
+#[ignore = "checks a deployed relay: set DINE_LIVE_RELAY"]
+async fn a_live_relay_refuses_a_stranger() {
+    let url: iroh::RelayUrl = std::env::var("DINE_LIVE_RELAY")
+        .expect("DINE_LIVE_RELAY")
+        .parse()
+        .unwrap();
+    // First, that this network reaches the relay with its real
+    // certificate: a refusal behind a TLS-intercepting proxy proves nothing.
+    let host = url.host_str().unwrap();
+    dine::relay_host::https_answers(host)
+        .await
+        .unwrap_or_else(|e| {
+            panic!("cannot reach {host} with a valid certificate from here: {e:#}")
+        });
+    let ep = endpoint(SecretKey::generate(), &url, &[]).await;
+    assert!(!on_relay(&ep).await, "a stranger got onto {url}");
+}
