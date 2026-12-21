@@ -234,6 +234,26 @@ impl World {
         }
     }
 
+    /// Its owner stops agent `id`'s sandbox and starts it again; returns
+    /// once it runs.
+    pub async fn stop_and_start(&self, id: &AgentId) {
+        let ws = id.workspace.clone();
+        for r in [
+            dine_proto::Request::Stop {
+                workspace: ws.clone(),
+            },
+            dine_proto::Request::Start { workspace: ws },
+        ] {
+            let r = self.d.request(r).await;
+            assert!(
+                matches!(r, dine_proto::Response::Ok),
+                "{r:?}\n{}",
+                self.d.log()
+            );
+        }
+        self.wait_running(id).await;
+    }
+
     /// The sandbox runs with both repos cloned and its agent launched once,
     /// with its original prompt, after the clones and after the VM it runs
     /// in was given its secrets.

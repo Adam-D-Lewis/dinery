@@ -91,18 +91,7 @@ async fn a_running_sandbox_with_old_rules_keeps_running_and_gets_them_at_its_nex
     assert!(!active_rules(&w, &id).contains("passthrough=*"));
 
     // Its next start, its owner's: booted with the new rules.
-    for r in [
-        Request::Stop {
-            workspace: id.workspace.clone(),
-        },
-        Request::Start {
-            workspace: id.workspace.clone(),
-        },
-    ] {
-        let r = w.d.request(r).await;
-        assert!(matches!(r, Response::Ok), "{r:?}");
-    }
-    w.wait_running(&id).await;
+    w.stop_and_start(&id).await;
     let (modify, start) = applied_then_started(&w, &id).expect("new rules before the boot");
     assert!(modify >= started && start > modify, "{:?}", w.events());
     assert!(active_rules(&w, &id).contains("passthrough=*"));

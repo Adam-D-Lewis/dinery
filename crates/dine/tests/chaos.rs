@@ -520,18 +520,7 @@ async fn secret_rules_rotate_while_dined_is_down() {
     conversation_intact(&mut sc, &w, &id);
     status_truthful(&mut sc, &w, &id).await;
     // Its next start, its owner's, takes them.
-    for r in [
-        Request::Stop {
-            workspace: id.workspace.clone(),
-        },
-        Request::Start {
-            workspace: id.workspace.clone(),
-        },
-    ] {
-        let r = w.d.request(r).await;
-        assert!(matches!(r, Response::Ok), "{r:?}");
-    }
-    w.wait_running(&id).await;
+    w.stop_and_start(&id).await;
     no_403(&mut sc, &w, &id, true);
     sc.checking(Invariant::StatusTruthful);
     let deadline = Instant::now() + Duration::from_secs(20);
