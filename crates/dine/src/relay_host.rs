@@ -213,6 +213,12 @@ fn systemctl(args: &[&str]) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
+/// Restarts the relay, which drops every connection on it; each key that
+/// reconnects is asked about again (`relay_access::drop_departed`).
+pub fn restart_relay() -> anyhow::Result<()> {
+    systemctl(&["restart", UNIT]).map(|_| ())
+}
+
 fn loginctl(args: &[&str]) -> Option<String> {
     let out = Command::new(program("DINE_LOGINCTL", "loginctl"))
         .args(args)
@@ -292,7 +298,7 @@ fn put_executable(dest: &Path, bytes: &[u8]) -> anyhow::Result<()> {
 }
 
 /// Downloads and checks the pinned iroh-relay into `dir` and returns the
-/// binary's path (`dine relay fetch`, scripts/e2e-relay.sh).
+/// binary's path (`dine relay fetch`, tests/common/relay.rs).
 pub async fn fetch(dir: &Path) -> anyhow::Result<PathBuf> {
     let dest = dir.join("iroh-relay");
     put_executable(&dest, &relay_binary(dir).await?)?;

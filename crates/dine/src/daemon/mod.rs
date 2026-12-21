@@ -756,16 +756,23 @@ pub async fn run(
     if let Some(addr) = relay_access {
         let l = tokio::net::TcpListener::bind(addr).await?;
         let fleet = d.clone();
-        let guests = crate::relay_access::Guests::default();
+        let data = paths.data.clone();
         let admits: crate::relay_access::Admits = Arc::new(move |k| {
             let f = fleet.fleet.lock().unwrap();
-            f.is_member(k) || (!f.is_revoked(k) && guests.admit(k, now_ms()))
+            f.is_member(k)
+                || (!f.is_revoked(k) && crate::relay_access::owner_admitted(&data, k, now_ms()))
         });
+        let gate = Arc::new(crate::relay_access::Gate::new(admits, &paths.data));
+        tokio::spawn(crate::relay_access::drop_departed(
+            gate.clone(),
+            std::time::Duration::from_secs(2),
+            crate::relay_host::restart_relay,
+        ));
         tracing::info!(
             "answering relay access checks on http://{addr}{}",
             crate::relay_access::PATH
         );
-        tokio::spawn(crate::relay_access::serve(l, admits));
+        tokio::spawn(crate::relay_access::serve(l, gate));
     }
 
     let listener = match passed.api()? {

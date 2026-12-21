@@ -11,6 +11,7 @@ pub mod fake;
 pub mod fleet;
 pub mod netns;
 pub mod pinned;
+pub mod relay;
 pub mod secrets;
 pub mod ws;
 

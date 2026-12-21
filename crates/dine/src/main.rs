@@ -603,6 +603,15 @@ enum RelayCmd {
     },
     /// Stop running the relay on this host.
     Disable,
+    /// Let one key that is not in the fleet yet onto this host's relay for
+    /// a while, so a new machine can `dine join` (or a device ask to sign
+    /// in) through it. The relay admits nobody else who is not a member.
+    Admit {
+        /// The new machine's id (`dine fleet` on it) or the device's key.
+        key: String,
+        #[arg(long, default_value_t = 10)]
+        minutes: u64,
+    },
     /// What the relay on this host needs, and the command for what is missing.
     Check,
     /// As root, once: lets the relay binary bind ports 80 and 443.
@@ -610,7 +619,7 @@ enum RelayCmd {
         /// The relay binary (default: this user's).
         binary: Option<std::path::PathBuf>,
     },
-    /// Downloads and checks the pinned iroh-relay into DIR (scripts/e2e-relay.sh).
+    /// Downloads and checks the pinned iroh-relay into DIR (the tests use it).
     #[command(hide = true)]
     Fetch { dir: std::path::PathBuf },
     /// Connect AWS's public callback (run by dine-connect-callback.service):
@@ -1422,6 +1431,19 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     access_port,
                 }) => dine::relay_host::enable(&paths, &host, &contact, access_port).await?,
                 Some(RelayCmd::Disable) => dine::relay_host::disable(&paths)?,
+                Some(RelayCmd::Admit { key, minutes }) => {
+                    let k: iroh::PublicKey = key.trim().parse().map_err(|_| {
+                        anyhow::anyhow!("{key:?} is not a machine id or device key")
+                    })?;
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)?
+                        .as_millis() as u64;
+                    dine::relay_access::admit(&paths.data, &k, minutes, now)?;
+                    println!(
+                        "{} may use this host's relay for {minutes} minutes; once it is a member it stays, else it is dropped then",
+                        k.fmt_short()
+                    );
+                }
                 Some(RelayCmd::Check) => {
                     if !dine::relay_host::check(&paths).await? {
                         return Ok(ExitCode::FAILURE);

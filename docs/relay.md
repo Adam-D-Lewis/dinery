@@ -51,7 +51,15 @@ Run it again to change the name or contact, or to repair. It restarts the relay 
 
 ## Who the relay lets in
 
-Only current members of the fleet (machines, devices), checked every time one connects. A key revoked on any machine is refused within seconds. So a new phone can ask to join, up to 16 unknown keys may connect in any 10 minutes; they can only ask to join. If someone fills those places, `dine device add` still lets a device in.
+Only current members of the fleet (machines, devices), checked every time one connects. Nobody else, not even to talk to another stranger. When a key that is on the relay leaves the fleet (revoked on any machine), `dined` restarts the relay within seconds: every connection drops, members reconnect at once, and the revoked key is refused.
+
+A new device or machine is not a member yet. Add a device by its key with `dine device add KEY` on any machine. For a new machine (`dine join`) or a device that should ask to sign in with a code, the owner lets its key on first, on the relay's host:
+
+```sh
+dine relay admit KEY --minutes 10
+```
+
+It may use the relay for that long; if it is not a member by then, it is dropped.
 
 > [!NOTE]
 > A preview opened from a phone through the fleet's own relay is refused for now; previews then work on the home network, or at their own HTTPS address ([previews](previews.md)).

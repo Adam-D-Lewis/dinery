@@ -6,12 +6,21 @@
 //!
 //! The answer is read from the fleet log at every check, so a key revoked
 //! anywhere in the fleet is refused from the moment the log reaches this
-//! machine. It listens on loopback only: the relay runs beside dined.
+//! machine. Only current members get on, plus a key the owner at this
+//! machine admitted by name for a while (`dine relay admit`), so a new
+//! machine or device can enroll; never an unknown key. iroh-relay asks
+//! only when a key connects, so dined remembers every key it let on and
+//! restarts the relay as soon as one of them may no longer be on it: a
+//! revoked key is dropped, not only refused next time
+//! (docs/design/exposure.md#the-relay). It listens on loopback only: the
+//! relay runs beside dined.
 
 use crate::lan_open::{header, read_head};
 use iroh::PublicKey;
+use std::collections::HashSet;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
@@ -35,21 +44,103 @@ pub fn listen_addr(addr: &str) -> anyhow::Result<SocketAddr> {
     Ok(a)
 }
 
-pub async fn serve(listener: TcpListener, admits: Admits) {
+/// Who the relay may let on, and who it did.
+pub struct Gate {
+    admits: Admits,
+    /// Keys answered "yes" since the relay last started, kept in `file`
+    /// so a dined restart forgets none.
+    answered: Mutex<HashSet<PublicKey>>,
+    file: PathBuf,
+}
+
+impl Gate {
+    /// `data` is dined's data directory.
+    pub fn new(admits: Admits, data: &Path) -> Gate {
+        let file = data.join("relay-answered");
+        let answered = std::fs::read_to_string(&file)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.trim().parse().ok())
+            .collect();
+        Gate {
+            admits,
+            answered: Mutex::new(answered),
+            file,
+        }
+    }
+
+    fn allows(&self, key: &PublicKey) -> bool {
+        if !(self.admits)(key) {
+            return false;
+        }
+        let mut a = self.answered.lock().unwrap();
+        if a.insert(*key) {
+            self.save(&a);
+        }
+        true
+    }
+
+    fn save(&self, a: &HashSet<PublicKey>) {
+        let text: String = a.iter().map(|k| format!("{k}\n")).collect();
+        if let Err(e) = crate::fsutil::write_private(&self.file, text.as_bytes()) {
+            tracing::warn!("keeping who is on the relay: {e:#}");
+        }
+    }
+
+    /// Keys the relay let on that may no longer be on it. Forgets them all
+    /// when there are any: the caller restarts the relay, which then asks
+    /// again for every key that reconnects.
+    pub fn departed(&self) -> Vec<PublicKey> {
+        let mut a = self.answered.lock().unwrap();
+        let gone: Vec<_> = a.iter().filter(|k| !(self.admits)(k)).copied().collect();
+        if !gone.is_empty() {
+            a.clear();
+            self.save(&a);
+        }
+        gone
+    }
+}
+
+pub async fn serve(listener: TcpListener, gate: Arc<Gate>) {
     loop {
         let Ok((conn, _)) = listener.accept().await else {
             continue;
         };
-        let admits = admits.clone();
+        let gate = gate.clone();
         tokio::spawn(async move {
-            let _ = tokio::time::timeout(Duration::from_secs(5), answer(conn, &admits)).await;
+            let _ = tokio::time::timeout(Duration::from_secs(5), answer(conn, &gate)).await;
         });
     }
 }
 
-async fn answer(mut conn: TcpStream, admits: &Admits) -> std::io::Result<()> {
+/// Every `every`, restarts the relay (`restart`) once a key it let on may
+/// no longer be on it.
+pub async fn drop_departed(
+    gate: Arc<Gate>,
+    every: Duration,
+    restart: impl Fn() -> anyhow::Result<()>,
+) {
+    let mut tick = tokio::time::interval(every);
+    loop {
+        tick.tick().await;
+        let gone = gate.departed();
+        if gone.is_empty() {
+            continue;
+        }
+        tracing::info!(
+            "restarting the relay: {} key(s) on it may no longer be, such as {}",
+            gone.len(),
+            gone[0].fmt_short()
+        );
+        if let Err(e) = restart() {
+            tracing::warn!("could not restart the relay to drop them: {e:#}");
+        }
+    }
+}
+
+async fn answer(mut conn: TcpStream, gate: &Gate) -> std::io::Result<()> {
     let allowed = match read_head(&mut conn).await {
-        Ok(head) => allows(&head, admits),
+        Ok(head) => asked(&head).is_some_and(|k| gate.allows(&k)),
         Err(_) => false,
     };
     let (status, body) = match allowed {
@@ -64,10 +155,10 @@ async fn answer(mut conn: TcpStream, admits: &Admits) -> std::io::Result<()> {
     conn.shutdown().await
 }
 
-/// A POST to [`PATH`] naming one endpoint id that the fleet admits.
-fn allows(head: &[u8], admits: &Admits) -> bool {
+/// The one endpoint id a POST to [`PATH`] asks about.
+fn asked(head: &[u8]) -> Option<PublicKey> {
     let Ok(text) = std::str::from_utf8(head) else {
-        return false;
+        return None;
     };
     let mut line = text.lines().next().unwrap_or("").split(' ');
     let request = (line.next(), line.next(), line.next(), line.next());
@@ -80,64 +171,72 @@ fn allows(head: &[u8], admits: &Admits) -> bool {
             None
         )
     ) {
-        return false;
+        return None;
     }
-    let Some(key) = header(head, "x-iroh-endpoint-id").and_then(|v| v.parse::<PublicKey>().ok())
-    else {
-        return false;
-    };
+    let key = header(head, "x-iroh-endpoint-id").and_then(|v| v.parse::<PublicKey>().ok())?;
     // The older header, when sent, must name the same key.
     let older = header(head, "x-iroh-nodeid");
     if older.is_some_and(|o| o.parse::<PublicKey>().ok() != Some(key)) {
-        return false;
+        return None;
     }
-    admits(&key)
+    Some(key)
 }
 
-/// Keys the fleet does not know, let onto the relay so a new device can
-/// ask to join on the pair ALPN (docs/pairing.md): browsers and the iPhone
-/// app reach a machine only through its relay. Few at once, each for as
-/// long as the code it asks for lasts; dined itself decides the rest.
-#[derive(Default)]
-pub struct Guests(std::sync::Mutex<std::collections::HashMap<PublicKey, u64>>);
+/// Keys the owner at this machine let onto the relay by name, each until
+/// a time (`dine relay admit`): one line `<key> <until, ms since 1970>`
+/// each, in dined's data directory. So a new machine (`dine join`) or
+/// device can reach the fleet through its own relay before it is a member.
+pub fn admitted_file(data: &Path) -> PathBuf {
+    data.join("relay-admit")
+}
 
-impl Guests {
-    /// Whether `key` may get on at `now` (ms): already a guest, or a slot is free.
-    pub fn admit(&self, key: &PublicKey, now: u64) -> bool {
-        use crate::handoff_auth::{DEVICE_TTL_MS, MAX_PAIRING};
-        let mut g = self.0.lock().unwrap();
-        g.retain(|_, since| now < *since + DEVICE_TTL_MS);
-        if g.contains_key(key) {
-            return true;
-        }
-        if g.len() >= MAX_PAIRING {
-            return false;
-        }
-        g.insert(*key, now);
-        true
-    }
+/// Whether the owner admitted `key` until after `now` (ms).
+pub fn owner_admitted(data: &Path, key: &PublicKey, now: u64) -> bool {
+    std::fs::read_to_string(admitted_file(data))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .any(|(k, until)| {
+            k.parse::<PublicKey>().ok() == Some(*key)
+                && until.trim().parse().is_ok_and(|u: u64| now < u)
+        })
+}
+
+/// `dine relay admit`: lets `key` onto this host's relay for `minutes`.
+pub fn admit(data: &Path, key: &PublicKey, minutes: u64, now: u64) -> anyhow::Result<()> {
+    let file = admitted_file(data);
+    let mut text: String = std::fs::read_to_string(&file)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| {
+            l.split_once(' ').is_some_and(|(k, until)| {
+                k.parse::<PublicKey>().ok() != Some(*key)
+                    && until.trim().parse().is_ok_and(|u: u64| now < u)
+            })
+        })
+        .map(|l| format!("{l}\n"))
+        .collect();
+    text.push_str(&format!("{key} {}\n", now + minutes * 60_000));
+    crate::fsutil::write_private(&file, text.as_bytes())?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::handoff_auth::{DEVICE_TTL_MS, MAX_PAIRING};
-
-    fn key() -> PublicKey {
-        iroh::SecretKey::generate().public()
-    }
 
     #[test]
-    fn a_few_keys_the_fleet_does_not_know_get_on_to_ask_to_join() {
-        let g = Guests::default();
-        let keys: Vec<_> = (0..MAX_PAIRING).map(|_| key()).collect();
-        for k in &keys {
-            assert!(g.admit(k, 0));
-        }
-        // No more while those still may ask; each one already on, again.
-        assert!(!g.admit(&key(), 1));
-        assert!(g.admit(&keys[0], 1));
-        // Once their codes could have run out, others get on.
-        assert!(g.admit(&key(), DEVICE_TTL_MS));
+    fn an_admitted_key_is_let_on_until_its_time_only() {
+        let dir = std::env::temp_dir().join(format!("dine-relay-admit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (k, other) = (
+            iroh::SecretKey::generate().public(),
+            iroh::SecretKey::generate().public(),
+        );
+        admit(&dir, &k, 10, 1_000).unwrap();
+        assert!(owner_admitted(&dir, &k, 1_000 + 9 * 60_000));
+        assert!(!owner_admitted(&dir, &k, 1_000 + 10 * 60_000));
+        assert!(!owner_admitted(&dir, &other, 1_000));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

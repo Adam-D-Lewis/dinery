@@ -189,7 +189,13 @@ impl Daemon {
                 );
             }
         }
-        let conn = self.dial(&link.machine, net::JOIN_ALPN).await?;
+        let conn = self.dial(&link.machine, net::JOIN_ALPN).await.map_err(|e| {
+            anyhow::anyhow!(
+                "cannot reach {}: {e:#}. A fleet on its own relay lets on only its members: on the relay's host the owner first runs: dine relay admit {}",
+                link.machine.name,
+                self.identity.public()
+            )
+        })?;
         let req = Request::JoinFleet {
             code: link.code,
             name: self.name(),

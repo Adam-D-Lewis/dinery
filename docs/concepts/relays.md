@@ -28,7 +28,7 @@ dine relay enable --host relay.example.com --contact admin@example.com
 dine relay set https://relay.example.com
 ```
 
-The first runs the relay on that machine; the second moves every machine and device of the fleet onto it, with no public relay left as a fallback. A fleet's own relay admits only current members of the fleet, plus a few unknown keys at a time so a new device can ask to sign in.
+The first runs the relay on that machine; the second moves every machine and device of the fleet onto it, with no public relay left as a fallback. A fleet's own relay admits only current members of the fleet, and drops a key the moment it leaves the fleet; a newcomer gets on only when the owner admits its key by name (`dine relay admit`).
 
 ## Read more
 

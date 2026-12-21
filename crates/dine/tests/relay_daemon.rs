@@ -96,19 +96,29 @@ async fn the_relay_admits_the_fleets_machines_and_devices() {
     assert!(r.admitted(&phone.public().to_string()));
 }
 
-/// Keys the fleet does not know get on only to ask to join, a few at once
-/// (docs/relay.md): once those places are taken, the next one is refused.
+/// A key the fleet does not know is refused, the first one too: the
+/// relay is not open to anyone but the fleet (docs/design/exposure.md).
 #[tokio::test]
 async fn the_relay_refuses_a_key_the_fleet_does_not_know() {
     let r = world();
     let _ = r.w.d.machine().await;
-    for _ in 0..dine::handoff_auth::MAX_PAIRING {
-        assert!(r.admitted(&SecretKey::generate().public().to_string()));
+    for _ in 0..3 {
+        let stranger = SecretKey::generate().public().to_string();
+        assert_eq!(r.check(&stranger), (403, "false".into()));
     }
-    let stranger = SecretKey::generate().public().to_string();
-    let (status, body) = r.check(&stranger);
-    assert_ne!((status, body.as_str()), (200, "true"));
-    assert_eq!(body, "false");
+}
+
+/// The owner at the machine lets one named key on for a while, so a new
+/// machine can join through the relay; nobody else gets on with it.
+#[tokio::test]
+async fn a_key_the_owner_admits_by_name_gets_on() {
+    let r = world();
+    let _ = r.w.d.machine().await;
+    let newcomer = SecretKey::generate().public().to_string();
+    assert!(!r.admitted(&newcomer));
+    r.cli_ok(&["relay", "admit", &newcomer, "--minutes", "5"]);
+    assert!(r.admitted(&newcomer));
+    assert!(!r.admitted(&SecretKey::generate().public().to_string()));
 }
 
 #[tokio::test]

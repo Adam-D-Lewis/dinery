@@ -177,6 +177,7 @@ mod push;
 mod recovery;
 mod relay_daemon;
 mod relay_host;
+mod relay_live;
 mod remove_agent;
 mod resize;
 mod restart;

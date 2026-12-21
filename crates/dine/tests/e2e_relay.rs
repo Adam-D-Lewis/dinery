@@ -1,7 +1,5 @@
-//! A real iroh-relay that asks dined who may use it. Run by
-//! scripts/e2e-relay.sh, which starts the pinned relay in dev mode with
-//! `access.http` pointed at this dined and sets DINE_E2E_RELAY and
-//! DINE_E2E_RELAY_ACCESS.
+//! A real iroh-relay, the build dine pins, that asks dined who may use it,
+//! in dev mode on loopback (`common::relay`), in every CI run.
 use crate::common;
 use common::fake::World;
 use dine::client::Client;
@@ -10,8 +8,24 @@ use dine_proto::{Request, Response};
 use iroh::{RelayUrl, SecretKey};
 use std::time::{Duration, Instant};
 
-fn env(name: &str) -> String {
-    std::env::var(name).unwrap_or_else(|_| panic!("{name} is set by scripts/e2e-relay.sh"))
+/// Two relays that ask the same access check (the fleet starts on `old`
+/// and `dine relay set` moves it to `new`), and one whose access check
+/// nothing answers, as when dined is down.
+struct Relays {
+    access: String,
+    old: common::relay::Relay,
+    new: common::relay::Relay,
+    closed: common::relay::Relay,
+}
+
+fn relays() -> Relays {
+    let access = format!("127.0.0.1:{}", common::relay::free_port());
+    Relays {
+        old: common::relay::Relay::start(&access),
+        new: common::relay::Relay::start(&access),
+        closed: common::relay::Relay::start(&format!("127.0.0.1:{}", common::relay::free_port())),
+        access,
+    }
 }
 
 /// Whether `key` gets onto the relay: the relay asks dined first.
@@ -27,12 +41,12 @@ async fn reaches_relay(key: SecretKey, relay: &RelayUrl) -> bool {
 }
 
 #[tokio::test]
-#[ignore = "needs a running iroh-relay: run scripts/e2e-relay.sh"]
 async fn devices_get_onto_the_fleets_own_relay_and_revoked_ones_do_not() {
-    let relay: RelayUrl = env("DINE_E2E_RELAY").parse().unwrap();
+    let r = relays();
+    let relay: RelayUrl = r.old.url.clone();
     let w = World::start_with(vec![
         ("DINE_RELAY".into(), relay.to_string()),
-        ("DINE_RELAY_ACCESS".into(), env("DINE_E2E_RELAY_ACCESS")),
+        ("DINE_RELAY_ACCESS".into(), r.access.clone()),
     ]);
 
     // The machine itself is a member: it gets onto the relay and says so.
@@ -91,13 +105,13 @@ async fn devices_get_onto_the_fleets_own_relay_and_revoked_ones_do_not() {
 /// of the fleet, let onto the fleet's relay, is refused by one whose check
 /// nothing answers.
 #[tokio::test]
-#[ignore = "needs a running iroh-relay: run scripts/e2e-relay.sh"]
 async fn a_relay_that_cannot_reach_its_access_check_lets_nobody_in() {
-    let relay: RelayUrl = env("DINE_E2E_RELAY").parse().unwrap();
-    let closed: RelayUrl = env("DINE_E2E_RELAY_CLOSED").parse().unwrap();
+    let r = relays();
+    let relay: RelayUrl = r.old.url.clone();
+    let closed: RelayUrl = r.closed.url.clone();
     let w = World::start_with(vec![
         ("DINE_RELAY".into(), relay.to_string()),
-        ("DINE_RELAY_ACCESS".into(), env("DINE_E2E_RELAY_ACCESS")),
+        ("DINE_RELAY_ACCESS".into(), r.access.clone()),
     ]);
     let _ = w.d.machine().await;
     let phone = SecretKey::generate();
@@ -133,16 +147,17 @@ async fn http_status(relay: &RelayUrl) -> String {
 }
 
 /// A new phone or browser, on the relay only as browsers are, with a key
-/// the fleet has never seen: its pair request reaches dined, which answers
+/// the fleet has never seen and the owner let onto the relay by name
+/// (`dine relay admit`): its pair request reaches dined, which answers
 /// with the code to show, within 3 seconds; approved, it is a device of
 /// the fleet on the same relay (docs/pairing.md).
 #[tokio::test]
-#[ignore = "needs a running iroh-relay: run scripts/e2e-relay.sh"]
 async fn a_device_not_in_the_fleet_gets_a_code_through_the_fleets_own_relay() {
-    let relay: RelayUrl = env("DINE_E2E_RELAY").parse().unwrap();
+    let r = relays();
+    let relay: RelayUrl = r.old.url.clone();
     let w = World::start_with(vec![
         ("DINE_RELAY".into(), relay.to_string()),
-        ("DINE_RELAY_ACCESS".into(), env("DINE_E2E_RELAY_ACCESS")),
+        ("DINE_RELAY_ACCESS".into(), r.access.clone()),
     ]);
     let deadline = Instant::now() + Duration::from_secs(30);
     let machine = loop {
@@ -155,6 +170,7 @@ async fn a_device_not_in_the_fleet_gets_a_code_through_the_fleets_own_relay() {
     };
 
     let phone = SecretKey::generate();
+    w.d.cli(&["relay", "admit", &phone.public().to_string()]);
     let started = Instant::now();
     let ep = net::client_endpoint_on(phone.clone(), vec![relay.clone()])
         .await
@@ -215,14 +231,14 @@ async fn a_device_not_in_the_fleet_gets_a_code_through_the_fleets_own_relay() {
 }
 
 #[tokio::test]
-#[ignore = "needs two running iroh-relays: run scripts/e2e-relay.sh"]
 async fn dine_relay_set_moves_a_machine_onto_the_fleet_relay() {
-    let old: RelayUrl = env("DINE_E2E_RELAY").parse().unwrap();
-    let new: RelayUrl = env("DINE_E2E_RELAY_NEW").parse().unwrap();
+    let r = relays();
+    let old: RelayUrl = r.old.url.clone();
+    let new: RelayUrl = r.new.url.clone();
     // The access check answers for both relays, which share one port.
     let w = World::start_with(vec![
         ("DINE_RELAY".into(), old.to_string()),
-        ("DINE_RELAY_ACCESS".into(), env("DINE_E2E_RELAY_ACCESS")),
+        ("DINE_RELAY_ACCESS".into(), r.access.clone()),
     ]);
     announced(&w, &old).await;
 
@@ -283,13 +299,13 @@ fn connections_to(port: u16) -> usize {
 }
 
 #[tokio::test]
-#[ignore = "needs two running iroh-relays: run scripts/e2e-relay.sh"]
 async fn a_connection_busy_through_the_move_leaves_dined_nothing_on_the_old_relay() {
-    let old: RelayUrl = env("DINE_E2E_RELAY").parse().unwrap();
-    let new: RelayUrl = env("DINE_E2E_RELAY_NEW").parse().unwrap();
+    let r = relays();
+    let old: RelayUrl = r.old.url.clone();
+    let new: RelayUrl = r.new.url.clone();
     let w = World::start_with(vec![
         ("DINE_RELAY".into(), old.to_string()),
-        ("DINE_RELAY_ACCESS".into(), env("DINE_E2E_RELAY_ACCESS")),
+        ("DINE_RELAY_ACCESS".into(), r.access.clone()),
     ]);
     let machine = announced(&w, &old).await;
 
