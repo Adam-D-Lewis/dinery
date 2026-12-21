@@ -88,14 +88,6 @@ const woff2Only = {
 		}));
 	},
 };
-await esbuild.build({
-	entryPoints: { sw: "src/sw.ts" },
-	bundle: true,
-	format: "esm",
-	minify: true,
-	outdir: "dist",
-	logLevel: "warning",
-});
 const app = await esbuild.build({
 	entryPoints: { app: "src/main.tsx" },
 	plugins: [woff2Only],
@@ -124,6 +116,17 @@ const output = (meta, entry) => {
 	return { js: `/${js.replace(/^dist\//, "")}`, css: o.cssBundle && `/${o.cssBundle.replace(/^dist\//, "")}` };
 };
 const main = output(app.metafile, "src/main.tsx");
+// The app's service worker names its cache after this build, so a new build
+// changes sw.js, and the browser installs it and drops the old cache.
+await esbuild.build({
+	entryPoints: { sw: "src/sw.ts" },
+	bundle: true,
+	format: "esm",
+	minify: true,
+	outdir: "dist",
+	define: { __DINE_BUILD__: JSON.stringify(basename(main.js)) },
+	logLevel: "warning",
+});
 const named = { "/app.js": main.js, "/app.css": main.css, "/theme.js": output(theme.metafile, "src/theme-boot.ts").js };
 let page = readFileSync("public/index.html", "utf8");
 for (const [plain, hashed] of Object.entries(named)) {

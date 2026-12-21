@@ -25,6 +25,7 @@ import type { ChromeLink } from "./browser/chrome";
 import { pendingKey, perform, requestFor, type Op } from "./lifecycle";
 import type { Row } from "./model";
 import { connected, GRACE_MS, initial, lost, QUIET_MS, retryDelay, settle, type LinkState } from "./link-state";
+import { clearShellCaches } from "./sw-cache";
 
 const MACHINES = "dine.machines";
 const RELAY = "dine.relay";
@@ -258,6 +259,7 @@ export class Dine {
 		await deviceKeys().remove();
 		localStorage.removeItem(MACHINES);
 		localStorage.removeItem(RELAY);
+		await clearShellCaches().catch(() => {});
 		location.reload();
 	}
 
