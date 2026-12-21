@@ -1390,7 +1390,7 @@ async fn a_build_marked_bad_on_another_machine_is_not_installed() {
     let other = SecretKey::generate();
     let m = Machine::with(&gh.url, Vec::new(), |home| {
         let data = home.join("data");
-        let key = crate::common::machine_key(&home);
+        let key = crate::common::machine_key(home);
         let relay = "https://relay.example.invalid./";
         let mut fleet = dine::fleet::Fleet::genesis(&key, "test", relay, 1);
         fleet

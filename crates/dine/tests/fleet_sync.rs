@@ -16,7 +16,7 @@ const RELAY: &str = "https://relay.example.invalid./";
 fn fleet_with(home: &std::path::Path, other: &SecretKey) {
     let data = home.join("data");
     std::fs::create_dir_all(&data).unwrap();
-    let key = crate::common::machine_key(&home);
+    let key = crate::common::machine_key(home);
     let mut fleet = Fleet::genesis(&key, "test", RELAY, 1);
     fleet
         .add_machine(&key, other.public(), "other", RELAY, 2)
