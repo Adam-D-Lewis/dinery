@@ -202,8 +202,12 @@ fn sandbox_installs_are_pinned_and_checked() {
                 name,
                 scripts,
                 optional,
+                deps_before,
             } => {
                 assert!(script.contains(&format!(" {name}@{}\n", package.version)));
+                // Its dependencies are frozen at a reviewed time, not floating.
+                assert!(is_utc_time(deps_before), "{}: {deps_before}", p.id);
+                assert!(script.contains(&format!("--before={deps_before} ")), "{script}");
                 assert_eq!(script.contains("--ignore-scripts"), !scripts, "{}", p.id);
                 assert_eq!(script.contains("--omit=optional"), !optional, "{}", p.id);
             }
@@ -224,8 +228,14 @@ fn sandbox_installs_are_pinned_and_checked() {
                     "{script}"
                 );
             }
-            Source::Uv { name, python } => {
+            Source::Uv {
+                name,
+                python,
+                deps_before,
+            } => {
                 assert!(script.contains(&format!("--python {python} {name}=={}", package.version)));
+                assert!(is_utc_time(deps_before), "{}: {deps_before}", p.id);
+                assert!(script.contains(&format!("--exclude-newer {deps_before} ")), "{script}");
                 assert!(script.contains("| sha256sum -c"), "uv itself is checked");
             }
         }
@@ -673,4 +683,17 @@ fn claude_code_gets_dines_short_sandbox_instructions_as_managed_memory() {
         text.contains("Stop what you started in the background"),
         "{text}"
     );
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ`, as npm's `--before` and uv's `--exclude-newer` take it.
+fn is_utc_time(t: &str) -> bool {
+    let b = t.as_bytes();
+    b.len() == 20
+        && b.iter().enumerate().all(|(i, c)| match i {
+            4 | 7 => *c == b'-',
+            10 => *c == b'T',
+            13 | 16 => *c == b':',
+            19 => *c == b'Z',
+            _ => c.is_ascii_digit(),
+        })
 }

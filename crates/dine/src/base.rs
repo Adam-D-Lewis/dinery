@@ -15,6 +15,9 @@ const BUILDER: &str = "dine-base-builder";
 /// sandbox's Chrome. Pinned and vetted with scripts/vet-dep.py, like the
 /// baked agents in the preset table.
 const MCP_PACKAGE: &str = "@playwright/mcp@0.0.85";
+/// Its dependencies as the registry stood then (`presets::Source::Npm`'s
+/// `deps_before`).
+const MCP_DEPS_BEFORE: &str = "2026-11-10T18:31:27Z";
 
 /// Command-line tools agents expect, from each project's own release
 /// assets, checked against their SHA-256. Vetted like the npm packages.
@@ -326,40 +329,39 @@ pub const DISK_MIB: u32 = 8192;
 /// Where the sandbox's Chrome listens for the DevTools protocol, inside the guest only.
 pub const CHROME_PORT: u16 = 9222;
 
-/// The packages `npm install -g` puts in the base whose install scripts
-/// may run (`scripts`), or must not: the baked npm agents, then MCP.
-fn packages(arch: Arch, scripts: bool) -> Vec<String> {
-    let mut out: Vec<String> = presets::baked(arch)
+/// The packages `npm install -g` puts in the base: the baked npm agents,
+/// then MCP, each with whether its install scripts may run and the time its
+/// dependencies are resolved at.
+fn packages(arch: Arch) -> Vec<(String, bool, &'static str)> {
+    let mut out: Vec<(String, bool, &'static str)> = presets::baked(arch)
         .filter_map(|p| {
             let pkg = p.install.package();
             match pkg.source {
                 presets::Source::Npm {
-                    name, scripts: s, ..
-                } => (s == scripts).then(|| format!("{name}@{}", pkg.version)),
+                    name,
+                    scripts,
+                    deps_before,
+                    ..
+                } => Some((format!("{name}@{}", pkg.version), scripts, deps_before)),
                 _ => None,
             }
         })
         .collect();
-    if scripts {
-        out.push(MCP_PACKAGE.into());
-    }
+    out.push((MCP_PACKAGE.into(), true, MCP_DEPS_BEFORE));
     out
 }
 
-/// The npm installs of the base, one per kind (see `packages`).
+/// The npm installs of the base, one per package: each resolves its
+/// dependencies as the registry stood at its own `deps_before`, so a
+/// dependency range never takes a release published after the pin.
 fn npm_installs(arch: Arch) -> String {
-    let mut out = format!(
-        "quiet npm install -g --no-audit --no-fund {}\n",
-        packages(arch, true).join(" ")
-    );
-    let quiet_ones = packages(arch, false);
-    if !quiet_ones.is_empty() {
-        out += &format!(
-            "quiet npm install -g --no-audit --no-fund --ignore-scripts {}\n",
-            quiet_ones.join(" ")
-        );
-    }
-    out
+    packages(arch)
+        .into_iter()
+        .map(|(pkg, scripts, before)| {
+            let quiet = if scripts { "" } else { " --ignore-scripts" };
+            format!("quiet npm install -g --no-audit --no-fund --before={before}{quiet} {pkg}\n")
+        })
+        .collect()
 }
 
 /// The baked agents that are release archives, each installed by the same
@@ -615,6 +617,25 @@ mod tests {
             // The same script, marker last, so a sandbox finds it installed.
             let installs = presets::install_script(p, Arch::X86_64).unwrap();
             assert!(s.contains(&installs), "{}", p.id);
+        }
+    }
+
+    /// Every npm package of the base resolves its dependencies as the
+    /// registry stood at its own pinned time: no install floats to a
+    /// dependency release published after the pin was reviewed.
+    #[test]
+    fn every_npm_install_of_the_base_is_frozen_at_its_pin() {
+        let s = script(Arch::X86_64);
+        let installs: Vec<&str> = s.lines().filter(|l| l.contains("npm install")).collect();
+        let packages = packages(Arch::X86_64);
+        assert_eq!(installs.len(), packages.len(), "one install per package");
+        assert!(packages.iter().any(|(p, _, _)| p == MCP_PACKAGE));
+        for (pkg, _, before) in packages {
+            let line = installs
+                .iter()
+                .find(|l| l.ends_with(&format!(" {pkg}")))
+                .unwrap_or_else(|| panic!("{pkg} is not installed alone"));
+            assert!(line.contains(&format!("--before={before}")), "{line}");
         }
     }
 

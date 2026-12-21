@@ -136,6 +136,12 @@ pub enum Source {
         scripts: bool,
         /// False installs it with `--omit=optional`.
         optional: bool,
+        /// Its dependencies are resolved as the registry stood at this time
+        /// (`npm install --before`), so a dependency range never takes a
+        /// release published after the pin was reviewed: set it to the time
+        /// of that review, after the version and its platform packages were
+        /// published.
+        deps_before: &'static str,
     },
     /// A release archive per processor, checked against its digest and
     /// unpacked under /opt. `None` for arm64 when there is no build dine
@@ -148,6 +154,9 @@ pub enum Source {
     Uv {
         name: &'static str,
         python: &'static str,
+        /// As `Npm`'s: dependencies newer than this are never taken
+        /// (`uv tool install --exclude-newer`).
+        deps_before: &'static str,
     },
 }
 
@@ -703,6 +712,7 @@ pub const PRESETS: &[Preset] = &[
                     name: "@anthropic-ai/claude-code",
                     scripts: true,
                     optional: true,
+                    deps_before: "2026-11-14T18:42:36Z",
                 },
             },
             warning: None,
@@ -760,6 +770,7 @@ pub const PRESETS: &[Preset] = &[
                     name: "@openai/codex",
                     scripts: true,
                     optional: true,
+                    deps_before: "2026-11-14T08:43:21Z",
                 },
             },
             warning: None,
@@ -794,6 +805,7 @@ pub const PRESETS: &[Preset] = &[
                     name: "@earendil-works/pi-coding-agent",
                     scripts: false,
                     optional: true,
+                    deps_before: "2026-11-11T12:24:55Z",
                 },
             },
             warning: None,
@@ -826,6 +838,7 @@ pub const PRESETS: &[Preset] = &[
                     name: "@google/gemini-cli",
                     scripts: false,
                     optional: true,
+                    deps_before: "2026-11-11T21:22:49Z",
                 },
             },
             warning: None,
@@ -911,6 +924,7 @@ pub const PRESETS: &[Preset] = &[
                 source: Source::Uv {
                     name: "aider-chat",
                     python: "3.12",
+                    deps_before: "2026-02-13T00:42:52Z",
                 },
             },
             warning: Some(
@@ -1077,6 +1091,7 @@ pub const PRESETS: &[Preset] = &[
                     name: "@ampcode/cli",
                     scripts: true,
                     optional: true,
+                    deps_before: "2026-11-16T20:23:25Z",
                 },
             },
             warning: Some(
@@ -1121,6 +1136,7 @@ pub const PRESETS: &[Preset] = &[
                     name: "@github/copilot",
                     scripts: false,
                     optional: true,
+                    deps_before: "2026-11-14T23:59:41Z",
                 },
             },
             warning: Some(
@@ -1163,6 +1179,7 @@ pub const PRESETS: &[Preset] = &[
                     name: "@qwen-code/qwen-code",
                     scripts: false,
                     optional: false,
+                    deps_before: "2026-11-16T07:28:22Z",
                 },
             },
             warning: Some(
@@ -1213,6 +1230,7 @@ pub const PRESETS: &[Preset] = &[
                     name: "@moonshot-ai/kimi-code",
                     scripts: false,
                     optional: true,
+                    deps_before: "2026-11-14T17:28:03Z",
                 },
             },
             warning: Some(
@@ -1359,8 +1377,9 @@ pub fn install_script(p: &Preset, arch: Arch) -> Option<String> {
             name,
             scripts,
             optional,
+            deps_before,
         } => {
-            let mut cmd = String::from("npm install -g --no-audit --no-fund");
+            let mut cmd = format!("npm install -g --no-audit --no-fund --before={deps_before}");
             if !scripts {
                 cmd += " --ignore-scripts";
             }
@@ -1374,13 +1393,17 @@ pub fn install_script(p: &Preset, arch: Arch) -> Option<String> {
             pkg.source.asset(arch)?,
             pkg.bin,
         ),
-        Source::Uv { name, python } => {
+        Source::Uv {
+            name,
+            python,
+            deps_before,
+        } => {
             let uv = UV.asset(arch).expect("uv has a build for every processor");
             format!(
                 "command -v uv >/dev/null || {{ {}; }}\n\
                  UV_TOOL_DIR={PRESET_DIR}/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin \
                  UV_PYTHON_INSTALL_DIR={PRESET_DIR}/python \
-                 uv tool install --quiet --python {python} {name}=={}",
+                 uv tool install --quiet --exclude-newer {deps_before} --python {python} {name}=={}",
                 tarball("uv-0.13.8", uv, "uv"),
                 pkg.version
             )
