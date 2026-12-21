@@ -546,7 +546,13 @@ pub async fn run(
             std::time::Duration::from_secs(10 * 60),
         )),
         saves: Saves::default(),
-        push: Mutex::new(notify::PushState::load(&paths.data, &sealed)),
+        push: Mutex::new(notify::PushState::load(
+            &paths.data,
+            &sealed,
+            !crate::state::KeySource::from_env(&paths.data)
+                .bound_marker()
+                .exists(),
+        )),
         notifier: notify::Notifier::open(&paths.data, db.clone()),
         tunnel_slots: Arc::new(tokio::sync::Semaphore::new(streams::MAX_TUNNELS)),
         lan_addr,
@@ -674,10 +680,16 @@ pub async fn run(
                 && let Err(e) = db.bind()
             {
                 tracing::warn!("binding the control plane's rows to its key: {e}");
+                return;
             }
             d.push.lock().unwrap().retire_legacy();
+            d.mark_bound();
         }
     });
+    // A machine with nothing unbound (a new one) is marked at once.
+    if d.db.as_ref().is_none_or(|db| db.is_bound()) && !d.data_dir.join("push.json").exists() {
+        d.mark_bound();
+    }
     // The control plane's grant ledger; a worker reports its sandboxes to
     // it once after the upgrade, before asking for their credentials.
     if d.is_control_plane() {
@@ -2216,6 +2228,27 @@ impl Daemon {
             self.update(workspace, |w| w.proofs.push(proof));
         }
         self.update_policy(workspace, &change, p).await
+    }
+}
+
+impl Daemon {
+    /// Marks this machine's data bound (`state::KeySource::bound_marker`),
+    /// once nothing in it is in the older, unbound form.
+    fn mark_bound(&self) {
+        if self.push.lock().unwrap().has_legacy() {
+            return;
+        }
+        let at = crate::state::KeySource::from_env(&self.data_dir).bound_marker();
+        if at.exists() {
+            return;
+        }
+        match crate::fsutil::write_private(&at, b"bound\n") {
+            Ok(()) => tracing::info!(
+                "marked {} bound: an older copy is refused from now on",
+                self.data_dir.display()
+            ),
+            Err(e) => tracing::warn!("marking the data bound at {}: {e}", at.display()),
+        }
     }
 }
 

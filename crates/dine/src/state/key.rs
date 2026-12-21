@@ -29,6 +29,14 @@ pub struct KeySource {
 }
 
 impl KeySource {
+    /// The mark, beside the key file and so outside the data directory,
+    /// that this machine's data was bound (`Db::bind`, the push key sealed):
+    /// from then on a database or push key in the older, unbound form is a
+    /// rollback from a copy and refused (see `BOUND_MARKER`).
+    pub fn bound_marker(&self) -> PathBuf {
+        self.file.with_file_name(BOUND_MARKER)
+    }
+
     /// From the environment: `$CREDENTIALS_DIRECTORY`, then
     /// `$DINE_DB_KEY_FILE`, then `$DINE_HOME/db.key` (tests, second
     /// instances), then `$XDG_CONFIG_HOME/dine/db.key`.
@@ -53,6 +61,11 @@ impl KeySource {
         }
     }
 }
+
+/// The file `KeySource::bound_marker` names. A writer of the data directory
+/// cannot remove it, so it cannot put back an older, unbound database or a
+/// push key in the clear once this machine has bound its own.
+pub const BOUND_MARKER: &str = "data-bound";
 
 /// 32 bytes for XChaCha20-Poly1305.
 #[derive(Clone)]

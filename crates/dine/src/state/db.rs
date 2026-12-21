@@ -134,7 +134,8 @@ const MIGRATIONS: &[&str] = &[
     // An older dine ignores it; rows it wrote have none until `Db::bind`.
     "ALTER TABLE credentials ADD COLUMN bound BLOB;
     ALTER TABLE documents ADD COLUMN bound BLOB;
-    ALTER TABLE chrome_profiles ADD COLUMN bound BLOB;",
+    ALTER TABLE chrome_profiles ADD COLUMN bound BLOB;
+    ALTER TABLE chrome_profiles ADD COLUMN data_hash TEXT;",
 ];
 
 mod transcripts;
@@ -251,10 +252,16 @@ impl Db {
         Ok(())
     }
 
+    /// Every row carries its tag (`bind` ran, or the database was made
+    /// bound).
+    pub fn is_bound(&self) -> bool {
+        self.bound.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// The tag binding `text`, the readable part of row `key` of `table`,
     /// to this database's key.
     fn tag(&self, table: &str, key: &str, text: &str) -> Vec<u8> {
-        self.seal(b"", &format!("bound:{table}:{key}\n{text}"))
+        self.seal(b"", &tag_aad(table, key, text))
     }
 
     /// Refuses `text` unless `tag` binds it; a row with no tag passes only
@@ -262,7 +269,7 @@ impl Db {
     fn check_tag(&self, table: &str, key: &str, text: &str, tag: Option<&[u8]>) -> Result<()> {
         let what = || DbError::Tampered(format!("{table} {key}"));
         match tag {
-            Some(t) => match self.open_sealed(t, &format!("bound:{table}:{key}\n{text}")) {
+            Some(t) => match self.open_sealed(t, &tag_aad(table, key, text)) {
                 Ok(v) if v.is_empty() => Ok(()),
                 _ => Err(what()),
             },
@@ -278,25 +285,50 @@ impl Db {
     pub fn bind(&self) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        for (table, key) in [
-            ("credentials", "name"),
-            ("documents", "name"),
-            ("chrome_profiles", "id"),
-        ] {
-            let text = if table == "documents" { "body" } else { "meta" };
-            let rows: Vec<(String, String)> = {
-                let mut st = tx.prepare(&format!(
-                    "SELECT {key}, {text} FROM {table} WHERE bound IS NULL"
-                ))?;
-                st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                    .collect::<std::result::Result<_, _>>()?
-            };
-            for (k, t) in rows {
-                tx.execute(
-                    &format!("UPDATE {table} SET bound = ?2 WHERE {key} = ?1"),
-                    params![k, self.tag(table, &k, &t)],
-                )?;
-            }
+        // Each row's readable part, with what it is bound to: a credential
+        // to its sealed value, a Chrome profile to its sealed archive.
+        let rows: Vec<(String, String, Vec<u8>)> = {
+            let mut st =
+                tx.prepare("SELECT name, meta, secret FROM credentials WHERE bound IS NULL")?;
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<std::result::Result<_, _>>()?
+        };
+        for (name, meta, secret) in rows {
+            tx.execute(
+                "UPDATE credentials SET bound = ?2 WHERE name = ?1",
+                params![
+                    name,
+                    self.tag("credentials", &name, &with_hash(&meta, &secret))
+                ],
+            )?;
+        }
+        let rows: Vec<(String, String)> = {
+            let mut st = tx.prepare("SELECT name, body FROM documents WHERE bound IS NULL")?;
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<std::result::Result<_, _>>()?
+        };
+        for (name, body) in rows {
+            tx.execute(
+                "UPDATE documents SET bound = ?2 WHERE name = ?1",
+                params![name, self.tag("documents", &name, &body)],
+            )?;
+        }
+        let rows: Vec<(String, String, Vec<u8>)> = {
+            let mut st =
+                tx.prepare("SELECT id, meta, data FROM chrome_profiles WHERE bound IS NULL")?;
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<std::result::Result<_, _>>()?
+        };
+        for (id, meta, data) in rows {
+            let hash = sha256_hex(&data);
+            tx.execute(
+                "UPDATE chrome_profiles SET data_hash = ?2, bound = ?3 WHERE id = ?1",
+                params![
+                    id,
+                    hash,
+                    self.tag("chrome_profiles", &id, &format!("{meta}\n{hash}"))
+                ],
+            )?;
         }
         tx.execute(
             "UPDATE key_check SET sealed = ?1 WHERE id = 1",
@@ -362,6 +394,7 @@ impl Db {
             ..c.clone()
         };
         let meta = serde_json::to_string(&meta)?;
+        let sealed = self.seal(&secret, &format!("credential:{}", c.name));
         conn.execute(
             "INSERT INTO credentials (name, meta, secret, bound) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (name) DO UPDATE SET meta = excluded.meta, secret = excluded.secret,
@@ -369,8 +402,8 @@ impl Db {
             params![
                 c.name,
                 meta,
-                self.seal(&secret, &format!("credential:{}", c.name)),
-                self.tag("credentials", &c.name, &meta)
+                sealed,
+                self.tag("credentials", &c.name, &with_hash(&meta, &sealed))
             ],
         )?;
         Ok(())
@@ -383,7 +416,7 @@ impl Db {
         secret: &[u8],
         tag: Option<&[u8]>,
     ) -> Result<Credential> {
-        self.check_tag("credentials", name, meta, tag)?;
+        self.check_tag("credentials", name, &with_hash(meta, secret), tag)?;
         let mut c: Credential = serde_json::from_str(meta)?;
         let s: CredentialSecret =
             serde_json::from_slice(&self.open_sealed(secret, &format!("credential:{name}"))?)?;
@@ -474,13 +507,15 @@ impl Db {
     /// Every Chrome profile, by id, without its archive.
     pub fn chrome_profiles(&self) -> Result<Vec<(String, ChromeProfile)>> {
         let conn = self.conn.lock().unwrap();
-        let mut st = conn.prepare("SELECT id, meta, bound FROM chrome_profiles ORDER BY id")?;
-        let rows: Vec<(String, String, Option<Vec<u8>>)> = st
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        let mut st =
+            conn.prepare("SELECT id, meta, data_hash, bound FROM chrome_profiles ORDER BY id")?;
+        type Row = (String, String, Option<String>, Option<Vec<u8>>);
+        let rows: Vec<Row> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<std::result::Result<_, _>>()?;
         rows.into_iter()
-            .map(|(id, m, t)| {
-                self.check_tag("chrome_profiles", &id, &m, t.as_deref())?;
+            .map(|(id, m, h, t)| {
+                self.check_chrome(&id, &m, h.as_deref(), t.as_deref())?;
                 Ok((id, serde_json::from_str(&m)?))
             })
             .collect()
@@ -491,17 +526,41 @@ impl Db {
         self.get_chrome_archive(&self.conn.lock().unwrap(), id)
     }
 
+    /// Refuses profile `id`'s meta unless its tag binds it to the archive
+    /// whose hash is `hash`.
+    fn check_chrome(
+        &self,
+        id: &str,
+        meta: &str,
+        hash: Option<&str>,
+        tag: Option<&[u8]>,
+    ) -> Result<()> {
+        self.check_tag(
+            "chrome_profiles",
+            id,
+            &format!("{meta}\n{}", hash.unwrap_or_default()),
+            tag,
+        )
+    }
+
     fn get_chrome_archive(&self, conn: &Connection, id: &str) -> Result<Option<Vec<u8>>> {
-        let sealed: Option<Vec<u8>> = conn
+        type Row = (String, Vec<u8>, Option<String>, Option<Vec<u8>>);
+        let row: Option<Row> = conn
             .query_row(
-                "SELECT data FROM chrome_profiles WHERE id = ?1",
+                "SELECT meta, data, data_hash, bound FROM chrome_profiles WHERE id = ?1",
                 [id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        sealed
-            .map(|s| self.open_sealed(&s, &format!("chrome-profile:{id}")))
-            .transpose()
+        let Some((meta, data, hash, tag)) = row else {
+            return Ok(None);
+        };
+        self.check_chrome(id, &meta, hash.as_deref(), tag.as_deref())?;
+        if hash.as_deref().is_some_and(|h| h != sha256_hex(&data)) {
+            return Err(DbError::Tampered(format!("chrome_profiles {id}")));
+        }
+        self.open_sealed(&data, &format!("chrome-profile:{id}"))
+            .map(Some)
     }
 
     /// Sets profile `id`; `archive` `None` keeps the one it has.
@@ -522,21 +581,35 @@ impl Db {
         archive: Option<&[u8]>,
     ) -> Result<()> {
         let meta = serde_json::to_string(meta)?;
-        let tag = self.tag("chrome_profiles", id, &meta);
         match archive {
             Some(a) => {
                 let sealed = self.seal(a, &format!("chrome-profile:{id}"));
+                let hash = sha256_hex(&sealed);
+                let tag = self.tag("chrome_profiles", id, &format!("{meta}\n{hash}"));
                 conn.execute(
-                    "INSERT INTO chrome_profiles (id, meta, data, bound) VALUES (?1, ?2, ?3, ?4)
+                    "INSERT INTO chrome_profiles (id, meta, data, data_hash, bound)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
                      ON CONFLICT (id) DO UPDATE SET meta = excluded.meta, data = excluded.data,
-                     bound = excluded.bound",
-                    params![id, meta, sealed, tag],
+                     data_hash = excluded.data_hash, bound = excluded.bound",
+                    params![id, meta, sealed, hash, tag],
                 )?;
             }
             None => {
+                // The archive it has, checked, so the new tag binds it again.
+                let data: Option<Vec<u8>> = conn
+                    .query_row(
+                        "SELECT data FROM chrome_profiles WHERE id = ?1",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let Some(data) = data else { return Ok(()) };
+                self.get_chrome_archive(conn, id)?;
+                let hash = sha256_hex(&data);
+                let tag = self.tag("chrome_profiles", id, &format!("{meta}\n{hash}"));
                 conn.execute(
-                    "UPDATE chrome_profiles SET meta = ?2, bound = ?3 WHERE id = ?1",
-                    params![id, meta, tag],
+                    "UPDATE chrome_profiles SET meta = ?2, data_hash = ?3, bound = ?4 WHERE id = ?1",
+                    params![id, meta, hash, tag],
                 )?;
             }
         }
@@ -841,19 +914,18 @@ impl Import<'_> {
 
     /// Chrome profile `id`, what anyone sees of it and its archive opened.
     pub fn chrome_get(&self, id: &str) -> Result<Option<(ChromeProfile, Vec<u8>)>> {
-        let row: Option<(String, Option<Vec<u8>>)> = self
+        let meta: Option<String> = self
             .tx
             .query_row(
-                "SELECT meta, bound FROM chrome_profiles WHERE id = ?1",
+                "SELECT meta FROM chrome_profiles WHERE id = ?1",
                 [id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| r.get(0),
             )
             .optional()?;
-        let Some((meta, tag)) = row else {
+        let Some(meta) = meta else {
             return Ok(None);
         };
-        self.db
-            .check_tag("chrome_profiles", id, &meta, tag.as_deref())?;
+        // Checks the meta's tag and the archive's hash.
         let archive = self
             .db
             .get_chrome_archive(self.tx, id)?
@@ -1002,4 +1074,21 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// What a row's tag is sealed over: the table, the row's key (its length
+/// first, so no key and text can be read as another's) and its text.
+fn tag_aad(table: &str, key: &str, text: &str) -> String {
+    format!("bound:{table}:{}:{key}\n{text}", key.len())
+}
+
+fn sha256_hex(b: &[u8]) -> String {
+    use sha2::Digest;
+    data_encoding::HEXLOWER.encode(&sha2::Sha256::digest(b))
+}
+
+/// A credential's meta with the hash of its sealed value: the tag binds
+/// the two, so an older meta cannot be put back beside a newer value.
+fn with_hash(meta: &str, sealed: &[u8]) -> String {
+    format!("{meta}\n{}", sha256_hex(sealed))
 }

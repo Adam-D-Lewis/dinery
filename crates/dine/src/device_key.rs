@@ -32,9 +32,8 @@ fn parse(hex: &[u8], at: &std::path::Path) -> anyhow::Result<SecretKey> {
 
 /// The key, when `dine device key` made one. A link, a file of another
 /// user's, or one others may read is refused, as ssh refuses such a key.
-/// One an older dine kept in the clear is taken only if it is already a
-/// device of this machine's fleet log (so a key planted in the data
-/// directory is never admitted by `dine device key`), and sealed in place.
+/// One in the clear is refused, so a key planted in the data directory is
+/// never used or admitted by `dine device key`.
 pub fn load(paths: &Paths) -> anyhow::Result<Option<SecretKey>> {
     use std::io::Read;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -59,25 +58,18 @@ pub fn load(paths: &Paths) -> anyhow::Result<Option<SecretKey>> {
     }
     let mut bytes = Vec::new();
     f.read_to_end(&mut bytes)?;
-    let sealed = crate::state::Sealed::for_data(&paths.data)?;
-    if crate::state::Sealed::is_sealed(&bytes) {
-        let plain = sealed.read(&at)?.unwrap_or_default();
-        return parse(&plain, &at).map(Some);
-    }
-    let key = parse(&bytes, &at)?;
-    let admitted = std::fs::read_to_string(paths.data.join("fleet.json"))
-        .ok()
-        .and_then(|s| crate::fleet::Fleet::from_json(&s).ok())
-        .is_some_and(|f| f.is_client(&key.public()));
-    if !admitted {
+    if !crate::state::Sealed::is_sealed(&bytes) {
         anyhow::bail!(
-            "{} is in the clear and is no device of this fleet: dine keeps it sealed, so it was not \
-             made by dine. Remove it and run dine device key",
+            "{} is in the clear: dine keeps it sealed, so it was not made by dine (or by a dine \
+             from before sealing). Remove it, run dine device key, and revoke the old key with \
+             dine revoke",
             at.display()
         );
     }
-    sealed.write(&at, &bytes)?;
-    Ok(Some(key))
+    let plain = crate::state::Sealed::for_data(&paths.data)?
+        .read(&at)?
+        .unwrap_or_default();
+    parse(&plain, &at).map(Some)
 }
 
 /// The key, made the first time (0600).

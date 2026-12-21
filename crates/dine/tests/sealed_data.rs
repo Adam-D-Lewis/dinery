@@ -377,3 +377,64 @@ async fn the_cli_device_key_is_sealed_and_a_planted_one_is_never_admitted() {
     );
     w.d.crash();
 }
+
+/// Once a machine bound its data (the mark beside its database key), an
+/// older copy put back into the data directory is refused: an unbound
+/// database, and the push key in the clear without its sealed file.
+#[tokio::test]
+async fn an_older_unbound_copy_is_refused_once_the_data_is_bound() {
+    let mut w = World::start_activated_with(seal_now());
+    w.add_credential();
+    let marker = w.d.home.join("data-bound");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !marker.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "never marked bound\n{}",
+            w.d.log()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let data = w.d.home.join("data");
+    let old_push = dine::push::VapidKey::generate().to_b64();
+
+    // The push key: push.sealed gone, push.json planted in the clear.
+    let planted = serde_json::json!({"vapid": old_push, "subs": [], "subjects": {}}).to_string();
+    w.d.crash_and_restart_after(|data| {
+        std::fs::remove_file(data.join("push.sealed")).unwrap();
+        std::fs::write(data.join("push.json"), planted).unwrap();
+    });
+    w.d.machine().await;
+    w.d.crash();
+    let opened = common::sealed(&w.d.home)
+        .read(&data.join("push.sealed"))
+        .unwrap()
+        .unwrap();
+    let kept: serde_json::Value = serde_json::from_slice(&opened).unwrap();
+    assert_ne!(kept["vapid"], old_push, "a planted push key was taken");
+
+    // The database: its key check as an older dine wrote it, a row untagged.
+    let key = dine::state::Key::load(&source(&w.d.home)).unwrap();
+    let c = rusqlite::Connection::open(data.join("state.db")).unwrap();
+    c.execute(
+        "UPDATE key_check SET sealed = ?1 WHERE id = 1",
+        [key.seal(b"dine control plane key check v1", "key_check")],
+    )
+    .unwrap();
+    c.execute("UPDATE credentials SET bound = NULL", [])
+        .unwrap();
+    drop(c);
+    let out = std::process::Command::new("timeout")
+        .args(["30", common::BIN, "daemon"])
+        .env("DINE_HOME", &w.d.home)
+        .env("DINE_GUEST", guest())
+        .env("DINE_BACKEND", "msb")
+        .env("DINE_MSB", "/bin/false")
+        .envs(seal_now())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "dined started on an unbound copy");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("older copy"), "{err}");
+}

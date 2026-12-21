@@ -75,20 +75,23 @@ struct PushFile {
 }
 
 impl PushState {
-    pub(super) fn load(data: &Path, sealed: &crate::state::Sealed) -> PushState {
+    /// `legacy_ok`: `push.json` may be taken (the machine never sealed its
+    /// push key: `KeySource::bound_marker` is not there yet).
+    pub(super) fn load(data: &Path, sealed: &crate::state::Sealed, legacy_ok: bool) -> PushState {
         let path = data.join(PUSH_FILE);
         let legacy = data.join(LEGACY_PUSH_FILE);
         let bytes = match sealed.read(&path) {
             Ok(Some(b)) => Some(b),
             // Never written sealed yet: what an older dine kept, if any.
-            Ok(None) => std::fs::read(&legacy).ok(),
+            Ok(None) if legacy_ok => std::fs::read(&legacy).ok(),
+            Ok(None) => None,
             Err(e) => {
                 tracing::warn!("{e:#}; making a new push key (browsers subscribe again)");
                 None
             }
         };
         let file: Option<PushFile> = bytes.and_then(|b| serde_json::from_slice(&b).ok());
-        let legacy = legacy.exists().then_some(legacy);
+        let legacy = (legacy_ok && legacy.exists()).then_some(legacy);
         let restored =
             file.and_then(|f| Some((VapidKey::from_b64(&f.vapid).ok()?, f.subs, f.subjects)));
         let state = match restored {
@@ -132,6 +135,11 @@ impl PushState {
             write_private(legacy, &bytes)?;
         }
         Ok(())
+    }
+
+    /// Whether a copy in the clear is still kept up to date.
+    pub(super) fn has_legacy(&self) -> bool {
+        self.legacy.is_some()
     }
 
     /// Removes the copy an older dine kept in the clear, once this build has

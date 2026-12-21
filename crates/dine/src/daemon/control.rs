@@ -103,6 +103,18 @@ pub(super) fn open_db(
     let keys = KeySource::from_env(data);
     let key = Key::load(&keys)?;
     let db = Arc::new(Db::open(&data.join(DB_FILE), key)?);
+    // Bound once, never unbound again: an unbound database now is a copy
+    // from before, put back by someone who could write the data directory.
+    if keys.bound_marker().exists() && !db.is_bound() {
+        anyhow::bail!(
+            "{} is not bound to its key, but this machine bound it ({} says so): it was replaced \
+             with an older copy. Restore the database you had, or remove {} if you put an older \
+             backup back yourself",
+            data.join(DB_FILE).display(),
+            keys.bound_marker().display(),
+            keys.bound_marker().display()
+        );
+    }
     if db.imported(me)? {
         return Ok((db, None));
     }

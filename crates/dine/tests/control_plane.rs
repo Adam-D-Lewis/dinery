@@ -180,10 +180,17 @@ async fn the_cli_on_a_worker_grants_credentials_once_signed_in_as_a_device() {
     assert!(!o.status.success());
     assert!(stderr(&o).contains("dine device key"), "{}", stderr(&o));
 
-    // A key the fleet does not know proves nothing.
+    // A key in the clear is not dine's (it keeps the key sealed): refused.
     let file = f.worker.d.home.join("data/cli-device.key");
     let stranger = data_encoding::HEXLOWER.encode(&iroh::SecretKey::generate().to_bytes());
     dine::fsutil::write_private(&file, stranger.as_bytes()).unwrap();
+    let o = cli_new(&f.worker.d);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("in the clear"), "{}", stderr(&o));
+    // A key the fleet does not know proves nothing.
+    crate::common::sealed(&f.worker.d.home)
+        .write(&file, stranger.as_bytes())
+        .unwrap();
     let o = cli_new(&f.worker.d);
     assert!(!o.status.success());
     assert!(

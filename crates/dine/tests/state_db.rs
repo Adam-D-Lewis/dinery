@@ -304,3 +304,70 @@ fn a_database_from_before_binding_opens_until_it_is_bound() {
     assert!(db.credential_get("github").is_err(), "unbound after bind");
     assert!(db.doc_get::<serde_json::Value>("mail").unwrap().is_some());
 }
+
+/// A tag binds a credential's meta to its sealed value, so an older meta
+/// cannot be put back beside a newer value (sending the new secret to the
+/// old host), nor an older archive beside a profile's newer meta.
+#[test]
+fn an_older_row_part_cannot_be_put_back_beside_a_newer_one() {
+    let home = tmp();
+    let db = open(&home);
+    let mut c = cred("deploy", "old-value");
+    c.hosts = vec!["old-host.example.net".into()];
+    db.credential_put(&c).unwrap();
+    let c2 = rusqlite::Connection::open(home.join("data/state.db")).unwrap();
+    let (meta, bound): (String, Vec<u8>) = c2
+        .query_row(
+            "SELECT meta, bound FROM credentials WHERE name = 'deploy'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let mut c = cred("deploy", "new-secret-value");
+    c.hosts = vec!["new-host.example.net".into()];
+    db.credential_put(&c).unwrap();
+    c2.execute(
+        "UPDATE credentials SET meta = ?1, bound = ?2 WHERE name = 'deploy'",
+        rusqlite::params![meta, bound],
+    )
+    .unwrap();
+    assert!(
+        db.credential_get("deploy").is_err(),
+        "the old host opened beside the new value"
+    );
+
+    let profile: dine_proto::browser::ChromeProfile = serde_json::from_value(
+        serde_json::json!({"id": "p1", "name": "Work", "created_ms": 1, "updated_ms": 1}),
+    )
+    .unwrap();
+    db.chrome_profile_put("p1", &profile, Some(b"archive-one"))
+        .unwrap();
+    let (data, hash): (Vec<u8>, String) = c2
+        .query_row(
+            "SELECT data, data_hash FROM chrome_profiles WHERE id = 'p1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    db.chrome_profile_put("p1", &profile, Some(b"archive-two"))
+        .unwrap();
+    c2.execute(
+        "UPDATE chrome_profiles SET data = ?1 WHERE id = 'p1'",
+        rusqlite::params![data],
+    )
+    .unwrap();
+    assert!(
+        db.chrome_profile_archive("p1").is_err(),
+        "an older archive opened"
+    );
+    c2.execute(
+        "UPDATE chrome_profiles SET data_hash = ?1 WHERE id = 'p1'",
+        [hash],
+    )
+    .unwrap();
+    assert!(
+        db.chrome_profile_archive("p1").is_err(),
+        "an older archive opened with its hash"
+    );
+    assert!(db.chrome_profiles().is_err());
+}
