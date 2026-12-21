@@ -32,11 +32,14 @@ interface State {
 
 let state: State | null = null;
 
+/** The orchestrator's sandbox in the demo's list of the workstation's sandboxes. */
+export const ORCHESTRATOR = "h0h1h2h3";
+
 function seed(fresh: boolean): State {
 	const now = Date.now();
 	const s: State = { items: [], rev: 0, orch: undefined, wake: new Set() };
 	if (fresh) return s;
-	s.orch = { agent: "h0h1h2h3", harness: { kind: "claude" }, state: "running", status: { state: "idle" } };
+	s.orch = { agent: ORCHESTRATOR, harness: { kind: "claude" }, state: "running", status: { state: "idle" }, credentials: ["claude-work"] };
 	post(s, "dine", "Your orchestrator started with Claude Code.", now - 9 * 60_000);
 	if (EMPTY) return s;
 	post(s, "owner", "status?", now - 3 * 60_000);
@@ -93,19 +96,32 @@ export async function demoChat(req: Request): Promise<Response | null> {
 		return { result: "ok" };
 	}
 	if (!req.op.startsWith("chat_")) return null;
+	// window.dineDemoChatDown: the control plane is restarting (a self-update), as a closed stream says it.
+	if ((globalThis as { dineDemoChatDown?: boolean }).dineDemoChatDown) {
+		await new Promise((ok) => setTimeout(ok, 50));
+		throw new Error("closed before reply");
+	}
 	const s = (state ??= seed(FRESH));
 	switch (req.op) {
 		case "chat_get": {
 			const fresh = () => s.items.some((i) => i.rev > req.after);
-			if (!fresh() && req.wait_ms) await new Promise<void>((ok) => (s.wake.add(ok), setTimeout(ok, req.wait_ms!)));
+			// A wait ends early when the stand-in control plane goes down, as a closed stream ends it.
+			if (!fresh() && req.wait_ms)
+				await new Promise<void>((ok) => {
+					s.wake.add(ok);
+					setTimeout(ok, req.wait_ms!);
+					const down = setInterval(() => (globalThis as { dineDemoChatDown?: boolean }).dineDemoChatDown && (clearInterval(down), ok()), 200);
+					setTimeout(() => clearInterval(down), req.wait_ms!);
+				});
+			if ((globalThis as { dineDemoChatDown?: boolean }).dineDemoChatDown) throw new Error("closed before reply");
 			return { result: "chat", items: s.items.filter((i) => i.rev > req.after), rev: s.rev, ...(s.orch ? { orchestrator: s.orch } : {}) };
 		}
 		case "chat_start":
 			if (s.orch) return { result: "error", message: "you already have an orchestrator" };
-			s.orch = { agent: "h0h1h2h3", harness: req.harness, state: "running", status: { state: "idle" } };
+			s.orch = { agent: ORCHESTRATOR, harness: req.harness, state: "running", status: { state: "idle" }, ...(req.credential ? { credentials: [req.credential] } : {}) };
 			post(s, "dine", "Your orchestrator started.");
 			changed(s);
-			return { result: "created", agent: "h0h1h2h3" };
+			return { result: "created", agent: ORCHESTRATOR };
 		case "chat_send":
 			if (!s.orch) return { result: "error", message: "you have no orchestrator yet: start one first" };
 			post(s, "owner", req.text);

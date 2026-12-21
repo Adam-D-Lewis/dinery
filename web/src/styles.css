@@ -2792,7 +2792,8 @@ button.stop-btn:active .stop-body {
 	overflow-wrap: anywhere;
 }
 
-.choice-text span {
+/* The second line, not every span inside the first (a tag pill would be dimmed below legible). */
+.choice-text > span {
 	font-size: var(--fs-xs);
 	line-height: 18px;
 	opacity: 0.72;

@@ -1,29 +1,34 @@
-// /chat: the owner's conversation with their orchestrator agent
-// (docs/design/orchestrator.md), a page of the app's shell like Agents: the
-// messages and a text box: the owner's words on the right, the orchestrator's on the left as
-// Markdown, dine's own notes small in the middle, and proposal cards that only
-// the owner's tap acts on. One long poll keeps it live while the page is open.
+// /chat: the owner's conversation with their orchestrator agent (docs/design/orchestrator.md), a page of the app's
+// shell like Agents. Its head shows the orchestrator as an agent row does (logo tile, state, the account it signs in
+// with); under it the messages (the owner's on the right, the orchestrator's on the left as Markdown with the agents it
+// names as their chips, dine's notes small, proposal cards that only the owner's tap acts on) and the text box
+// (chat-composer.tsx). One long poll keeps it live; a send that never reached the control plane waits and goes again.
+// The first-run setup picks the agent and the account it signs in with.
 
-import { Fragment } from "preact";
+import { Fragment, render } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Dine } from "./dine";
-import { Button, Icon, toast } from "./ui";
-import { goTo, goToPath } from "./link";
-import { HeaderSub } from "./page-header";
+import { Button, CredIcon, Glyph, Icon, KindTile, toast } from "./ui";
+import { goTo, Link } from "./link";
 import { ModelSwitch } from "./model-picker";
 import { renderMarkdown } from "./markdown";
 import { agentFor, presetName } from "./presets";
 import { AgentField, usePresets } from "./agent-fields";
-import { appLink, approve, strayLink, cardOf, mergeItems, settleSent, typingOf, workspaceOfAgent, type Fleet, type Part, type Sent } from "./chat-model";
+import { appLink, approve, connectionNote, sendOutcome, strayLink, cardOf, mergeItems, settleSent, signInAccounts, switchAccount, typingOf, workspaceOfAgent, type Fleet, type Part, type Sent } from "./chat-model";
 import { fileLabel, splitFiles, suggestionOf, timeBreaks, unseenCount, welcomeOf } from "./chat-compose";
 import { ChatComposer, type ComposerAction } from "./chat-composer";
-import type { Option } from "./combobox";
-import { agentHeading, rows, status } from "./model";
+import { Combobox, type Option } from "./combobox";
+import { useCreds } from "./cred-name";
+import { credLabel } from "./cred-identity";
+import { TagBadges } from "./tag-badges";
+import { agentHeading, rows, status, type Row } from "./model";
+import { AgentChip, AgentState } from "./agent-chip";
+import { brandOf } from "./brand";
 import { useMe } from "./use-me";
 import { useAvatar } from "./avatar-view";
 import { copy } from "./copy";
 import { ownerZone, showTime } from "./schedules-view";
-import type { ChatItem, Decision, Harness, MachineInfo, Orchestrator, Response } from "./types";
+import type { ChatItem, CredInfo, Decision, Harness, MachineInfo, Orchestrator, PresetInfo, Response } from "./types";
 import "./chat.css";
 
 const WAIT_MS = 25_000;
@@ -50,6 +55,9 @@ function useChat(dine: Dine, cp: MachineInfo | undefined) {
 	const [orch, setOrch] = useState<Orchestrator | undefined>(undefined);
 	const [loaded, setLoaded] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	// When the control plane stopped answering (a restart, a self-update), and how many times it came back.
+	const [failingSince, setFailingSince] = useState<number | null>(null);
+	const [back, setBack] = useState(0);
 	const [sent, setSent] = useState<Sending[]>([]);
 	const [kick, setKick] = useState(0);
 	const shown = useRef<ChatItem[]>([]);
@@ -78,11 +86,14 @@ function useChat(dine: Dine, cp: MachineInfo | undefined) {
 					setOrch(r.orchestrator);
 					setLoaded(true);
 					setError(null);
+					if (fails > 0) setBack((b) => b + 1);
+					setFailingSince(null);
 					fails = 0;
 					first = false;
 					continue;
 				}
 				setError(r.result === "error" ? r.message : `Unexpected reply: ${r.result}`);
+				if (fails === 0) setFailingSince(Date.now());
 				fails++;
 				await new Promise((ok) => setTimeout(ok, Math.min(1000 * 2 ** (fails - 1), RETRY_MAX_MS)));
 			}
@@ -91,12 +102,14 @@ function useChat(dine: Dine, cp: MachineInfo | undefined) {
 			stop = true;
 		};
 	}, [cp?.id, kick]);
-	return { items, orch, loaded, error, sent, setSent, refresh: () => setKick((k) => k + 1) };
+	return { items, orch, loaded, error, failingSince, back, sent, setSent, refresh: () => setKick((k) => k + 1) };
 }
 
-/** A message sent from this page that no poll has brought back yet; `error` once the machine refused it. */
+/** A message sent from this page that no poll has brought back yet; `error` once the machine refused it, `again`
+ * while it waits for the machine to answer to go again. */
 interface Sending extends Sent {
 	error?: string;
+	again?: boolean;
 }
 
 const isTalk = (i: ChatItem) => i.from !== "dine" || !!i.proposal;
@@ -113,24 +126,28 @@ export function ChatPage({ dine }: { dine: Dine }) {
 	const page = useRef<HTMLElement>(null);
 	const dock = useRef<HTMLDivElement>(null);
 	const attach = useRef<(() => void) | null>(null);
+	const fill = useRef<((text: string) => void) | null>(null);
+	// Items already there when the page opened appear at once; each that arrives after rises in, once.
+	const firstSeen = useRef<number>(Number.POSITIVE_INFINITY);
+	if (chat.loaded && firstSeen.current === Number.POSITIVE_INFINITY) firstSeen.current = chat.items.at(-1)?.id ?? 0;
 	// Before the first word the box sits in the middle of the empty page, under a welcome; after it, at the foot.
 	const empty = !chat.items.some(isTalk) && chat.sent.length === 0;
 
-	// Follow new messages while the owner is at the foot; when they scrolled up to read, count what arrived instead.
+	// The messages scroll in their own pane under the page's head, which stays, as a chat app's does. They follow new
+	// ones while the owner is at the foot; when they scrolled up to read, the button back down counts what arrived.
+	const pane = useRef<HTMLDivElement>(null);
 	const [atFoot, setAtFoot] = useState(true);
+	const following = useRef(true);
+	following.current = atFoot;
 	const seen = useRef(0);
 	const lastId = chat.items.at(-1)?.id ?? 0;
-	useEffect(() => {
-		const on = () => {
-			const el = document.scrollingElement;
-			if (el) setAtFoot(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
-		};
-		window.addEventListener("scroll", on, { passive: true });
-		return () => window.removeEventListener("scroll", on);
-	}, []);
 	const toFoot = (smooth: boolean) => {
-		const el = document.scrollingElement;
+		const el = pane.current;
 		if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth && !reducedMotion() ? "smooth" : "instant" });
+	};
+	const onScroll = () => {
+		const el = pane.current;
+		if (el) setAtFoot(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
 	};
 	useLayoutEffect(() => {
 		if (atFoot) {
@@ -141,6 +158,35 @@ export function ChatPage({ dine }: { dine: Dine }) {
 	useEffect(() => {
 		if (atFoot) seen.current = lastId;
 	}, [atFoot]);
+	// What grows after it is drawn (an agent's chip, a picture) keeps the foot in view too.
+	useEffect(() => {
+		const el = pane.current;
+		if (!el || typeof ResizeObserver === "undefined") return;
+		const watch = new ResizeObserver(() => following.current && toFoot(false));
+		// The pane itself too: the head above it can grow (the account, once known) and take its room.
+		watch.observe(el);
+		for (const c of el.children) watch.observe(c);
+		return () => watch.disconnect();
+	}, [empty, chat.loaded]);
+
+	// The machine is back: what never reached it goes now, once its first answer took back what did arrive.
+	useEffect(() => {
+		if (!cp || chat.back === 0) return;
+		for (const m of chat.sent.filter((x) => x.again)) {
+			chat.setSent((s) => s.map((x) => (x.key === m.key ? { key: x.key, text: x.text } : x)));
+			void dine.request(cp, { op: "chat_send", text: m.text }).then(
+				(r) => r.result === "error" && chat.setSent((s) => s.map((x) => (x.key === m.key ? { ...x, error: r.message } : x))),
+				() => chat.setSent((s) => s.map((x) => (x.key === m.key ? { ...x, again: true } : x))),
+			);
+		}
+	}, [chat.back]);
+	// The line about the connection appears on its own after a while, without a new message to redraw the page.
+	const [, tick] = useState(0);
+	useEffect(() => {
+		if (chat.failingSince === null) return;
+		const t = setTimeout(() => tick((n) => n + 1), 21_000);
+		return () => clearTimeout(t);
+	}, [chat.failingSince]);
 
 	// The box slides from the middle to the foot when the first message goes.
 	const dockTop = useRef<number | null>(null);
@@ -153,19 +199,6 @@ export function ChatPage({ dine }: { dine: Dine }) {
 		wasEmpty.current = empty;
 		dockTop.current = top;
 	});
-
-	// The orchestrator's own row, for its model: switched in place like any agent's.
-	const orchRow = chat.orch ? rows(dine).find((r) => r.agent.id === chat.orch!.agent) : undefined;
-	// The orchestrator and what it is doing, under the page's name in the app's header.
-	const who = chat.orch && (
-		<HeaderSub>
-			<span class="chat-who">
-				<span class={`chat-dot is-${chat.orch.state === "running" ? chat.orch.status.state : chat.orch.state}`} aria-hidden="true" />
-				{harnessLabel(chat.orch.harness)}
-			</span>
-			{orchRow && <ModelSwitch dine={dine} row={orchRow} />}
-		</HeaderSub>
-	);
 
 	if (!cp)
 		return (
@@ -183,14 +216,15 @@ export function ChatPage({ dine }: { dine: Dine }) {
 	const orch = chat.orch;
 
 	const deliver = async (key: number, text: string) => {
-		let r: Response;
+		let r: Response | { thrown: unknown };
 		try {
 			r = await dine.request(cp, { op: "chat_send", text });
 		} catch (e) {
-			r = { result: "error", message: errorOf(e) };
+			r = { thrown: e };
 		}
-		// Refused: the bubble stays, marked, with Retry.
-		if (r.result === "error") chat.setSent((s) => s.map((x) => (x.key === key ? { ...x, error: (r as { message: string }).message } : x)));
+		const out = sendOutcome(r);
+		// Refused: the bubble stays, marked, with Retry. Not reached: it waits, quietly, and goes when the machine is back.
+		if (out.kind !== "sent") chat.setSent((s) => s.map((x) => (x.key === key ? (out.kind === "refused" ? { ...x, error: out.message } : { ...x, again: true }) : x)));
 	};
 	const send = (text: string) => {
 		const key = ++sends;
@@ -202,22 +236,37 @@ export function ChatPage({ dine }: { dine: Dine }) {
 		chat.setSent((s) => s.map((x) => (x.key === m.key ? { key: x.key, text: x.text } : x)));
 		void deliver(m.key, m.text);
 	};
+	// The control plane not answering for a while (a restart): said in the head, quietly, and by each message that waits.
+	const away = connectionNote(chat.failingSince, Date.now(), cp.name);
 	const stop = async () => {
 		const r = await dine.request(cp, { op: "interrupt", agent: orch.agent }).catch((e) => ({ result: "error" as const, message: errorOf(e) }));
 		if (r.result === "error") toast(`Could not stop it: ${r.message}`, "bad");
 	};
 
 	// The owner's agents, the orchestrator's own left out: what "@" names and what the empty box suggests about.
-	const theirs = rows(dine).filter((r) => !r.workspace.orchestrator && !r.sandbox);
+	const all = rows(dine);
+	const mine = all.find((r) => r.workspace.orchestrator && r.machine.id === cp.id && r.agent.id === orch.agent);
+	const theirs = all.filter((r) => !r.workspace.orchestrator && !r.sandbox);
+	const find = (machine: string, agent: string) => all.find((r) => r.machine.id === machine && r.agent.id === agent);
 	const tones = theirs.map((r) => status(r).tone);
 	const suggestion = suggestionOf({ needs: tones.filter((t) => t === "needs" || t === "stalled").length, working: tones.filter((t) => t === "working").length });
+	// As the agents table names each: its state's mark, its title, its id; its logo tile before them.
 	const agents: Option[] = theirs.map((r) => ({ value: r.agent.id, label: agentHeading(r).title, detail: `${r.workspace.name} on ${r.machine.name}`, tag: r.agent.id }));
+	const leadOf = (id: string) => {
+		const r = theirs.find((x) => x.agent.id === id);
+		return r ? <KindTile brand={brandOf(r.agent.harness)} small /> : null;
+	};
+	const trailOf = (id: string) => {
+		const r = theirs.find((x) => x.agent.id === id);
+		return r ? <AgentState r={r} /> : null;
+	};
 	const working = orch.state === "running" && orch.status.state === "working";
 	const actions: ComposerAction[] = [
-		{ id: "attach", label: "Attach files", detail: "They go into its sandbox with your next message", icon: Icon.attach, run: () => attach.current?.() },
+		{ id: "attach", label: "Attach files", detail: "With your next message", icon: Icon.attach, run: () => attach.current?.() },
 		{ id: "status", label: "Ask for status", detail: "What every agent is doing", icon: Icon.list, run: () => send("status?") },
-		{ id: "stop", label: "Stop its turn", detail: working ? "Like Esc in its terminal" : "It is not working now", icon: Icon.stop, run: () => void stop(), disabled: !working },
-		{ id: "agents", label: "Open Agents", detail: "All your agents", icon: Icon.bot, run: () => goTo({ name: "list" }) },
+		// Offered only while it works: there is nothing to stop otherwise.
+		...(working ? [{ id: "stop", label: "Stop its turn", detail: "Esc in the empty box", icon: Icon.stop, run: () => void stop() }] : []),
+		{ id: "agents", label: "Open all agents", detail: "The agents list", icon: Icon.bot, run: () => goTo({ name: "list" }) },
 		{ id: "new", label: "New agent", detail: "Start one yourself", icon: Icon.plus, run: () => goTo({ name: "new" }) },
 	];
 	const breaks = timeBreaks(chat.items.filter(isTalk));
@@ -226,13 +275,22 @@ export function ChatPage({ dine }: { dine: Dine }) {
 
 	return (
 		<main class={`chat${empty ? " is-empty" : ""}`} ref={page}>
-			{who}
+			<div class="page-head chat-head">
+				<div class="head-text">
+					<h1 class="head-with-icon">
+						<Icon.comment size={24} />
+						Chat
+					</h1>
+				</div>
+				<OrchestratorHead dine={dine} cp={cp} orch={orch} row={mine} away={away} />
+			</div>
 			{empty ? (
 				<div class="chat-welcome">
-					<h1>{welcomeOf(avatar?.login ?? me?.email?.split("@")[0] ?? null, new Date().getHours())}</h1>
+					<h2>{welcomeOf(avatar?.login ?? me?.email?.split("@")[0] ?? null, new Date().getHours())}</h2>
+					<p class="sub">Ask about your agents or have it start new ones.</p>
 				</div>
 			) : (
-				<div class="chat-scroll">
+				<div class="chat-scroll" ref={pane} onScroll={onScroll}>
 					<div class="chat-col" role="log" aria-label="Chat with your orchestrator">
 						{chat.items.filter(isTalk).map((i) => (
 							<Fragment key={i.id}>
@@ -241,40 +299,51 @@ export function ChatPage({ dine }: { dine: Dine }) {
 										<time dateTime={new Date(i.at_ms).toISOString()}>{showTime(Math.floor(i.at_ms / 1000), ownerZone(), now)}</time>
 									</p>
 								)}
-								<ChatRow dine={dine} cp={cp} item={i} fleet={fleet} />
+								<div class={i.id > firstSeen.current ? "chat-new" : undefined}>
+									<ChatRow dine={dine} cp={cp} item={i} fleet={fleet} find={find} />
+								</div>
 							</Fragment>
 						))}
 						{chat.sent.map((m: Sending) => (
-							<OwnerMessage key={`s${m.key}`} text={m.text} state={m.error ? { error: m.error, retry: () => retry(m), drop: () => chat.setSent((s) => s.filter((x) => x.key !== m.key)) } : "sending"} />
+							<OwnerMessage
+								key={`s${m.key}`}
+								text={m.text}
+								state={
+									m.error || m.again
+										? { error: m.error ?? `${cp.name} is not answering.`, waiting: !m.error, retry: () => retry(m), drop: () => chat.setSent((s) => s.filter((x) => x.key !== m.key)) }
+										: "sending"
+								}
+							/>
 						))}
-					</div>
-					{typing && (
-						<div class="chat-col">
+						{/* The working line is the log's last row: the same air above it as between messages. */}
+						{typing && (
 							<div class="chat-row from-orchestrator">
 								<div class="chat-typing" role="status" aria-label={`Your orchestrator: ${typing}`}>
-									<span class="chat-dots" aria-hidden="true">
-										<i />
-										<i />
-										<i />
+									<span class={`ag-state ${orch.status.state === "needs_input" ? "needs" : "working"}`} aria-hidden="true">
+										<Glyph tone={orch.status.state === "needs_input" ? "needs" : "working"} />
+										<span>{orch.status.state === "needs_input" ? "Waits for input" : "Working"}</span>
 									</span>
-									<span class="chat-activity" aria-hidden="true">
-										{typing}
-									</span>
+									{orch.activity?.trim() && (
+										<span class="ag-act" aria-hidden="true">
+											{typing}
+										</span>
+									)}
 								</div>
 							</div>
-						</div>
-					)}
+						)}
+					</div>
 				</div>
 			)}
 			<div class="chat-dock" ref={dock}>
+				{/* In the dock's own row, over nothing: what arrived while the owner read further up, and the way down. */}
 				{!atFoot && !empty && (
-					<button type="button" class="chat-jump" onClick={() => toFoot(true)} aria-label={unseen ? `${unseen} new: go to the latest message` : "Go to the latest message"}>
-						<Icon.chevronDown size={16} />
-						{unseen > 0 && <span>{unseen} new</span>}
-					</button>
+					<div class="chat-jump-row">
+						<Button class="chat-jump" icon={Icon.sortDown} title="Go to the latest message" onClick={() => toFoot(true)}>
+							{unseen > 0 ? `${unseen} new` : "Latest"}
+						</Button>
+					</div>
 				)}
-				{chat.error && <p class="chat-note-bar">Reconnecting: {chat.error}</p>}
-				<ChatComposer dine={dine} cp={cp} workspace={workspaceOfAgent(orch.agent)} agents={agents} actions={actions} working={working} suggestion={suggestion} dropOn={page} onSend={send} onStop={() => void stop()} attachRef={attach} />
+				<ChatComposer dine={dine} cp={cp} workspace={workspaceOfAgent(orch.agent)} agents={agents} leadOf={leadOf} trailOf={trailOf} examples={empty ? EXAMPLES : undefined} away={away !== null} actions={actions} working={working} suggestion={suggestion} dropOn={page} onSend={send} onStop={() => void stop()} attachRef={attach} fillRef={fill} />
 			</div>
 		</main>
 	);
@@ -282,8 +351,19 @@ export function ChatPage({ dine }: { dine: Dine }) {
 
 const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+/** What an empty chat offers to start from: each puts its words in the box, to send as they are or change first. */
+const EXAMPLES = [
+	{ label: "What needs me?", text: "What is waiting for me across my agents, most urgent first?", icon: Icon.alert },
+	{ label: "Status of everything", text: "status?", icon: Icon.list },
+	{ label: "Start an agent", text: "Start an agent on https://github.com/example/app to fix the failing tests, push to a branch, not main.", icon: Icon.bot },
+];
+
 /** The owner's words in a bubble, with the files they attached as chips under them. */
-function OwnerMessage({ text, state }: { text: string; state?: "sending" | { error: string; retry: () => void; drop: () => void } }) {
+/** A message of the owner's that did not go: refused by the machine (`error`, why), or not reached (`waiting`: it
+ * goes again by itself once the machine answers). Either way it stays, said so, with Retry and Remove. */
+type NotSent = { error: string; waiting?: boolean; retry: () => void; drop: () => void };
+
+function OwnerMessage({ text, state }: { text: string; state?: "sending" | NotSent }) {
 	const m = splitFiles(text);
 	const failed = typeof state === "object" ? state : null;
 	return (
@@ -301,16 +381,20 @@ function OwnerMessage({ text, state }: { text: string; state?: "sending" | { err
 					</ul>
 				)}
 				{failed && (
-					<p class="chat-failed" role="alert">
-						<Icon.alert size={14} />
-						<span>Not sent: {failed.error}</span>
-						<button type="button" class="link" onClick={failed.retry}>
-							Retry
-						</button>
-						<button type="button" class="link" onClick={failed.drop}>
-							Remove
-						</button>
-					</p>
+					<div class={`chat-failed${failed.waiting ? " is-waiting" : ""}`} role="alert">
+						<p>
+							<Icon.alert size={14} />
+							<span>{failed.waiting ? `Not sent yet: ${failed.error}` : `Not sent: ${failed.error}`}</span>
+						</p>
+						<div class="chat-failed-actions">
+							<Button icon={Icon.refresh} title="Send it again now" onClick={failed.retry} aria-label="Retry sending">
+								Retry
+							</Button>
+							<Button icon={Icon.trash} title="Remove" onClick={failed.drop} aria-label="Remove this message">
+								Remove
+							</Button>
+						</div>
+					</div>
 				)}
 			</div>
 		</div>
@@ -318,7 +402,7 @@ function OwnerMessage({ text, state }: { text: string; state?: "sending" | { err
 }
 
 /** One item: a message, a note from dine, or a proposal card. */
-function ChatRow({ dine, cp, item, fleet }: { dine: Dine; cp: MachineInfo; item: ChatItem; fleet: Fleet }) {
+function ChatRow({ dine, cp, item, fleet, find }: { dine: Dine; cp: MachineInfo; item: ChatItem; fleet: Fleet; find: FindRow }) {
 	if (item.proposal) return <ProposalCard dine={dine} cp={cp} item={item} fleet={fleet} />;
 	if (item.from === "dine")
 		return (
@@ -330,7 +414,7 @@ function ChatRow({ dine, cp, item, fleet }: { dine: Dine; cp: MachineInfo; item:
 	return (
 		<div class="chat-row from-orchestrator">
 			<div class="chat-said">
-				<Answer text={item.text} />
+				<Answer text={item.text} find={find} />
 				<CopyButton text={item.text} />
 			</div>
 		</div>
@@ -371,24 +455,69 @@ function inertHtml(html: string): string {
 	return t.innerHTML;
 }
 
-/** The orchestrator's words as Markdown (the app's sanitising renderer); its links to agents open their pages here. */
-function Answer({ text }: { text: string }) {
+type FindRow = (machine: string, agent: string) => Row | undefined;
+
+/**
+ * The orchestrator's words as Markdown (the app's sanitising renderer). A link to an agent's page becomes the agent's
+ * chip (its logo tile, title and state, as everywhere in the app), kept live; one to an agent the app does not list keeps
+ * its words and opens the page.
+ */
+function Answer({ text, find }: { text: string; find: FindRow }) {
 	const html = useMemo(() => inertHtml(renderMarkdown(text)), [text]);
-	const onClick = (e: MouseEvent) => {
-		const a = (e.target as Element | null)?.closest?.("a");
-		const path = appLink(a?.getAttribute("href") ?? null);
-		if (!path || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-		e.preventDefault();
-		goToPath(path);
-	};
-	return <div class="chat-answer" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
+	const box = useRef<HTMLDivElement>(null);
+	const spots = useRef<{ node: HTMLElement; machine: string; agent: string; words: string }[]>([]);
+	useLayoutEffect(() => {
+		const root = box.current;
+		if (!root) return;
+		const made: typeof spots.current = [];
+		for (const a of [...root.querySelectorAll("a[href]")]) {
+			const path = appLink(a.getAttribute("href"));
+			const m = path ? /^\/a\/([^/]+)\/([^/]+)$/.exec(path) : null;
+			if (!m) continue;
+			const node = document.createElement("span");
+			node.className = "agent-chip-spot";
+			a.replaceWith(node);
+			made.push({ node, machine: decodeURIComponent(m[1]), agent: decodeURIComponent(m[2]), words: a.textContent ?? "" });
+		}
+		spots.current = made;
+		return () => made.forEach((s) => render(null, s.node));
+	}, [html]);
+	useLayoutEffect(() => {
+		for (const s of spots.current) {
+			const r = find(s.machine, s.agent);
+			render(
+				r ? (
+					<AgentChip r={r} />
+				) : (
+					<Link to={{ name: "agent", machine: s.machine, agent: s.agent }} class="link">
+						{s.words}
+					</Link>
+				),
+				s.node,
+			);
+		}
+	});
+	return <div class="chat-answer" ref={box} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 /** A card's sentence: fixed words as text, the proposal's own values set apart. */
 function Sentence({ parts }: { parts: Part[] }) {
 	return (
 		<>
-			{parts.map((p, i) => (typeof p === "string" ? p : <code key={i} class="chat-val">{p.value}</code>))}
+			{parts.map((p, i) =>
+				typeof p === "string" ? (
+					p
+				) : "value" in p ? (
+					<code key={i} class={`chat-val${p.value.length <= 24 && !/\s/.test(p.value) ? " is-short" : ""}`}>
+						{p.value}
+					</code>
+				) : (
+					<span key={i} class="chat-name">
+						{/* A name breaks before or after it, never at its own hyphens. */}
+						{p.name.replace(/-/g, "\u2011")}
+					</span>
+				),
+			)}
 		</>
 	);
 }
@@ -437,7 +566,10 @@ function ProposalCard({ dine, cp, item, fleet }: { dine: Dine; cp: MachineInfo; 
 	return (
 		<div class="chat-row from-orchestrator">
 			<article class={`chat-card${pending ? " is-pending" : ""}${p.kind === "remove" ? " is-danger" : ""}`} aria-label="Proposal">
-				<p class="chat-card-kicker">{pending ? "Needs your approval" : "Proposal"}</p>
+				<p class="chat-card-kicker">
+					{pending && <Glyph tone="needs" />}
+					{pending ? "Needs your approval" : "Proposal"}
+				</p>
 				<p class="chat-card-title">
 					<Sentence parts={card.title} />
 				</p>
@@ -482,36 +614,202 @@ function ProposalCard({ dine, cp, item, fleet }: { dine: Dine; cp: MachineInfo; 
 	);
 }
 
-/** No orchestrator yet: the New agent form's own fields, the agent it runs, and Start in the action bar. */
+/** The agent preset a harness runs. */
+const presetOf = (h: Harness) => (h.kind === "preset" ? h.id : h.kind);
+
+const ACCOUNT = "dine.chat.account";
+
+/** The account last picked for the orchestrator on this device, per agent preset. */
+function rememberedAccount(preset: string): string | null {
+	try {
+		return localStorage.getItem(`${ACCOUNT}.${preset}`);
+	} catch {
+		return null;
+	}
+}
+
+function rememberAccount(preset: string, id: string | null) {
+	try {
+		if (id) localStorage.setItem(`${ACCOUNT}.${preset}`, id);
+		else localStorage.removeItem(`${ACCOUNT}.${preset}`);
+	} catch {}
+}
+
+const accountId = (c: CredInfo) => c.id ?? c.name;
+
+/** The stored accounts that sign the control plane's preset `preset` in, once the machine has listed them. */
+function useAccounts(dine: Dine, cp: MachineInfo, preset: PresetInfo | undefined): CredInfo[] {
+	const creds = useCreds(dine, cp, dine.states.get(cp.id)?.link === "online");
+	return signInAccounts(preset, creds);
+}
+
+/** Beside the page's title: the orchestrator as the agents table shows an agent (its logo tile and state), the account
+ * it signs in with and a way to change it, and its own page. */
+function OrchestratorHead({ dine, cp, orch, row, away }: { dine: Dine; cp: MachineInfo; orch: Orchestrator; row: Row | undefined; away: string | null }) {
+	const { preset } = usePresets(dine, dine.states.get(cp.id), presetOf(orch.harness));
+	const accounts = useAccounts(dine, cp, preset);
+	const held = row?.workspace.policy.credentials ?? orch.credentials ?? [];
+	const current = accounts.find((c) => held.includes(accountId(c)));
+	const [busy, setBusy] = useState(false);
+	const name = harnessLabel(orch.harness);
+	const change = async (to: string) => {
+		const workspace = row?.workspace.id ?? workspaceOfAgent(orch.agent);
+		setBusy(true);
+		try {
+			for (const c of switchAccount(held, accounts, to)) {
+				const r = await dine.request(cp, { op: "update_policy", workspace, change: c });
+				if (r.result === "error") throw new Error(r.message);
+			}
+			rememberAccount(presetOf(orch.harness), to);
+			const picked = accounts.find((c) => accountId(c) === to);
+			toast(`It now signs in as ${picked ? credLabel(picked).title : to}. It restarts and picks up where it was.`);
+		} catch (e) {
+			toast(`Could not change its account: ${errorOf(e)}`, "bad");
+		}
+		setBusy(false);
+	};
+	return (
+		<div class="chat-orch">
+			<Link to={{ name: "agent", machine: cp.id, agent: orch.agent }} class="chat-orch-agent" label={`Your orchestrator, ${name}: open its terminal`}>
+				<KindTile brand={brandOf(orch.harness)} />
+				<span class="chat-orch-name">
+					{/* Its state right after its name, as an agent's page has it: as the chat last heard it (fresher than the
+					    list of sandboxes), or Reconnecting, the app's word, while the control plane does not answer. */}
+					<span class="chat-orch-title">
+						<strong>Orchestrator</strong>
+						{away ? (
+							<span class="ag-state is-away" title={away}>
+								<Glyph tone="starting" />
+								<span>Reconnecting</span>
+							</span>
+						) : (
+							row && <AgentState r={{ ...row, agent: { ...row.agent, status: orch.status } }} />
+						)}
+					</span>
+					<span>{name}</span>
+				</span>
+			</Link>
+			{/* Its model and its account, at the head's end: the model switched in place, as on any agent's page. */}
+			<span class="chat-orch-controls">
+				{row && <ModelSwitch dine={dine} row={row} />}
+				{accounts.length > 0 ? (
+				<Combobox
+					class="chat-account"
+					label="The account it signs in with"
+					value={current ? accountId(current) : ""}
+					disabled={busy}
+					options={accounts.map((c) => ({ value: accountId(c), label: credLabel(c).title, detail: accountId(c), badges: c.tags }))}
+					onChange={(v) => void change(v)}
+				>
+					<Icon.key size={14} />
+					<span class="chat-account-name">{current ? credLabel(current).title : "No account"}</span>
+					{/* A phone has room for the account's own short name: its tag, else its id. */}
+					<span class="chat-account-short">{current ? (current.tags?.[0] ?? accountId(current)) : "None"}</span>
+					<Icon.chevronDown size={14} />
+				</Combobox>
+			) : (
+				<span class="chat-account is-none" title="It signs in inside its terminal">
+					<Icon.key size={14} />
+					No stored account
+				</span>
+			)}
+			</span>
+		</div>
+	);
+}
+
+/** No orchestrator yet: the New agent form's own fields, the agent it runs and the account it signs in with (never
+ * picked for the owner), and Start in the action bar. */
 function Start({ dine, cp, onStarted }: { dine: Dine; cp: MachineInfo; onStarted: () => void }) {
-	const [pick, setPick] = useState("claude");
-	const { presets, preset } = usePresets(dine, dine.states.get(cp.id), pick);
+	const [want, setWant] = useState("claude");
+	const { presets, preset } = usePresets(dine, dine.states.get(cp.id), want);
 	// It runs an agent preset, never a command line.
 	const choices = presets && presets.filter((p) => p.id !== "command");
 	const chosen = preset?.id === "command" ? choices?.find((p) => p.ready) : preset;
+	const accounts = useAccounts(dine, cp, chosen);
+	// undefined: not picked yet; null: no stored account, it signs in inside its terminal.
+	const [pick, setPick] = useState<string | null | undefined>(undefined);
+	const remembered = chosen ? rememberedAccount(chosen.id) : null;
+	const account = pick === undefined ? (accounts.some((c) => accountId(c) === remembered) ? remembered : undefined) : pick !== null && !accounts.some((c) => accountId(c) === pick) ? undefined : pick;
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const blocker = !chosen ? "This machine cannot start any agent yet." : account === undefined ? "Pick the account it signs in with." : null;
 	const start = async (e: Event) => {
 		e.preventDefault();
-		if (!chosen) return;
+		if (!chosen || account === undefined) return;
 		setBusy(true);
 		setError(null);
 		const { harness } = agentFor(chosen, "", "");
 		try {
-			const r = await dine.request(cp, { op: "chat_start", harness });
-			if (r.result === "created") onStarted();
-			else setError(r.result === "error" ? r.message : `Unexpected reply: ${r.result}`);
+			const r = await dine.request(cp, { op: "chat_start", harness, ...(account ? { credential: account } : {}) });
+			if (r.result === "created") {
+				rememberAccount(chosen.id, account);
+				onStarted();
+			} else setError(r.result === "error" ? r.message : `Unexpected reply: ${r.result}`);
 		} catch (e) {
 			setError(errorOf(e));
 		}
 		setBusy(false);
 	};
+	const named = accounts.find((c) => accountId(c) === account);
 	return (
 		<div class="screen">
 			<form class="content form chat-setup" id="chat-setup" onSubmit={(e) => void start(e)}>
-				<h1>Set up your orchestrator</h1>
+				{/* Headed as New agent is: the form's own question, on a phone too. */}
+				<div class="na-head">
+					<h1>Set up your orchestrator</h1>
+				</div>
 				<p class="lead">One agent that runs your other agents for you. It starts them with a good prompt, watches them, tells you what they did and answers "status?". Anything that deletes work, gives out a credential or answers another agent waits for your approval here.</p>
-				<AgentField presets={choices} preset={chosen} machineName={cp.name} onPick={setPick} command="" onCommand={() => {}} />
+				<AgentField
+					presets={choices}
+					preset={chosen}
+					machineName={cp.name}
+					onPick={(id) => {
+						setWant(id);
+						setPick(undefined);
+					}}
+					command=""
+					onCommand={() => {}}
+				/>
+				<div class="field">
+					<span class="label" id="account-label">
+						<Icon.key size={14} />
+						Account
+					</span>
+					<div class="choices chat-accounts" role="group" aria-labelledby="account-label" style={{ "--accounts": Math.min(3, accounts.length + 1) }}>
+						{accounts.map((c) => (
+							<button type="button" key={accountId(c)} class="choice" aria-pressed={account === accountId(c)} onClick={() => setPick(accountId(c))}>
+								<span class="kind-tile">
+									<CredIcon c={c} size={20} />
+								</span>
+								<span class="choice-text">
+									<strong class="chat-acct-name">{credLabel(c).title}</strong>
+									<span class="chat-acct-sub">
+										{/* Its id only when its name does not already say it. */}
+										{!credLabel(c).title.toLowerCase().includes(accountId(c).toLowerCase()) && <span class="mono">{accountId(c)}</span>}
+										<TagBadges tags={c.tags} />
+									</span>
+								</span>
+								<span class="choice-check" aria-hidden="true">
+									<Icon.check size={14} />
+								</span>
+							</button>
+						))}
+						<button type="button" class="choice" aria-pressed={account === null} onClick={() => setPick(null)}>
+							<span class="kind-tile">
+								<Icon.terminal size={20} />
+							</span>
+							<span class="choice-text">
+								<strong>No stored account</strong>
+								<span>Signs in in its terminal</span>
+							</span>
+							<span class="choice-check" aria-hidden="true">
+								<Icon.check size={14} />
+							</span>
+						</button>
+					</div>
+					<small class="hint">{accounts.length ? `The ${chosen?.name ?? "agent"} account it signs in to its model with, and the only credential it holds. You can change it later from the chat.` : `No ${chosen?.name ?? "agent"} account is stored on ${cp.name}. Add one in Settings, Credentials, or sign in inside its terminal once it starts.`}</small>
+				</div>
 			</form>
 			<div class="actionbar always start-bar">
 				{error ? (
@@ -521,12 +819,14 @@ function Start({ dine, cp, onStarted }: { dine: Dine; cp: MachineInfo; onStarted
 							<strong>Could not start the orchestrator.</strong> {error}
 						</span>
 					</p>
+				) : blocker && !busy ? (
+					<p class="start-blocker">{blocker}</p>
 				) : (
 					<p class="start-summary">
-						<strong>{chosen?.name ?? "No agent"}</strong> on {cp.name}, the control plane
+						<strong>{chosen?.name}</strong> on {cp.name}, {named ? `signed in as ${credLabel(named).title}` : "signing in inside its terminal"}
 					</p>
 				)}
-				<Button class="btn-primary btn-large" type="submit" form="chat-setup" disabled={busy || !chosen} busy={busy}>
+				<Button class="btn-primary btn-large" type="submit" form="chat-setup" disabled={busy || !!blocker} why={busy ? null : blocker} busy={busy}>
 					{busy ? "Starting…" : "Start orchestrator"}
 				</Button>
 			</div>

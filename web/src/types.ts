@@ -455,7 +455,7 @@ export type Request =
 	| { op: "call_limits_set"; limits: CallLimits }
 	| { op: "call_connect"; key: string }
 	| { op: "call_disconnect" }
-	| { op: "chat_start"; harness: Harness }
+	| { op: "chat_start"; harness: Harness; credential?: string }
 	| { op: "chat_get"; after: number; wait_ms: number | null }
 	| { op: "chat_send"; text: string }
 	| { op: "chat_decide"; id: number; approve: boolean }
@@ -765,6 +765,8 @@ export interface Orchestrator {
 	status: AgentStatus;
 	/** The last line its terminal shows, while it works. */
 	activity?: string;
+	/** The credentials its sandbox holds: the model sign-in the owner picked. */
+	credentials?: string[];
 }
 
 /** A custom agent: saved settings a start uses exactly (dine_proto::agents::AgentDef). Only the prompt and files differ per start. */

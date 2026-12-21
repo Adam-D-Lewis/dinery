@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appLink, strayLink, typingOf, approvalOf, approve, cardOf, mergeItems, outgoing, plain, settleSent, type Place } from "./chat-model.ts";
-import type { AgentInfo, ChatItem, MachineInfo, Proposal, Request, Response, WorkspaceInfo } from "./types";
+import { appLink, connectionNote, sendOutcome, strayLink, typingOf, approvalOf, approve, cardOf, mergeItems, outgoing, plain, settleSent, signInAccounts, switchAccount, type Place } from "./chat-model.ts";
+import type { AgentInfo, ChatItem, CredInfo, MachineInfo, PresetInfo, Proposal, Request, Response, WorkspaceInfo } from "./types";
 
 const item = (id: number, rev: number, over: Partial<ChatItem> = {}): ChatItem => ({ id, rev, at_ms: 1000 * id, from: "orchestrator", text: `message ${id}`, ...over });
 
@@ -73,7 +73,7 @@ test("a sandbox the app does not know is said to be unknown, whatever the orches
 test("the values a card shows are marked apart from its fixed words", () => {
 	const t = cardOf({ kind: "grant", workspace: "k3x9ab2q", credential: "github (already approved)" }, fleet).title;
 	assert.deepEqual(
-		t.filter((x) => typeof x !== "string"),
+		t.filter((x) => typeof x !== "string" && "value" in x),
 		[{ value: "k3x9ab2q" }, { value: "github (already approved)" }],
 	);
 });
@@ -196,4 +196,47 @@ test("an answer goes in only while the agent still waits for input, as the app s
 
 test("an orchestrator waiting for input says so instead of looking idle", () => {
 	assert.equal(typingOf({ agent: "o", harness: { kind: "claude" }, state: "running", status: { state: "needs_input" } } as never), "Waits for input in its sandbox");
+});
+
+const cred = (name: string, env: string, tags?: string[]): CredInfo => ({ name, env, hosts: [], ...(tags ? { tags } : {}) });
+const claudePreset = { id: "claude", name: "Claude Code", credential: "claude" } as PresetInfo;
+const vault = [cred("claude", "CLAUDE_CODE_OAUTH_TOKEN", ["personal"]), cred("claude-work", "CLAUDE_CODE_OAUTH_TOKEN", ["work"]), cred("github", "GH_TOKEN"), cred("openai", "OPENAI_API_KEY")];
+
+test("the accounts offered for the orchestrator are exactly the stored sign-ins of the agent it runs", () => {
+	assert.deepEqual(
+		signInAccounts(claudePreset, vault).map((c) => c.name),
+		["claude", "claude-work"],
+	);
+	// An agent with no sign-in of its own is offered none, never the owner's other credentials.
+	assert.deepEqual(signInAccounts({ id: "kimi", name: "Kimi Code", credential: null } as PresetInfo, vault), []);
+	assert.deepEqual(signInAccounts(undefined, vault), []);
+});
+
+test("switching account takes back the one it holds and gives the one picked, and nothing else", () => {
+	const accounts = signInAccounts(claudePreset, vault);
+	assert.deepEqual(switchAccount(["claude", "github"], accounts, "claude-work"), [
+		{ change: "revoke", credential: "claude" },
+		{ change: "grant", credential: "claude-work" },
+	]);
+	// From none to one, and back to the one it holds: nothing to take back, nothing to do.
+	assert.deepEqual(switchAccount([], accounts, "claude"), [{ change: "grant", credential: "claude" }]);
+	assert.deepEqual(switchAccount(["claude-work"], accounts, "claude-work"), []);
+});
+
+test("a machine restarting is not news: the chat says nothing for its first quarter minute, then one calm line", () => {
+	assert.equal(connectionNote(null, 50_000, "london"), null);
+	assert.equal(connectionNote(40_000, 50_000, "london"), null);
+	assert.equal(connectionNote(30_000, 50_000, "london"), "Waiting for london to answer.");
+});
+
+test("a message that never reached the machine waits to go again; one the machine refused says why", () => {
+	assert.deepEqual(sendOutcome({ result: "ok" }), { kind: "sent" });
+	assert.deepEqual(sendOutcome({ thrown: new Error("closed before reply") }), { kind: "again" });
+	assert.deepEqual(sendOutcome({ result: "error", message: "you have no orchestrator yet" }), { kind: "refused", message: "you have no orchestrator yet" });
+});
+
+test("a card names the sandbox and its machine as whole pieces, so a name never breaks across lines", () => {
+	const t = cardOf({ kind: "remove", workspace: "k3x9ab2q" }, fleet).title;
+	assert.ok(t.some((p) => typeof p === "object" && "name" in p && p.name === "app"));
+	assert.ok(t.some((p) => typeof p === "object" && "name" in p && p.name === "studio"));
 });

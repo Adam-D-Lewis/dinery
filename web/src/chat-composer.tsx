@@ -8,7 +8,6 @@
 import type { ComponentChildren, JSX, RefObject } from "preact";
 import { createPortal } from "preact/compat";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { Paperclip, X } from "lucide-preact";
 import type { Dine } from "./dine";
 import { Dictate } from "./dictate-field";
 import { DropZone, pickFiles, useFileDrop } from "./attach";
@@ -18,7 +17,7 @@ import { filterOptions, moveTo } from "./combobox-view";
 import { outgoing } from "./chat-model";
 import { applyPick, enterAction, isWall, primaryButton, tokenAt, withFiles } from "./chat-compose";
 import { useOnRouteChange } from "./route-change";
-import { Icon, Kbd, useMedia } from "./ui";
+import { Button, Icon, Kbd, useMedia } from "./ui";
 import type { MachineInfo } from "./types";
 
 /** Something + and "/" offer. */
@@ -73,6 +72,10 @@ export function ChatComposer({
 	cp,
 	workspace,
 	agents,
+	leadOf,
+	trailOf,
+	examples,
+	away,
 	actions,
 	working,
 	suggestion,
@@ -80,13 +83,21 @@ export function ChatComposer({
 	onSend,
 	onStop,
 	attachRef,
+	fillRef,
 }: {
 	dine: Dine;
 	cp: MachineInfo;
 	/** The orchestrator's sandbox, where attached files go. */
 	workspace: string;
-	/** What "@" offers: the owner's agents, by id. */
+	/** What "@" offers: the owner's agents, by id, each with its logo tile (`leadOf`). */
 	agents: Option[];
+	/** An agent's logo tile and its state chip, as its row in the agents table shows them. */
+	leadOf: (agent: string) => ComponentChildren;
+	trailOf: (agent: string) => ComponentChildren;
+	/** What an empty chat offers to start from, under the box; gone once something is typed or a list is open. */
+	examples?: { label: string; text: string; icon: (p: { size?: number }) => JSX.Element }[];
+	/** The control plane has not answered for a while: Tab has nothing to take. */
+	away: boolean;
 	actions: ComposerAction[];
 	/** The orchestrator is mid-turn: the empty box's button stops it. */
 	working: boolean;
@@ -97,6 +108,8 @@ export function ChatComposer({
 	onStop: () => void;
 	/** Set to the function that adds files, for the actions to call. */
 	attachRef: { current: (() => void) | null };
+	/** Set to the function that puts words in the box, with the caret after them. */
+	fillRef: { current: ((text: string) => void) | null };
 }) {
 	const [draft, setDraftState] = useState(loadDraft);
 	const setDraft = (v: string) => {
@@ -111,9 +124,9 @@ export function ChatComposer({
 	const [active, setActive] = useState(0);
 	const [plus, setPlus] = useState(false);
 	const [recording, setRecording] = useState(false);
-	const [tall, setTall] = useState(false);
 	const touch = useMedia("(pointer: coarse)");
 	const wrap = useRef<HTMLDivElement>(null);
+	const boxWrap = useRef<HTMLDivElement>(null);
 	useOnRouteChange(() => setPlus(false));
 
 	const token = tokenAt(draft, caret);
@@ -149,16 +162,20 @@ export function ChatComposer({
 	const typed = outgoing(draft) !== null;
 	const button = primaryButton({ typed, files: files.filter((f) => f.error === null).length, uploading, working });
 
-	// One line until the words need more; then the box is two storeys (words, then its buttons) until it is emptied.
+	// Where a list opens: on the side of the box with more room, never over the page's head, as tall as that room allows.
+	const [room, setRoom] = useState<{ below: boolean; max: number }>({ below: false, max: 320 });
+	const open_ = options.length > 0 || plus;
 	useLayoutEffect(() => {
-		const el = box.current;
-		if (!el) return;
-		const cs = getComputedStyle(el);
-		const line = parseFloat(cs.lineHeight) || 24;
-		const lines = (el.scrollHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom)) / line;
-		setTall((t) => (draft === "" ? false : t || draft.includes("\n") || lines > 1.5));
-	}, [draft]);
-	const storeys = tall || files.length > 0 || recording;
+		if (!open_) return;
+		const box = boxWrap.current?.getBoundingClientRect();
+		// Nothing above the box may be covered: the page's head, or the welcome over an empty chat.
+		const head = document.querySelector(".chat-welcome, .chat-head")?.getBoundingClientRect();
+		if (!box) return;
+		const above = box.top - (head?.bottom ?? 0) - 12;
+		const below = innerHeight - box.bottom - 12;
+		const down = below > above;
+		setRoom({ below: down, max: Math.max(120, Math.min(320, down ? below : above)) });
+	}, [open_, token?.kind]);
 
 	useEffect(() => {
 		if (!plus) return;
@@ -182,13 +199,17 @@ export function ChatComposer({
 		el.setSelectionRange(at, at);
 	});
 
+	fillRef.current = (text) => {
+		setDraft(text);
+		focusAt(text.length);
+	};
+
 	const submit = () => {
 		if (button !== "send") return;
 		const text = withFiles(outgoing(draft) ?? "", files.flatMap((f) => (f.path ? [f.path] : [])));
 		if (!text) return;
 		setDraft("");
 		setFiles([]);
-		setTall(false);
 		onSend(text);
 		box.current?.focus();
 	};
@@ -225,6 +246,11 @@ export function ChatComposer({
 			e.preventDefault();
 			return setPlus(false);
 		}
+		// Esc in the empty box stops its turn, as in its terminal.
+		if (e.key === "Escape" && draft === "" && working) {
+			e.preventDefault();
+			return onStop();
+		}
 		// The suggestion in the empty box is taken with Tab; Shift+Tab still leaves the box.
 		if (e.key === "Tab" && !e.shiftKey && draft === "" && !touch) {
 			e.preventDefault();
@@ -254,7 +280,7 @@ export function ChatComposer({
 
 	const action: ComponentChildren =
 		button === "mic" ? undefined : button === "stop" ? (
-			<button type="button" class="chat-act chat-stop" aria-label="Stop its turn" title="Stop its turn" onClick={onStop}>
+			<button type="button" class="chat-act chat-stop" aria-label="Stop its turn" title="Stop its turn (Esc)" onClick={onStop}>
 				<Icon.stop size={14} />
 			</button>
 		) : (
@@ -267,17 +293,32 @@ export function ChatComposer({
 	return (
 		<div class="chat-compose" ref={wrap}>
 			{dropOn.current && createPortal(<DropZone show={dragging} title="Drop to attach" detail="The files go into your orchestrator's sandbox with your next message" />, dropOn.current)}
+			{/* The lists open from the box itself, above or below it. */}
+			<div class="chat-box-wrap" ref={boxWrap}>
 			{open && (
-				<div class="cbx-pop above chat-menu">
+				<div class={`cbx-pop chat-menu ${room.below ? "below" : "above"}`} style={{ maxHeight: `${room.max}px` }}>
 					<div id={menuId} role="listbox" class="cbx-list" aria-label={token?.kind === "/" ? "Actions" : "Agents"}>
-						{options.map((o, i) => (
-							<OptionRow key={o.value} id={`${menuId}-${i}`} o={o} active={i === current} onPick={() => pick(o)} onHover={() => setActive(i)} />
-						))}
+						{options.map((o, i) => {
+							const action = token?.kind === "/" ? actions.find((a) => a.id === o.value) : undefined;
+							return (
+								<OptionRow
+									key={o.value}
+									id={`${menuId}-${i}`}
+									o={o}
+									active={i === current}
+									onPick={() => pick(o)}
+									onHover={() => setActive(i)}
+									lead={action ? <span class="chat-menu-icon">{action.icon({ size: 16 })}</span> : leadOf(o.value)}
+								>
+									{action ? null : trailOf(o.value)}
+								</OptionRow>
+							);
+						})}
 					</div>
 				</div>
 			)}
 			{plus && (
-				<div class="cbx-pop above chat-menu chat-plus" role="menu" aria-label="Add or do">
+				<div class={`cbx-pop chat-menu chat-plus ${room.below ? "below" : "above"}`} style={{ maxHeight: `${room.max}px` }} role="menu" aria-label="Add or do">
 					{actions.map((a) => (
 						<button
 							key={a.id}
@@ -301,13 +342,13 @@ export function ChatComposer({
 			)}
 			<Dictate
 				dine={dine}
-				class={`chat-box${storeys ? " is-tall" : ""}`}
+				class={`chat-box${files.length > 0 ? " has-files" : ""}`}
 				onValue={setDraft}
 				onSend={submit}
 				onRecording={setRecording}
 				action={action}
 				foot={
-					<button type="button" class="chat-act chat-plus-btn" aria-label="Add files and more" title="Add files and more" aria-haspopup="menu" aria-expanded={plus} onClick={() => setPlus(!plus)}>
+					<button type="button" class="chat-act chat-plus-btn" aria-label="Add files and more" title="Add files and more (/ in the box)" aria-haspopup="menu" aria-expanded={plus} onClick={() => setPlus(!plus)}>
 						<Icon.plus size={18} />
 					</button>
 				}
@@ -316,13 +357,13 @@ export function ChatComposer({
 					<ul class="chat-files" aria-label="Attached files">
 						{files.map((f) => (
 							<li key={f.key} class={f.error ? "is-bad" : f.path ? "" : "is-up"}>
-								<Paperclip size={14} aria-hidden="true" />
+								<Icon.attach size={14} />
 								<span class="chat-file-name">{f.name}</span>
 								<span class="chat-file-size">{f.error ? `Not sent: ${f.error}` : f.path ? sizeText(f.size) : `${Math.round((100 * f.done) / Math.max(1, f.size))}%`}</span>
 								{/* No x until it is up: removing it half way would leave half a file. */}
 								{(f.path || f.error) && (
-									<button type="button" aria-label={`Remove ${f.name}`} onClick={() => setFiles((fs) => fs.filter((x) => x.key !== f.key))}>
-										<X size={14} aria-hidden="true" />
+									<button type="button" aria-label={`Remove ${f.name}`} title="Remove" onClick={() => setFiles((fs) => fs.filter((x) => x.key !== f.key))}>
+										<Icon.close size={14} />
 									</button>
 								)}
 							</li>
@@ -352,13 +393,27 @@ export function ChatComposer({
 					onKeyDown={onKeyDown}
 					onPaste={onPaste}
 				/>
-				{draft === "" && !touch && !recording && (
+				{/* Only while Tab would take something: an idle orchestrator, an empty box. */}
+				{draft === "" && !touch && !recording && !working && !away && (
 					<span class="chat-tab-hint" aria-hidden="true">
 						<Kbd keys={["Tab"]} />
 					</span>
 				)}
 			</Dictate>
-			<p class="chat-small">Deleting work, giving out credentials and answering other agents always wait for your approval.</p>
+			</div>
+			{examples && draft === "" && !open_ && files.length === 0 && (
+				<ul class="chat-examples" aria-label="Examples to start from">
+					{examples.map((e) => (
+						<li key={e.label}>
+							<Button class="chat-example" icon={e.icon} title={e.text} onClick={() => fillRef.current?.(e.text)}>
+								{e.label}
+							</Button>
+						</li>
+					))}
+				</ul>
+			)}
+			{/* One line of small print: the one rule that matters. */}
+			<p class="chat-small">Risky actions always wait for your approval.</p>
 		</div>
 	);
 }

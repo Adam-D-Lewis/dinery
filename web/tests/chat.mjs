@@ -35,11 +35,37 @@ for (const v of variants) {
 	const box = page.locator("#chat-input");
 	const height = () => box.evaluate((e) => e.getBoundingClientRect().height);
 
-	// The Agents page, for the side-by-side look.
+	// All agents and one agent's page, to set beside the chat.
 	await page.goto(`${base}/?demo=agents&filter=all`);
 	await page.locator("[data-agent]").first().waitFor();
 	await page.waitForTimeout(500);
 	await shot("agents");
+	await page.goto(`${base}/a/m-workstation/a1b2c3d4:0?demo=agents`);
+	await page.locator(".term-screen").waitFor();
+	await page.waitForTimeout(800);
+	await shot("agent");
+	await page.goto(`${base}/chat?demo=agents`);
+	await page.locator("#chat-input").waitFor();
+	await page.waitForTimeout(800);
+	await shot("chat");
+	// The three side by side, in one picture.
+	const pics = await Promise.all(["chat", "agents", "agent"].map(async (n) => `data:image/png;base64,${(await import("node:fs")).readFileSync(`${out}/${v.name}-${n}.png`).toString("base64")}`));
+	const board = await ctx.newPage();
+	await board.setViewportSize({ width: v.viewport.width * 3 + 40, height: v.viewport.height + 56 });
+	await board.setContent(`<body style="margin:0;background:#888;font:14px system-ui;display:flex;gap:10px;padding:10px">${pics.map((p, i) => `<figure style="margin:0"><figcaption style="color:#fff;padding:0 0 6px">${["Chat", "All agents", "One agent"][i]}</figcaption><img src="${p}" width="${v.viewport.width}"></figure>`).join("")}</body>`);
+	await board.screenshot({ path: `${out}/${v.name}-side-by-side.png`, fullPage: true });
+	await board.close();
+	check(v, "the chat's head shows the orchestrator's logo tile and its state as the agents table does", (await page.locator(".chat-orch .kind-tile").count()) === 1 && (await page.locator(".chat-orch .ag-state").count()) === 1);
+	check(v, "an agent named in a message is the agent's chip", (await page.locator(".chat-answer .agent-chip").count()) >= 3);
+	// The account it signs in with shows in the head; changing it there moves it onto the one picked.
+	const account = page.locator(".chat-account");
+	check(v, "the head shows the account it signs in with", (await account.textContent())?.includes("claude-work") ?? false);
+	await account.click();
+	await page.getByRole("option", { name: /personal/ }).click();
+	await page.waitForFunction(() => !document.querySelector(".chat-account")?.textContent?.includes("claude-work"));
+	check(v, "picking another account moves it there", !((await account.textContent()) ?? "").includes("claude-work"));
+	check(v, "the page's head stays in view with the chat at its latest message", await page.locator(".chat-orch").isVisible());
+	check(v, "the window itself does not scroll: the messages do", await page.evaluate(() => document.scrollingElement.scrollHeight <= innerHeight + 1));
 
 	// 14. Where the box lives: in the middle of an empty page, under a welcome.
 	await page.goto(`${base}/chat?demo=agents&chat=empty`);
@@ -51,7 +77,7 @@ for (const v of variants) {
 		return (r.top + r.bottom) / 2 / innerHeight;
 	});
 	check(v, "the empty chat has its box in the middle of the page", mid > 0.3 && mid < 0.7, `at ${Math.round(mid * 100)}% of the height`);
-	check(v, "a welcome greets the owner by name", /^Good (morning|afternoon|evening), alice\.$/.test((await page.locator(".chat-welcome h1").textContent()) ?? ""));
+	check(v, "a welcome greets the owner by name", /^Good (morning|afternoon|evening), alice\.$/.test((await page.locator(".chat-welcome h2").textContent()) ?? ""));
 	// 1. 16px words, so a phone does not zoom in.
 	check(v, "the box's words are 16px", (await box.evaluate((e) => getComputedStyle(e).fontSize)) === "16px");
 	// 7. Empty: the one button is the microphone.
@@ -80,7 +106,11 @@ for (const v of variants) {
 	check(v, v.touch ? "Enter on a phone makes a new line" : "Shift+Enter makes a new line", (await box.inputValue()) === "first line\nsecond line", JSON.stringify(await box.inputValue()));
 	// 11. The box grows with the words, then stops at five lines and scrolls.
 	check(v, "the box grows with a second line", (await height()) > oneLine);
-	check(v, "two lines make the box two storeys", await page.locator(".chat-box.is-tall").isVisible());
+	// The words keep their place between + and the button as the box grows: nothing jumps.
+	await box.fill("one line");
+	const at = await box.evaluate((e) => e.getBoundingClientRect().left);
+	await box.fill("first line\nsecond line");
+	check(v, "the words keep their place as the box grows", (await box.evaluate((e) => e.getBoundingClientRect().left)) === at);
 	await box.fill(Array.from({ length: 12 }, (_, i) => `line ${i + 1}`).join("\n"));
 	const capped = await box.evaluate((e) => ({ h: e.getBoundingClientRect().height, scroll: e.scrollHeight > e.clientHeight }));
 	check(v, "twelve lines stop at five and scroll", capped.h <= 5 * 24 + 18 && capped.scroll, `${capped.h}px`);
@@ -164,20 +194,35 @@ for (const v of variants) {
 	await box.focus();
 	check(v, "the box shows where the keyboard is", (await page.locator(".chat-box").evaluate((e) => getComputedStyle(e).boxShadow)) !== "none");
 
+	// The control plane restarts (a self-update): a message sent meanwhile stays on screen, said so, with Retry; no raw
+	// error shows; once it answers again the message goes by itself.
+	await page.evaluate(() => (window.dineDemoChatDown = true));
+	await box.fill("are you there?");
+	await page.getByRole("button", { name: /^Send/ }).click();
+	await page.getByText(/^Not sent yet/).waitFor();
+	check(v, "a message the machine never got says so, with Retry", await page.getByRole("button", { name: "Retry sending" }).isVisible());
+	check(v, "no raw transport error shows", !/closed before reply|Reconnecting:/.test(await page.locator("main.chat").innerText()));
+	await page.evaluate(() => (window.dineDemoChatDown = false));
+	await page.getByText(/^Not sent yet/).waitFor({ state: "detached", timeout: 30_000 });
+	check(v, "once the machine is back the message goes by itself", (await page.locator(".chat-bubble", { hasText: "are you there?" }).count()) === 1);
+
 	// Scrolling: up to read, a button back down counts what arrived meanwhile.
 	await page.goto(`${base}/chat?demo=agents`);
 	await box.waitFor();
 	await page.waitForTimeout(500);
-	const atFoot = await page.evaluate(() => document.scrollingElement.scrollHeight - scrollY - innerHeight < 4);
+	const pane = page.locator(".chat-scroll");
+	const atFoot = await pane.evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight < 4);
 	check(v, "the chat opens at its latest message", atFoot);
-	await shot("chat");
-	if (await page.evaluate(() => document.scrollingElement.scrollHeight > innerHeight + 100)) {
-		await page.evaluate(() => scrollTo({ top: 0, behavior: "instant" }));
+	if (await pane.evaluate((e) => e.scrollHeight > e.clientHeight + 100)) {
+		await pane.evaluate((e) => e.scrollTo({ top: 0, behavior: "instant" }));
 		const jump = page.locator(".chat-jump");
 		await jump.waitFor();
 		await shot("scrolled-up");
 		await jump.click();
-		await page.waitForFunction(() => document.scrollingElement.scrollHeight - scrollY - innerHeight < 4);
+		await page.waitForFunction(() => {
+			const e = document.querySelector(".chat-scroll");
+			return e.scrollHeight - e.scrollTop - e.clientHeight < 4;
+		});
 		check(v, "the jump button goes back to the latest message", true);
 	} else check(v, "the conversation fits: no jump button", (await page.locator(".chat-jump").count()) === 0);
 

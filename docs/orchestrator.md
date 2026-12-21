@@ -11,7 +11,7 @@ At the end of this guide you talk to one agent, your orchestrator, in a plain ch
 ## Steps
 
 1. Open the app. It opens on the chat (also at `/chat`, and **Chat** in the sidebar).
-2. The first time, pick the agent that runs it (Claude Code by default) and tap **Start**. It runs in a small sandbox of its own on your control plane, with only its model sign-in.
+2. The first time, pick the agent that runs it (Claude Code by default) and the account it signs in with (each stored account of that agent is listed, with its tags; or none, to sign in inside its terminal), then tap **Start orchestrator**. It runs in a small sandbox of its own on your control plane, holding only that account. The chat's head shows the account; change it there.
 3. Ask it something: "status?", or "start an agent on https://github.com/example/app to fix the failing login test, push to a branch, not main".
 
 **What you should see:** its answers in the chat, with links to each agent it names (tap one to open that agent), and while it works, a line saying what it is doing.

@@ -3,9 +3,9 @@
 // the request an approved proposal sends and where, and which links in the
 // orchestrator's Markdown are the app's own pages.
 
-import { presetName } from "./presets.ts";
+import { presetName, signInKind, signIns } from "./presets.ts";
 import { parseRoute } from "./route.ts";
-import type { ChatItem, Harness, Orchestrator, MachineInfo, ProjectSource, Proposal, Request, Response, WorkspaceInfo } from "./types";
+import type { ChatItem, CredInfo, Harness, Orchestrator, MachineInfo, PolicyChange, PresetInfo, ProjectSource, Proposal, Request, Response, WorkspaceInfo } from "./types";
 
 /** `shown` with `got` merged in by id: an item that came back changed replaces the one shown, never with an older copy. */
 export function mergeItems(shown: ChatItem[], got: ChatItem[]): ChatItem[] {
@@ -55,8 +55,9 @@ export interface Fleet {
 	controlPlane: MachineInfo | undefined;
 }
 
-/** A piece of a card's sentence: fixed words, or a value from the proposal's fields, shown apart. */
-export type Part = string | { value: string };
+/** A piece of a card's sentence: fixed words, a value from the proposal's fields (shown apart), or a name from the
+ * app's own list (a sandbox's, a machine's), kept whole on one line. */
+export type Part = string | { value: string } | { name: string };
 
 /** What a proposal card shows: its sentence, where a new agent runs, and the prompt or the exact answer it would type. */
 export interface Card {
@@ -69,7 +70,7 @@ export interface Card {
 
 /** A card's sentence as plain text. */
 export function plain(parts: Part[]): string {
-	return parts.map((p) => (typeof p === "string" ? p : p.value)).join("");
+	return parts.map((p) => (typeof p === "string" ? p : "value" in p ? p.value : p.name)).join("");
 }
 
 const UNKNOWN = "not in your list of sandboxes";
@@ -107,7 +108,7 @@ function list(items: Part[][]): Part[] {
 export function cardOf(p: Proposal, fleet: Fleet): Card {
 	const sandbox = (id: string, agent?: string): Part[] => {
 		const at = placeOf(fleet, id, agent);
-		return [{ value: agent ?? id }, ` (${at ? `${at.workspace.name}, on ${at.machine.name}` : UNKNOWN})`];
+		return at ? [{ value: agent ?? id }, " (", { name: at.workspace.name }, ", on ", { name: at.machine.name }, ")"] : [{ value: agent ?? id }, ` (${UNKNOWN})`];
 	};
 	switch (p.kind) {
 		case "remove":
@@ -238,4 +239,36 @@ export function typingOf(o: Orchestrator | undefined): string | null {
 	const line = (o.activity ?? "").replace(/\s+/g, " ").trim();
 	if (!line) return "Working";
 	return line.length <= TYPING_MAX ? line : `${line.slice(0, TYPING_MAX - 1).trimEnd()}…`;
+}
+
+/** The stored accounts that sign agent preset `p` in to its model: what the orchestrator may run on. */
+export function signInAccounts(p: PresetInfo | undefined, creds: CredInfo[]): CredInfo[] {
+	const envs = p ? signIns(p).flatMap((k) => signInKind(k)?.env ?? []) : [];
+	return creds.filter((c) => envs.includes(c.env));
+}
+
+/** The policy changes that move a sandbox holding `held` onto account `to`: the other sign-in accounts it holds taken
+ * back first (two accounts for one variable cannot share a sandbox), then `to` given. */
+export function switchAccount(held: string[], accounts: CredInfo[], to: string): PolicyChange[] {
+	const names = new Set(accounts.map((c) => c.id ?? c.name));
+	const out: PolicyChange[] = held.filter((c) => names.has(c) && c !== to).map((credential) => ({ change: "revoke", credential }));
+	if (!held.includes(to)) out.push({ change: "grant", credential: to });
+	return out;
+}
+
+/** How long a control plane may take to come back (a restart, a self-update) before the chat mentions it. */
+const QUIET_MS = 20_000;
+
+/** The chat's one line about its connection, failing since `since`: nothing at first, then a calm line, never the raw error. */
+export function connectionNote(since: number | null, now: number, machine: string): string | null {
+	if (since === null || now - since < QUIET_MS) return null;
+	return `Waiting for ${machine} to answer.`;
+}
+
+/** What became of a message sent: it went, the machine refused it (why), or it never reached the machine and goes
+ * again once the machine answers. */
+export function sendOutcome(r: Response | { thrown: unknown }): { kind: "sent" } | { kind: "refused"; message: string } | { kind: "again" } {
+	if ("thrown" in r) return { kind: "again" };
+	if (r.result === "error") return { kind: "refused", message: r.message };
+	return { kind: "sent" };
 }

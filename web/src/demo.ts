@@ -14,7 +14,7 @@ import { demoVoiceTunnel } from "./demo-voice.ts";
 import { demoChromeProfiles } from "./demo-chrome-profiles.ts";
 import { demoNotify } from "./demo-notify.ts";
 import { demoArtifacts } from "./demo-artifacts.ts";
-import { demoChat } from "./demo-chat.ts";
+import { demoChat, ORCHESTRATOR } from "./demo-chat.ts";
 import { demoGithub } from "./demo-github.ts";
 import { demoSchedules } from "./demo-schedules.ts";
 import { DEMO_GOOGLE, DEMO_GOOGLE_SEND, DEMO_PI_MODELS, demoAgents, demoDef } from "./demo-agents.ts";
@@ -111,8 +111,8 @@ const DEMO_GITHUB_REPOS = [
 const DEMO_AVATAR = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGPIC5mCFTEMLQkAXzdVgbw0ifMAAAAASUVORK5CYII=";
 const checked = Math.floor(Date.now() / 1000) - 600;
 const DEMO_CREDS: CredInfo[] = [
-	{ name: "claude", env: "CLAUDE_CODE_OAUTH_TOKEN", hosts: ["api.anthropic.com"], identity: { kind: "claude", status: "unchecked", checked, ending: "Q2aa" } },
-	{ name: "claude-work", env: "CLAUDE_CODE_OAUTH_TOKEN", hosts: ["api.anthropic.com"], identity: { kind: "claude", status: "unchecked", checked, ending: "9xZb" } },
+	{ name: "claude", env: "CLAUDE_CODE_OAUTH_TOKEN", hosts: ["api.anthropic.com"], tags: ["personal"], identity: { kind: "claude", status: "unchecked", checked, ending: "Q2aa" } },
+	{ name: "claude-work", env: "CLAUDE_CODE_OAUTH_TOKEN", hosts: ["api.anthropic.com"], tags: ["work"], identity: { kind: "claude", status: "unchecked", checked, ending: "9xZb" } },
 	{ name: "fireworks", env: "FIREWORKS_API_KEY", hosts: ["api.fireworks.ai"], headers: ["Authorization"], identity: { kind: "key", status: "unchecked", checked, ending: "c4Wm" } },
 	{ name: "gemini", env: "GEMINI_API_KEY", hosts: ["generativelanguage.googleapis.com"], identity: { kind: "key", status: "unchecked", checked, ending: "u7Kd" } },
 	{ name: "github", env: "GH_TOKEN", hosts: ["github.com", "api.github.com"], identity: { kind: "github", status: "ok", checked, login: "octocat", name: "The Octocat", avatar: DEMO_AVATAR, scopes: "repo, read:org", ending: "Hk3s" } },
@@ -231,6 +231,13 @@ function fleet(s: Scenario): MachineState[] {
 	redTeam.bare = {};
 	redTeam.policy = { ...redTeam.policy, credentials: ["claude"], network: { allowlist: true, allow: ["api.anthropic.com"], deny: [] } };
 	home.push(redTeam);
+	// The owner's orchestrator (the chat), on its work account; none with &chat=new, to see the chat's setup.
+	if (param("chat") !== "new") {
+		const orch = ws(ORCHESTRATOR, ["orchestrator"], [{ ...agent(ORCHESTRATOR, claude, null, { state: "idle" }, 9, null) }]);
+		orch.orchestrator = true;
+		orch.policy = { ...orch.policy, credentials: ["claude-work"] };
+		home.push(orch);
+	}
 	const mac = [
 		ws("a3b4c5d6", ["ios-app"], [agent("a3b4c5d6:0", claude, "Add haptics to the onboarding flow", { state: "working" }, 1, "Reading src/greeting.ts")]),
 		ws("c5d6e7f8", ["site"], [agent("c5d6e7f8:0", preset("copilot"), "Make the landing page pass Lighthouse accessibility", { state: "working" }, 6, "Reading src/pages/index.astro")]),

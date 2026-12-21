@@ -4,6 +4,7 @@ import { presetName } from "./presets.ts";
 import { repoFor } from "./repos.ts";
 import type { StopInfo, Tone } from "./ui";
 import type { AgentInfo, AgentStatus, MachineInfo, Paused, WorkspaceInfo } from "./types";
+import type { Bucket } from "./route.ts";
 import { pendingKey, type Op } from "./lifecycle.ts";
 import { isShell } from "./shells.ts";
 
@@ -340,4 +341,20 @@ export function agentHeading(r: Row): { title: string; repo: { label: string; ow
 	const known = r.workspace.repos?.[p] ?? (ADDRESS.test(p) ? ownerName(p) : p);
 	const owner = known.includes("/") ? known.split("/")[0] : null;
 	return { title, repo: { label: known, owner } };
+}
+
+/** Which filter pill an agent counts under. */
+export function bucketOf(r: Row): Bucket {
+	const t = status(r).tone;
+	if (t === "needs" || t === "stalled") return "needs";
+	if (t === "working" || t === "starting") return "working";
+	if (t === "failed" || status(r).text === "Stopped") return "stopped";
+	return "idle";
+}
+
+/** The state mark an agent's row shows: its bucket's, stalled and failed apart, a stopped agent as done. */
+export function stateTone(r: Row): Tone {
+	const st = status(r);
+	const b = bucketOf(r);
+	return st.tone === "stalled" ? "stalled" : b === "stopped" ? (st.tone === "failed" ? "failed" : "done") : b;
 }

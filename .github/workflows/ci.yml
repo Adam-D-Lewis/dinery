@@ -602,6 +602,42 @@ jobs:
           path: web/dist
           retention-days: 3
 
+  # The chat's layout check (web/tests/chat-layout.mjs): the built app in
+  # its demo, a desktop and a phone, light and dark, every state of the
+  # chat. Fails on clipped, overflowing, overlapping or touching text and
+  # controls, sideways scroll, missing icons and contrast below WCAG AA.
+  # The runner's own Chrome drives it, so no browser is downloaded.
+  chat-layout:
+    needs: [changes, bundle]
+    if: needs.changes.outputs.web == 'true' || (github.event_name == 'push' && needs.changes.outputs.rust == 'true')
+    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-dist
+          path: web/dist
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Chat layout check
+        working-directory: web
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node tests/serve-dist.mjs dist 8765 &
+          for _ in $(seq 50); do curl -fs http://127.0.0.1:8765/ >/dev/null && break; sleep 0.2; done
+          mkdir -p "$RUNNER_TEMP/chat-layout"
+          CHROMIUM="$(command -v google-chrome || command -v chromium)" node tests/chat-layout.mjs http://127.0.0.1:8765 "$RUNNER_TEMP/chat-layout"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chat-layout
+          path: ${{ runner.temp }}/chat-layout
+          retention-days: 7
+
   # Fails when the tree or a new commit holds something shaped like a
   # secret (gitleaks' default rules; known test values are listed in
   # .github/gitleaks.toml and .github/.gitleaksignore). The
@@ -741,7 +777,7 @@ jobs:
     secrets: inherit
 
   publish:
-    needs: [changes, fmt, clippy, test-build, test-build-bins, test-build-it, test-build-it-deps, test, guest, desktop, scripts, web, release-dine]
+    needs: [changes, fmt, clippy, test-build, test-build-bins, test-build-it, test-build-it-deps, test, guest, desktop, scripts, web, chat-layout, release-dine]
     if: >-
       always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
       && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')

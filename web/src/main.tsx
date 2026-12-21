@@ -51,12 +51,13 @@ import { GitHubMark } from "./logos/marks";
 import { Page } from "./page-header";
 import { pageTitle, type Names } from "./trail";
 import { Changes } from "./changes";
-import { activityLine, agentHeading, agentLookup, openOf, offlineText, countAgents, logoStack, matches, shares, lineIndex, lineNote, rows, agentRows, status, subtitle, title, type Row } from "./model";
+import { AgentState } from "./agent-chip";
+import { activityLine, agentHeading, agentLookup, bucketOf, openOf, offlineText, countAgents, logoStack, matches, shares, lineIndex, lineNote, rows, agentRows, status, subtitle, title, type Row } from "./model";
 import { brandOf } from "./brand";
 import { chipAvatar, knowRepos } from "./repos";
 import { groupRows, type Group } from "./agent-groups";
 import { useGrow } from "./grow";
-import { Button, ButtonLink, Command, Elapsed, Glyph, Icon, Kbd, KindTile, LineBadge, Logo, MachineMark, MOD, OsMark, Mark, Toasts, toast, typing, usePresence, type Tone } from "./ui";
+import { Button, ButtonLink, Command, Elapsed, Glyph, Icon, Kbd, KindTile, LineBadge, Logo, MachineMark, MOD, OsMark, Mark, Toasts, toast, typing, usePresence } from "./ui";
 import { osLabel, osTitle } from "./logos/os";
 import { Meter } from "./meter";
 import type { HostOs } from "./types";
@@ -64,7 +65,7 @@ import { ClippedText } from "./full-text";
 import { DEMO_REPOS, demoScenario, startDemo } from "./demo";
 import { offerTours, playHere, tourAsked, tourPath } from "./demo-tour";
 import { copy } from "./copy";
-import { hoverFollow, useChanges, useListMotion, useSlider } from "./motion";
+import { hoverFollow, useListMotion, useSlider } from "./motion";
 import { SignIn } from "./sign-in";
 import { PreviewAuth } from "./preview-auth-view";
 import { SignedOut } from "./signed-out";
@@ -438,14 +439,6 @@ function PillIcon({ kind }: { kind: Bucket | "all" }) {
 function StateMark({ r }: { r: Row }) {
 	const t = status(r).tone;
 	return t === "working" || t === "starting" ? <span class="spinner state-mark" role="img" aria-label={status(r).text} /> : <i class={`state-dot ${t}`} role="img" aria-label={status(r).text} />;
-}
-
-function bucketOf(r: Row): Bucket {
-	const t = status(r).tone;
-	if (t === "needs" || t === "stalled") return "needs";
-	if (t === "working" || t === "starting") return "working";
-	if (t === "failed" || status(r).text === "Stopped") return "stopped";
-	return "idle";
 }
 
 /** What the sidebar shows as current: a list view, or one of the other screens. */
@@ -983,13 +976,7 @@ function AgentWaiting({ machine }: { machine: MachineState | null }) {
 
 /** One agent: its mark, what it was asked, its state and last words, where it runs and for how long. */
 function AgentRow({ dine, bulk, leaving, order, r, onOpen }: { dine: Dine; bulk: Bulk; leaving: Leaving; order: readonly string[]; r: Row; onOpen: (r: Row) => void }) {
-	const st = status(r);
-	const b = bucketOf(r);
 	const act = activityLine(r.agent.activity, 90);
-	const tone: Tone = st.tone === "stalled" ? "stalled" : b === "stopped" ? (st.tone === "failed" ? "failed" : "done") : b;
-	// A state that changes while the row is on screen plays once: the mark pops in, the word rises.
-	const toneChanged = useChanges(tone);
-	const wordChanged = useChanges(st.text);
 	return (
 		<li class={`ag-row pick-row${bulk.sel.keys.has(rowKey(r)) ? " picked" : ""}`} data-motion-key={rowKey(r)}>
 			<PickBox bulk={bulk} order={order} k={rowKey(r)} label={subtitle(r)} />
@@ -1014,14 +1001,9 @@ function AgentRow({ dine, bulk, leaving, order, r, onOpen }: { dine: Dine; bulk:
 				</span>
 				<ListVitals usage={dine.states.get(r.machine.id)?.usage} workspace={r.workspace} />
 				<span class="c-status">
-					<span class={`ag-state ${st.tone === "failed" || st.tone === "stalled" ? st.tone : b}`}>
-						<Glyph tone={tone} changed={toneChanged} />
-						<span key={wordChanged} class={wordChanged ? "m-swap" : undefined}>
-							{st.text}
-						</span>
-					</span>
+					<AgentState r={r} />
 				</span>
-				<Elapsed since={r.agent.since} label={st.text} />
+				<Elapsed since={r.agent.since} label={status(r).text} />
 			</button>
 			<CardActions dine={dine} r={r} leaving={leaving} onOpen={(agent) => onOpen({ ...r, sandbox: undefined, agent: { ...r.agent, id: agent } })} />
 		</li>

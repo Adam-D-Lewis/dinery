@@ -420,10 +420,12 @@ async function generic() {
 		while (clip && clip !== document.body) {
 			const cs = getComputedStyle(clip);
 			if (cs.textOverflow === "ellipsis" || cs.webkitLineClamp !== "none") ellipsis = true;
-			if (/hidden|clip/.test(cs.overflowX) || /hidden|clip/.test(cs.overflowY)) break;
+			if (/hidden|clip|auto|scroll/.test(cs.overflowX) || /hidden|clip|auto|scroll/.test(cs.overflowY)) break;
 			clip = clip.parentElement;
 		}
-		if (ellipsis || !clip || clip === document.body || seen.has(clip) || clip.clientWidth <= 1 || clip.clientHeight <= 1) continue;
+		// A pane that scrolls shows part of what it holds by design (a conversation, a long list).
+		const scrolls = clip && clip !== document.body && /auto|scroll/.test(getComputedStyle(clip).overflowY);
+		if (ellipsis || scrolls || !clip || clip === document.body || seen.has(clip) || clip.clientWidth <= 1 || clip.clientHeight <= 1) continue;
 		const c = clip.getBoundingClientRect();
 		const range = document.createRange();
 		range.selectNodeContents(n);
@@ -516,7 +518,11 @@ for (const v of variants) {
 		const drove = s.drive ? await s.drive(page) : [];
 		const found = await page.evaluate(faults, { bar: !!s.bar, full: !!s.full, foot: !!s.foot });
 		// The checks of bars over the page's top start from its top.
-		if (s.foot) await page.evaluate(() => scrollTo({ top: 0, behavior: "instant" }));
+		if (s.foot)
+			await page.evaluate(() => {
+				scrollTo({ top: 0, behavior: "instant" });
+				for (const e of document.querySelectorAll("*")) if (/auto|scroll/.test(getComputedStyle(e).overflowY)) e.scrollTop = 0;
+			});
 		const bad = [...drove, ...found, ...(await page.evaluate(generic)), ...(s.check ? await page.evaluate(s.check) : [])];
 		await page.screenshot({ path: `${out}/${v.name}-${s.name}.png` });
 		for (const b of bad) failures.push(`${v.name} ${s.name}: ${b}`);
