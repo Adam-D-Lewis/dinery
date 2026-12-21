@@ -562,32 +562,81 @@ fn tar_entries(
     budget: &mut Budget,
 ) -> anyhow::Result<()> {
     let mut block = [0u8; 512];
+    // The size a pax header gave the next entry (git's for files past
+    // 8 GiB, whose tar header then says 0).
+    let mut pax_size: Option<u64> = None;
     loop {
         if tar.read_exact(&mut block).is_err() {
             anyhow::bail!("the archive ended early");
         }
         if block.iter().all(|b| *b == 0) {
-            // The end: drain the rest so git exits cleanly.
-            std::io::copy(&mut std::io::Read::take(tar, 1 << 20), &mut std::io::sink())?;
+            // The end: only zero padding may follow, read to its end so git
+            // exits.
+            let mut rest = Vec::new();
+            std::io::Read::read_to_end(&mut std::io::Read::take(tar, 1 << 20), &mut rest)?;
+            anyhow::ensure!(
+                rest.len() < 1 << 20 && rest.iter().all(|b| *b == 0),
+                "the archive goes on after its end"
+            );
             return Ok(());
         }
-        let size = tar_size(&block)?;
+        let size = match pax_size.take() {
+            Some(s) => s,
+            None => tar_size(&block)?,
+        };
         let mut left = size.div_ceil(512) * 512;
         budget.take(512 + left)?;
         out.write_all(&block)?;
+        let kind = block[156];
+        let mut record = Vec::new();
         let mut buf = vec![0u8; 64 * 1024];
         while left > 0 {
             let n = (left as usize).min(buf.len());
             tar.read_exact(&mut buf[..n])?;
             out.write_all(&buf[..n])?;
+            if matches!(kind, b'x' | b'g') && record.len() < 64 * 1024 {
+                record.extend_from_slice(&buf[..n]);
+            }
             left -= n as u64;
         }
+        if matches!(kind, b'x' | b'g') {
+            let record = &record[..(size as usize).min(record.len())];
+            if let Some(s) = pax_record_size(record)? {
+                // A global one would size every entry after it: never git's.
+                anyhow::ensure!(kind == b'x', "a global pax header with a size");
+                pax_size = Some(s);
+            }
+        }
     }
+}
+
+/// The `size` a pax header's records give, if any.
+fn pax_record_size(records: &[u8]) -> anyhow::Result<Option<u64>> {
+    let text = String::from_utf8_lossy(records);
+    let mut size = None;
+    for line in text.split_terminator('\n') {
+        // "<length> <key>=<value>"
+        let Some((_, kv)) = line.split_once(' ') else {
+            continue;
+        };
+        if let Some(v) = kv.strip_prefix("size=") {
+            size = Some(
+                v.parse::<u64>()
+                    .map_err(|_| anyhow::anyhow!("an archive entry with an unreadable size"))?,
+            );
+        }
+    }
+    Ok(size)
 }
 
 /// The size field of a tar header: octal, as git writes it.
 fn tar_size(header: &[u8; 512]) -> anyhow::Result<u64> {
     let field = &header[124..136];
+    // Base 256 (GNU's for big sizes): git writes pax headers instead.
+    anyhow::ensure!(
+        field[0] & 0x80 == 0,
+        "an archive entry with a size git never writes"
+    );
     let digits: String = field
         .iter()
         .take_while(|b| **b != 0 && **b != b' ')
@@ -607,4 +656,59 @@ const KEEP_ON_RECLAIM: usize = 10;
 fn prune(repo: &Path) -> anyhow::Result<()> {
     git(repo, &["reflog", "expire", "--expire=now", "--all"])?;
     git(repo, &["-c", "gc.auto=0", "gc", "-q", "--prune=now"]).map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header(name: &str, kind: u8, size: u64) -> [u8; 512] {
+        let mut h = [0u8; 512];
+        h[..name.len()].copy_from_slice(name.as_bytes());
+        h[124..135].copy_from_slice(format!("{size:011o}").as_bytes());
+        h[156] = kind;
+        h
+    }
+
+    fn pad(data: &[u8]) -> Vec<u8> {
+        let mut v = data.to_vec();
+        v.resize(data.len().div_ceil(512) * 512, 0);
+        v
+    }
+
+    // Found by the independent review of ISO-F3: git gives a file over
+    // 8 GiB its size in a pax header and 0 in the tar header. Read as 0,
+    // the file's zeros looked like the end, the budget was skipped and git
+    // was left blocked on its pipe. The pax size is the entry's size.
+    #[test]
+    fn a_pax_size_is_the_entrys_size_and_counts_against_the_budget() {
+        let data = vec![0u8; 4096];
+        let record = "16 size=4096\n";
+        let mut tar = Vec::new();
+        tar.extend(header("pax", b'x', record.len() as u64));
+        tar.extend(pad(record.as_bytes()));
+        tar.extend(header("big", b'0', 0));
+        tar.extend(pad(&data));
+        tar.extend([0u8; 1024]);
+        let mut out = Vec::new();
+        let mut budget = Budget {
+            left: 1 << 20,
+            max: 1 << 20,
+        };
+        tar_entries(&mut &tar[..], &mut out, &mut budget).unwrap();
+        assert_eq!(
+            out.len(),
+            tar.len() - 1024,
+            "every entry, the file's data included"
+        );
+        let mut small = Budget {
+            left: 2048,
+            max: 2048,
+        };
+        assert!(tar_entries(&mut &tar[..], &mut Vec::new(), &mut small).is_err());
+        // Anything after the end but padding is refused, not drained.
+        let mut more = tar.clone();
+        more.extend(header("late", b'0', 0));
+        assert!(tar_entries(&mut &more[..], &mut Vec::new(), &mut budget).is_err());
+    }
 }
