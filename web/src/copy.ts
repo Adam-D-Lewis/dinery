@@ -97,20 +97,51 @@ export function saveAgentClipboard(store: Store, v: AgentClipboard) {
 	} catch {}
 }
 
-/** How long after the owner's pointer release or key press in a terminal an
- * agent's copy still counts as theirs: a second where the browser cannot say
- * whether the action is live, up to Chrome's activation lifetime where it says so. */
+/** How long after the owner's selection drag in a terminal an agent's copy
+ * still counts as theirs. */
 const OWN_MS = 1000;
-const LIVE_MS = 5000;
 
 /** An agent's clipboard write: copied at once only when it follows the owner's
- * own action in that terminal (`sinceAction` ms ago; the browser's
+ * own selection drag in that terminal (`sinceAction` ms ago; the browser's
  * `activation`, undefined where unknown), otherwise offered behind a Copy
  * chip, or ignored. */
 export function agentCopy(setting: AgentClipboard, sinceAction: number, activation: boolean | undefined): "copy" | "offer" | "ignore" {
 	if (setting === "never") return "ignore";
-	const own = activation !== false && sinceAction <= (activation ? LIVE_MS : OWN_MS);
+	const own = activation !== false && sinceAction <= OWN_MS;
 	return setting === "select" && own ? "copy" : "offer";
+}
+
+/** The least a pointer must move between press and release to be a drag. */
+const DRAG_PX = 4;
+
+/** What in a terminal counts as the owner asking to copy: a pointer drag, the
+ * gesture that selects text (an agent such as Claude Code then copies its own
+ * selection with OSC 52). A key press (typing to the agent, Enter) or a plain
+ * click (focusing the terminal) never does, and a key press ends what a drag
+ * allowed. */
+export class CopyGesture {
+	private down: { x: number; y: number } | undefined;
+	private at = -Infinity;
+
+	pointerDown(x: number, y: number) {
+		this.down = { x, y };
+	}
+
+	/** A release at `now` (ms) after a press. */
+	pointerUp(x: number, y: number, now: number) {
+		const d = this.down;
+		this.down = undefined;
+		if (d && Math.hypot(x - d.x, y - d.y) >= DRAG_PX) this.at = now;
+	}
+
+	keyDown() {
+		this.at = -Infinity;
+	}
+
+	/** Ms since the last drag, at `now`. */
+	since(now: number): number {
+		return now - this.at;
+	}
 }
 
 interface LineLike {

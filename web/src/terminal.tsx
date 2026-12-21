@@ -21,7 +21,7 @@ import { oomHint } from "./resize-view";
 import type { Term } from "./transport";
 import { deviceStore, themes } from "./theme";
 import { fitSize, fontFaces, fontStack, loadFaces, measureAdvance, resetSize, SIZE, sizeKey, stepSize, terminalTypes, typeApplier } from "./terminal-type";
-import { agentCopy, copy, isCopyKey, parseOsc52, savedAgentClipboard, screenText } from "./copy";
+import { agentCopy, copy, CopyGesture, isCopyKey, parseOsc52, savedAgentClipboard, screenText } from "./copy";
 import { isJumpKey, mayTakeFocus } from "./terminal-focus";
 import { attachTouchScroll } from "./touch-scroll";
 import { attachTermTouch, type SelBox, type TermTouch } from "./term-touch-view";
@@ -468,17 +468,20 @@ export function TerminalView({ dine, row, onBack, onSettings, onBrowser, onChang
 			void copyAndSay(xterm.getSelection());
 			return false;
 		});
-		// An agent copying to the clipboard (OSC 52): copied at once when it follows the owner's own
-		// pointer release or key press here (Claude Code copies its selection so), else offered on a chip.
+		// An agent copying to the clipboard (OSC 52): copied at once only when it follows the owner's own
+		// selection drag here (Claude Code copies its selection so), else offered on a chip. A key press never counts.
 		const hostEl = host.current!;
-		let actedAt = -Infinity;
-		const onAct = () => void (actedAt = performance.now());
-		hostEl.addEventListener("pointerup", onAct, true);
-		hostEl.addEventListener("keydown", onAct, true);
+		const gesture = new CopyGesture();
+		const onPress = (e: PointerEvent) => gesture.pointerDown(e.clientX, e.clientY);
+		const onRelease = (e: PointerEvent) => gesture.pointerUp(e.clientX, e.clientY, performance.now());
+		const onKey = () => gesture.keyDown();
+		hostEl.addEventListener("pointerdown", onPress, true);
+		hostEl.addEventListener("pointerup", onRelease, true);
+		hostEl.addEventListener("keydown", onKey, true);
 		const osc = xterm.parser.registerOscHandler(52, (data) => {
 			const text = parseOsc52(data);
 			if (!text) return true;
-			const how = agentCopy(savedAgentClipboard(deviceStore), performance.now() - actedAt, navigator.userActivation?.isActive);
+			const how = agentCopy(savedAgentClipboard(deviceStore), gesture.since(performance.now()), navigator.userActivation?.isActive);
 			// A browser that refuses the write after all gets the chip instead.
 			if (how === "copy") void copy(text).then((ok) => (ok ? toast("Copied") : setOffer(text)));
 			else if (how === "offer") setOffer(text);
@@ -664,8 +667,9 @@ export function TerminalView({ dine, row, onBack, onSettings, onBrowser, onChang
 			unTheme();
 			unType();
 			osc.dispose();
-			hostEl.removeEventListener("pointerup", onAct, true);
-			hostEl.removeEventListener("keydown", onAct, true);
+			hostEl.removeEventListener("pointerdown", onPress, true);
+			hostEl.removeEventListener("pointerup", onRelease, true);
+			hostEl.removeEventListener("keydown", onKey, true);
 			hostEl.removeEventListener("mousedown", onDown, true);
 			hostEl.removeEventListener("mouseup", onUp);
 			hostEl.removeEventListener("contextmenu", onMenu);

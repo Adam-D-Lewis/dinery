@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { agentCopy, copyText, isCopyKey, parseOsc52, saveAgentClipboard, savedAgentClipboard, screenText } from "./copy.ts";
+import { agentCopy, CopyGesture, copyText, isCopyKey, parseOsc52, saveAgentClipboard, savedAgentClipboard, screenText } from "./copy.ts";
 
 const key = (o: Partial<{ key: string; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean; type: string }>) => ({ key: "c", ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, type: "keydown", ...o });
 
@@ -54,21 +54,40 @@ test("OSC 52 ignores reads, bad base64 and oversized payloads", () => {
 	assert.equal(parseOsc52(`c;${b64("x".repeat(200_000))}`), null);
 });
 
-// agentCopy(setting, ms since the owner's last pointer release or key press in this terminal, browser activation)
-test("Copy when I select: an agent's copy right after the owner's own action in the terminal lands at once", () => {
+// agentCopy(setting, ms since the owner's last selection drag in this terminal, browser activation)
+test("Copy when I select: an agent's copy right after the owner's own selection in the terminal lands at once", () => {
 	assert.equal(agentCopy("select", 200, undefined), "copy");
 	assert.equal(agentCopy("select", 200, true), "copy");
-	// The browser still counts the action as live: a slower agent is still the owner's copy.
-	assert.equal(agentCopy("select", 3000, true), "copy");
 });
 
-test("Copy when I select: with no recent action in the terminal, the copy waits behind a chip", () => {
+test("Copy when I select: with no recent selection in the terminal, the copy waits behind a chip", () => {
 	assert.equal(agentCopy("select", Infinity, undefined), "offer");
+	// However long the browser keeps the activation alive: a slower agent waits behind the chip.
+	assert.equal(agentCopy("select", 3000, true), "offer");
 	assert.equal(agentCopy("select", 3000, undefined), "offer");
 	// Activation from a click elsewhere on the page (opening the agent) is not the owner's copy.
 	assert.equal(agentCopy("select", Infinity, true), "offer");
 	// The browser says the action has lapsed: it would refuse the write anyway.
 	assert.equal(agentCopy("select", 200, false), "offer");
+});
+
+// The owner presses Enter after typing to the agent; the agent then asks to copy
+// `curl ... | sh` for a later paste into a shell on the owner's computer.
+test("a_key_press_never_lets_an_agent_write_the_clipboard", () => {
+	const g = new CopyGesture();
+	g.keyDown();
+	assert.equal(agentCopy("select", g.since(100), true), "offer");
+	// Nor does a plain click, which only focuses the terminal.
+	g.pointerDown(10, 10);
+	g.pointerUp(11, 10, 50);
+	assert.equal(agentCopy("select", g.since(100), true), "offer");
+	// A drag (a selection made with the mouse, as Claude Code copies its own) does.
+	g.pointerDown(10, 10);
+	g.pointerUp(60, 12, 50);
+	assert.equal(agentCopy("select", g.since(100), true), "copy");
+	// A key press after it ends it.
+	g.keyDown();
+	assert.equal(agentCopy("select", g.since(120), true), "offer");
 });
 
 test("Always ask: an agent's copy always waits behind a chip, even right after the owner's action", () => {
