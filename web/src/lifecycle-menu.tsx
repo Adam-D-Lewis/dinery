@@ -18,11 +18,23 @@ const ICON: Record<Op, typeof Icon.stop> = { stop_agent: Icon.stop, stop: Icon.p
 const DONE: Record<Op, string> = { stop_agent: "Stopped the agent", stop: "Stopped the sandbox", pause: "Paused the sandbox", start: "Starting", remove: "Deleted", remove_agent: "Deleted the agent" };
 const FAILED: Record<Op, string> = { stop_agent: "The agent did not stop", stop: "The sandbox did not stop", pause: "The sandbox did not pause", start: "The sandbox did not start", remove: "The sandbox was not deleted", remove_agent: "The agent was not deleted" };
 
+/** Sandboxes not deleted because their transcript could not be stored: their More menu then offers to delete them
+ * without it (docs/design/transcripts.md). */
+const unkept = new Set<string>();
+const unkeptKey = (row: Row) => `${row.machine.id}:${row.workspace.id}`;
+
+/** Whether a machine refused a delete only because the sandbox's transcript could not be stored. */
+export const transcriptRefused = (error: string) => /transcript could not be stored/.test(error);
+
 /** Runs an action and says how it went; a deleted sandbox sends the user back to the list. */
 export async function act(dine: Dine, row: Row, op: Op, onDeleted: () => void) {
 	const r = await dine.act(row, op);
 	const shell = isShell(row.agent.harness);
 	const closing = op === "stop_agent" && shell;
+	if (!r.ok && op === "remove" && transcriptRefused(r.error)) {
+		unkept.add(unkeptKey(row));
+		return toast("The sandbox was not deleted: its transcript could not be stored. Its menu now offers Delete without transcript.", "bad");
+	}
 	if (!r.ok) return toast(`${closing ? "The shell did not close" : FAILED[op]}. ${inPlainWords(r.error, row.machine.name)}`, "bad");
 	if (op === "remove" || op === "remove_agent") onDeleted();
 	toast(op === "remove" ? `Deleted ${title(row)}` : closing ? "Closed the shell" : op === "remove_agent" && shell ? "Deleted the shell" : DONE[op]);
@@ -62,7 +74,41 @@ export function LifecycleItems({ dine, row, onDeleted }: { dine: Dine; row: Row;
 			{choicesOf(dine, row).map((c) => (
 				<Item key={c.op} c={c} dine={dine} row={row} onDeleted={onDeleted} />
 			))}
+			{unkept.has(unkeptKey(row)) && <ForceDelete dine={dine} row={row} onDeleted={onDeleted} />}
 		</>
+	);
+}
+
+/** Deletes the sandbox although its last transcript capture failed: what earlier captures kept stays. */
+function ForceDelete({ dine, row, onDeleted }: { dine: Dine; row: Row; onDeleted: () => void }) {
+	const [armed, setArmed] = useArmed(9000);
+	const go = async () => {
+		const r = await dine.request(row.machine, { op: "remove", workspace: row.workspace.id, force: true }).catch((e: unknown) => ({ result: "error" as const, message: e instanceof Error ? e.message : String(e) }));
+		if (r.result === "error") return toast(`${FAILED.remove}. ${inPlainWords(r.message, row.machine.name)}`, "bad");
+		unkept.delete(unkeptKey(row));
+		onDeleted();
+		toast(`Deleted ${title(row)} without a last transcript`);
+	};
+	return (
+		<button
+			role="menuitem"
+			class={`lc-item lc-danger${armed ? " armed lossy" : ""}`}
+			onBlur={() => setArmed(false)}
+			onClick={(e) => {
+				if (!armed) {
+					e.stopPropagation();
+					return setArmed(true);
+				}
+				setArmed(false);
+				void go();
+			}}
+		>
+			<Icon.trash size={16} />
+			<span>
+				{armed ? "Delete without transcript?" : "Delete without transcript"}
+				{armed && <small>What earlier captures kept stays; what the agent did since is lost.</small>}
+			</span>
+		</button>
 	);
 }
 

@@ -31,6 +31,7 @@ import { useMe } from "./use-me";
 import { DefRunPage, RunPage } from "./run-page";
 import { WorkflowEditPage, WorkflowPage, WorkflowsPage, WorkflowStart } from "./workflows";
 import { ArtifactPage, ArtifactsPage } from "./artifact-page";
+import { TranscriptPage, TranscriptsPage } from "./transcript-page";
 import { useArtifacts } from "./artifacts-store";
 import { CallPage, CallsPage } from "./calls-page";
 import { ChatPage } from "./chat-page";
@@ -99,6 +100,7 @@ const SIDE_ICON: Record<SideSectionId, JSX.Element> = {
 	agents: <Icon.bot />,
 	workflows: <Icon.workflow />,
 	artifacts: <Icon.file />,
+	transcripts: <Icon.transcript />,
 	schedules: <Icon.clock />,
 	hosts: <Icon.server />,
 	network: <Icon.network />,
@@ -110,6 +112,7 @@ const SECTION_VIEW: Record<Exclude<SideSectionId, "agents" | "schedules">, View>
 	chat: { name: "chat" },
 	workflows: { name: "workflows" },
 	artifacts: { name: "artifacts" },
+	transcripts: { name: "transcripts" },
 	hosts: { name: "hosts" },
 	network: { name: "network" },
 	github: { name: "github", list: "needs" },
@@ -329,6 +332,8 @@ function App({ dine }: { dine: Dine }) {
 	if (view.name === "workflows") return inShell({ kind: "none" }, <WorkflowsPage dine={dine} />);
 	if (view.name === "artifacts") return inShell({ kind: "none" }, <ArtifactsPage dine={dine} />);
 	if (view.name === "artifact") return inShell({ kind: "none" }, <ArtifactPage key={view.id} dine={dine} id={view.id} />);
+	if (view.name === "transcripts") return inShell({ kind: "none" }, <TranscriptsPage dine={dine} />);
+	if (view.name === "transcript") return inShell({ kind: "none" }, <TranscriptPage key={view.workspace} dine={dine} workspace={view.workspace} />);
 	if (view.name === "calls") return inShell({ kind: "none" }, <CallsPage dine={dine} />);
 	if (view.name === "call") return inShell({ kind: "none" }, <CallPage key={view.id} dine={dine} id={view.id} />);
 	if (view.name === "network") return inShell({ kind: "none" }, <NetworkPage dine={dine} />);

@@ -6,7 +6,7 @@ import { FIRST_SECTION, sectionOf, type SectionId } from "./settings-sections.ts
 import { ghList, type View } from "./view.ts";
 
 /** What a segment's icon shows: a kind of page, or a Settings section. */
-export type CrumbIcon = "list" | "needs" | "profile" | "host" | "repo" | "hosts" | "repos" | "agent" | "new" | "schedules" | "schedule" | "run" | "edit" | "settings" | "changes" | "file" | "browser" | "sandbox" | "github" | "pull" | "workflows" | "workflow" | "artifacts" | "artifact" | "calls" | "call" | "chat" | "network" | "device" | SectionId;
+export type CrumbIcon = "list" | "needs" | "profile" | "host" | "repo" | "hosts" | "repos" | "agent" | "new" | "schedules" | "schedule" | "run" | "edit" | "settings" | "changes" | "file" | "browser" | "sandbox" | "github" | "pull" | "workflows" | "workflow" | "artifacts" | "artifact" | "transcripts" | "transcript" | "calls" | "call" | "chat" | "network" | "device" | SectionId;
 
 export interface Crumb {
 	label: string;
@@ -89,6 +89,11 @@ export function trail(r: Route, n: Names): [Crumb, ...Crumb[]] {
 		case "artifact": {
 			const list = c("Artifacts", "artifacts", at({ name: "artifacts" }));
 			return v.name === "artifacts" ? [list] : [list, c(n.artifact(v.id) ?? "Document", "artifact", at(v))];
+		}
+		case "transcripts":
+		case "transcript": {
+			const list = c("Transcripts", "transcripts", at({ name: "transcripts" }));
+			return v.name === "transcripts" ? [list] : [list, c(v.workspace, "transcript", at(v))];
 		}
 		case "calls":
 		case "call": {

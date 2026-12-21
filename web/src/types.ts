@@ -326,7 +326,7 @@ export type Request =
 	| { op: "stop"; workspace: string }
 	| { op: "start"; workspace: string }
 	| { op: "pause"; workspace: string }
-	| { op: "remove"; workspace: string }
+	| { op: "remove"; workspace: string; force?: boolean }
 	| { op: "stop_agent"; agent: string }
 	| { op: "remove_agent"; agent: string }
 	| { op: "fleet" }
@@ -404,6 +404,10 @@ export type Request =
 	| { op: "artifact_get"; id: string }
 		| { op: "artifact_read"; id: string; path?: string; offset: number; version?: string }
 	| { op: "artifact_delete"; id: string }
+	| { op: "transcript_list"; query?: string }
+	| { op: "transcript_get"; workspace: string }
+	| { op: "transcript_read"; workspace: string; name: string; offset: number }
+	| { op: "transcript_delete"; workspace: string }
 	| { op: "call_list" }
 	| { op: "call_decide"; id: string; approve: boolean }
 	| { op: "call_hang_up"; id: string }
@@ -527,6 +531,9 @@ export type Response =
 	| { result: "ssh_uses"; uses: SshUse[] }
 	| { result: "agent_defs"; defs: AgentDef[]; warnings: Record<string, Warning[]>; runs: Run[] }
 	| { result: "artifacts"; artifacts: Artifact[] }
+	| { result: "transcripts"; transcripts: Transcript[] }
+	| { result: "transcript"; transcript: Transcript }
+	| { result: "transcript_bytes"; data: string; size: number }
 	| { result: "calls"; calls: Call[]; settings?: CallSettings }
 	| { result: "call"; call: Call }
 	| { result: "chat"; items: ChatItem[]; rev: number; orchestrator?: Orchestrator }
@@ -566,6 +573,51 @@ export interface ProfileUse {
 	started_ms: number;
 	ended_ms?: number;
 	saved: boolean;
+}
+
+/** A workspace's conversation, kept on the control plane after its sandbox is deleted (dine_proto::transcripts::Transcript). */
+export interface Transcript {
+	meta: TranscriptMeta;
+	created_ms: number;
+	updated_ms: number;
+	deleted_ms?: number;
+	logs: { name: string; size: number }[];
+}
+
+export interface TranscriptMeta {
+	workspace: string;
+	name: string;
+	owner?: string;
+	machine: string;
+	machine_name: string;
+	projects: { name: string; repo?: string; branch?: string }[];
+	/** The names of the credentials it held, never their values. */
+	credentials: string[];
+	agents: TranscriptAgent[];
+	artifacts: { id: string; title: string }[];
+	not_kept?: string[];
+}
+
+export interface TranscriptAgent {
+	index: number;
+	/** claude, codex, a preset's id, or command. */
+	harness: string;
+	title: string;
+	prompt?: string;
+	started_by?: string;
+	session_id?: string;
+	messages: AgentMessage[];
+	final_report?: string;
+	no_log?: boolean;
+}
+
+/** One entry of an agent's chat (dine_proto::transcripts::Entry). */
+export interface ChatEntry {
+	at?: number;
+	role: "user" | "assistant" | "system";
+	kind: "text" | "thinking" | "tool" | "result";
+	text: string;
+	tool?: string;
 }
 
 /** A document an agent published (dine_proto::artifacts::Artifact). */

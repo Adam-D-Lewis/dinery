@@ -65,6 +65,7 @@ export const SOURCES: Record<SideSectionId | "pages" | "settings", (s: Sources) 
 		{ key: "workflows", group: "Go to", label: "Workflows", sub: "Saved agents you start again", icon: "layers", to: { view: { name: "workflows" } } },
 		{ key: "workflow-new", group: "Go to", label: "New workflow", sub: "Save an agent to start again", icon: "plus", to: { view: { name: "workflow-new" } } },
 		{ key: "artifacts", group: "Go to", label: "Artifacts", sub: "Reports and pages your agents published", icon: "file", to: { view: { name: "artifacts" } } },
+		{ key: "transcripts", group: "Go to", label: "Transcripts", sub: "Agents' conversations, kept after their sandboxes are deleted", icon: "transcript", to: { view: { name: "transcripts" } } },
 		{ key: "calls", group: "Go to", label: "Calls", sub: "Phone calls your agents asked for, to approve and follow", icon: "phone", to: { view: { name: "calls" } } },
 		{ key: "network", group: "Go to", label: "Network", sub: "Which sandbox called which host, on every machine", terms: ["egress", "audit", "blocked", "hosts"], icon: "network", to: { view: { name: "network" } } },
 		{ key: "schedules", group: "Go to", label: "Schedules", sub: "Work that starts at a time or on a repeat", icon: "clock", to: { view: { name: "schedules" } } },
@@ -81,6 +82,7 @@ export const SOURCES: Record<SideSectionId | "pages" | "settings", (s: Sources) 
 	workflows: ({ workflows }) => workflows.map((d) => ({ key: `workflow:${d.id}`, group: "Workflows", label: d.name, sub: d.description || "Workflow", terms: [d.id, d.prompt], icon: "layers", to: { view: { name: "workflow", id: d.id } }, ...(isBare(d) ? { bare: true } : {}) })),
 	// The Network page itself is among the pages; it has nothing of its own to list.
 	network: () => [],
+	transcripts: () => [],
 	hosts: ({ machines }) => machines.map((m) => ({ key: `host:${m.machine.id}`, group: "Hosts", label: m.machine.name, sub: `Host, ${m.link}`, terms: [m.machine.id], icon: "server", to: { nav: { kind: "host" as const, id: m.machine.id } } })),
 	github: ({ github }) => [
 		...GH_LISTS.map((l) => ({ key: `gh:${l.list}`, group: "GitHub", label: l.label, sub: "GitHub", terms: ["github", "pull requests"], icon: "github", to: { view: { name: "github" as const, list: l.list } } })),

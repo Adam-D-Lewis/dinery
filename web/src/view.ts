@@ -37,6 +37,9 @@ export type View =
 	| { name: "profile" }
 	| { name: "artifacts" }
 	| { name: "artifact"; id: string }
+	/** Agents' conversations, kept after their sandboxes are deleted (docs/design/transcripts.md). */
+	| { name: "transcripts" }
+	| { name: "transcript"; workspace: string }
 	| { name: "calls" }
 	/** The chat with the person's orchestrator agent (docs/design/orchestrator.md). */
 	| { name: "chat" }
@@ -65,6 +68,8 @@ export function savedView(state: unknown, how: string | undefined): View {
 	if ((v.name === "schedule-run" || v.name === "workflow-run") && typeof v.id === "string" && typeof v.run === "string") return { name: v.name, id: v.id, run: v.run };
 	if (v.name === "workflows" || v.name === "workflow-new" || v.name === "artifacts" || v.name === "calls" || v.name === "chat" || v.name === "network" || v.name === "hosts") return { name: v.name };
 	if ((v.name === "artifact" || v.name === "call") && typeof v.id === "string") return { name: v.name, id: v.id };
+	if (v.name === "transcripts") return { name: v.name };
+	if (v.name === "transcript" && typeof v.workspace === "string") return { name: v.name, workspace: v.workspace };
 	if ((v.name === "workflow" || v.name === "workflow-edit" || v.name === "workflow-runs") && typeof v.id === "string") return { name: v.name, id: v.id };
 	if (v.name === "config") return configView(v.section, v.machine, v.file, v.off, v.channel) ?? { name: "list" };
 	if (v.name === "new" || v.name === "list" || v.name === "profile") return { name: v.name };

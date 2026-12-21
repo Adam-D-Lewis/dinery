@@ -11,6 +11,7 @@ export const SIDE_GROUPS = [
 			{ id: "agents", title: "Agents" },
 			{ id: "workflows", title: "Workflows" },
 			{ id: "artifacts", title: "Artifacts" },
+			{ id: "transcripts", title: "Transcripts" },
 			{ id: "schedules", title: "Schedules" },
 		],
 	},
@@ -35,6 +36,7 @@ export function sectionOf(view: View, onHost: boolean): SideSectionId | null {
 	if (view.name === "list" || view.name === "agent" || view.name === "settings" || view.name === "changes" || view.name === "browser") return "agents";
 	if (view.name.startsWith("workflow")) return "workflows";
 	if (view.name === "artifacts" || view.name === "artifact") return "artifacts";
+	if (view.name === "transcripts" || view.name === "transcript") return "transcripts";
 	if (view.name === "github" || view.name === "github-pr") return "github";
 	if (view.name.startsWith("schedule")) return "schedules";
 	return null;

@@ -44,6 +44,8 @@ const ICON: Record<CrumbIcon, (p: { size?: number }) => JSX.Element> = {
 	workflow: Icon.layers,
 	artifacts: Icon.file,
 	artifact: Icon.file,
+	transcripts: Icon.transcript,
+	transcript: Icon.transcript,
 	calls: Icon.phone,
 	call: Icon.phone,
 	chat: Icon.comment,

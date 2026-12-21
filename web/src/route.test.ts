@@ -30,6 +30,8 @@ const cases: [string, Route][] = [
 	["/profile", { ...home, view: { name: "profile" } }],
 	["/artifacts", { ...home, view: { name: "artifacts" } }],
 	["/artifacts/0123456789abcdef", { ...home, view: { name: "artifact", id: "0123456789abcdef" } }],
+	["/transcripts", { ...home, view: { name: "transcripts" } }],
+	["/transcripts/k3x9ab2q", { ...home, view: { name: "transcript", workspace: "k3x9ab2q" } }],
 	["/chat", { ...home, view: { name: "chat" } }],
 	["/calls", { ...home, view: { name: "calls" } }],
 	["/calls/0123456789abcdef", { ...home, view: { name: "call", id: "0123456789abcdef" } }],
@@ -63,7 +65,7 @@ test("every address parses to its view and formats back to itself", () => {
 });
 
 test("addresses the app does not know open the home page", () => {
-	for (const [p, s] of [["/nope", ""], ["/settings/nope", ""], ["/settings/agent/x", ""], ["/profile/x", ""], ["/schedules/a/b", ""], ["/schedules/a/delete", ""], ["/schedules/a/runs", ""], ["/schedules/new/runs/r1", ""], ["/schedules/a/runs/r1/x", ""], ["/a/only-one", ""], ["/a/m/a/whatever", ""], ["/github/pr/acme/widget", ""], ["/github/nope", ""], ["/github/prs/x", ""], ["/github/pr/acme/widget/x", ""], ["/github/pr/acme/widget/0", ""], ["/github/pr/a/b/1/2", ""], ["/workflows/a/b", ""], ["/workflows/new/edit", ""], ["/workflows/new/runs/r1", ""], ["/agents/a/runs", ""], ["/artifacts/a/b", ""], ["/calls/a/b", ""], ["/chat/x", ""], ["/network/x", ""], ["/hosts/x", ""], ["/device/x", ""], ["/", "?filter=bogus"]] as const) assert.deepEqual(parseRoute(p, s), home, p + s);
+	for (const [p, s] of [["/nope", ""], ["/settings/nope", ""], ["/settings/agent/x", ""], ["/profile/x", ""], ["/schedules/a/b", ""], ["/schedules/a/delete", ""], ["/schedules/a/runs", ""], ["/schedules/new/runs/r1", ""], ["/schedules/a/runs/r1/x", ""], ["/a/only-one", ""], ["/a/m/a/whatever", ""], ["/github/pr/acme/widget", ""], ["/github/nope", ""], ["/github/prs/x", ""], ["/github/pr/acme/widget/x", ""], ["/github/pr/acme/widget/0", ""], ["/github/pr/a/b/1/2", ""], ["/workflows/a/b", ""], ["/workflows/new/edit", ""], ["/workflows/new/runs/r1", ""], ["/agents/a/runs", ""], ["/artifacts/a/b", ""], ["/transcripts/a/b", ""], ["/calls/a/b", ""], ["/chat/x", ""], ["/network/x", ""], ["/hosts/x", ""], ["/device/x", ""], ["/", "?filter=bogus"]] as const) assert.deepEqual(parseRoute(p, s), home, p + s);
 });
 
 test("the person's Profile and the Settings sections are different screens", () => {
