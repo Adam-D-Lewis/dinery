@@ -6,8 +6,6 @@ use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 
 pub const CODE_TTL: Duration = Duration::from_secs(10 * 60);
-/// Wrong guesses before every open code is thrown away.
-pub const BURN_AFTER: u32 = 5;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PairError {
@@ -23,7 +21,6 @@ struct Pending {
 #[derive(Default)]
 pub struct Pairings {
     pending: Vec<Pending>,
-    failures: u32,
 }
 
 impl Pairings {
@@ -33,8 +30,6 @@ impl Pairings {
         getrandom::fill(&mut b).expect("OS random source");
         let code = data_encoding::BASE32_NOPAD.encode(&b).to_ascii_lowercase();
         self.pending.retain(|p| p.expires > now);
-        // Wrong guesses count against the codes that were open when they happened.
-        self.failures = 0;
         self.pending.push(Pending {
             hash: hash(&code),
             expires: now + CODE_TTL,
@@ -57,14 +52,10 @@ impl Pairings {
                 self.pending.remove(i);
                 Ok(())
             }
-            None => {
-                self.failures += 1;
-                if self.failures >= BURN_AFTER {
-                    self.pending.clear();
-                    self.failures = 0;
-                }
-                Err(PairError::Invalid)
-            }
+            // 128 random bits cannot be guessed, so a wrong code spoils
+            // nothing: throwing codes away on wrong ones let anyone who
+            // knows the machine id keep every new machine out.
+            None => Err(PairError::Invalid),
         }
     }
 }

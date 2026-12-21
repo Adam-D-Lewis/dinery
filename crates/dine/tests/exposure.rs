@@ -347,30 +347,16 @@ async fn by_default_dined_listens_on_loopback_only_and_iroh_refuses_strangers() 
     let phone = SecretKey::generate();
     w.d.add_device(&phone, "phone");
     let direct = |key: SecretKey| {
-        let machine = machine.clone();
-        let udp = udp.clone();
+        let (machine, udp) = (machine.clone(), udp.clone());
         async move {
-            let ep = dine::net::client_endpoint_on(
+            request_direct(
                 key,
-                vec!["https://relay.example.invalid./".parse().unwrap()],
+                &machine,
+                &udp,
+                dine::net::CLIENT_ALPN,
+                dine_proto::Request::List,
             )
             .await
-            .unwrap();
-            let id: iroh::EndpointId = machine.id.parse().unwrap();
-            let mut addr = iroh::EndpointAddr::new(id);
-            for p in &udp {
-                addr = addr.with_ip_addr(SocketAddr::new([127, 0, 0, 1].into(), *p));
-            }
-            let r = tokio::time::timeout(Duration::from_secs(20), async {
-                let conn = ep.connect(addr, dine::net::CLIENT_ALPN).await?;
-                let s = dine::net::open_stream(&conn).await?;
-                dine::client::Client::from_stream(s)
-                    .request(&dine_proto::Request::List)
-                    .await
-            })
-            .await;
-            ep.close().await;
-            r
         }
     };
     let member = direct(phone).await;
@@ -411,4 +397,36 @@ async fn the_first_owner_is_named_at_the_machine_never_by_a_header() {
         matches!(&r, Response::Me { email: Some(e), role: Role::Owner } if e == alice),
         "{r:?}"
     );
+}
+
+/// Sends `req` on its own connection, as `key`, straight to the UDP ports
+/// `udp` of `machine` on this host: no relay in between.
+async fn request_direct(
+    key: SecretKey,
+    machine: &dine_proto::MachineInfo,
+    udp: &[u16],
+    alpn: &[u8],
+    req: dine_proto::Request,
+) -> Result<anyhow::Result<dine_proto::Response>, tokio::time::error::Elapsed> {
+    let ep = dine::net::client_endpoint_on(
+        key,
+        vec!["https://relay.example.invalid./".parse().unwrap()],
+    )
+    .await
+    .unwrap();
+    let id: iroh::EndpointId = machine.id.parse().unwrap();
+    let mut addr = iroh::EndpointAddr::new(id);
+    for p in udp {
+        addr = addr.with_ip_addr(SocketAddr::new([127, 0, 0, 1].into(), *p));
+    }
+    let r = tokio::time::timeout(Duration::from_secs(20), async {
+        let conn = ep.connect(addr, alpn).await?;
+        let s = dine::net::open_stream(&conn).await?;
+        let r = dine::client::Client::from_stream(s).request(&req).await;
+        conn.close(0u32.into(), b"done");
+        r
+    })
+    .await;
+    ep.close().await;
+    r
 }

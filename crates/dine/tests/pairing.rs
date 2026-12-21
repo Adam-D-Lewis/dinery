@@ -1,4 +1,4 @@
-use dine::pairing::{BURN_AFTER, CODE_TTL, PairError, Pairings};
+use dine::pairing::{CODE_TTL, PairError, Pairings};
 use std::time::{Duration, Instant};
 
 #[test]
@@ -22,20 +22,20 @@ fn a_code_expires() {
     ));
 }
 
+/// A code is 128 random bits, so guessing cannot find it; wrong guesses,
+/// which anyone who knows a machine id can send, never spoil an open code.
 #[test]
-fn wrong_guesses_burn_every_open_code() {
+fn wrong_guesses_never_spoil_an_open_code() {
     let mut p = Pairings::default();
     let now = Instant::now();
     let code = p.create(now);
-    for _ in 0..BURN_AFTER {
-        assert!(p.redeem("aaaaaaaaaaaaaaaaaaaaaaaaaa", now).is_err());
+    for _ in 0..1000 {
+        assert!(matches!(
+            p.redeem("aaaaaaaaaaaaaaaaaaaaaaaaaa", now),
+            Err(PairError::Invalid)
+        ));
     }
-    assert!(
-        matches!(p.redeem(&code, now), Err(PairError::Invalid)),
-        "the real code burned too"
-    );
-    let fresh = p.create(now);
-    assert!(p.redeem(&fresh, now).is_ok(), "new codes work after a burn");
+    assert!(p.redeem(&code, now).is_ok(), "the owner's code was spoiled");
 }
 
 #[test]
@@ -47,19 +47,4 @@ fn codes_are_unique() {
     assert_ne!(a, b);
     assert!(p.redeem(&b, now).is_ok());
     assert!(p.redeem(&a, now).is_ok());
-}
-
-#[test]
-fn old_wrong_guesses_do_not_burn_a_new_code() {
-    let mut p = Pairings::default();
-    let now = Instant::now();
-    for _ in 0..BURN_AFTER - 1 {
-        let _ = p.redeem("bbbbbbbbbbbbbbbbbbbbbbbbbb", now);
-    }
-    let code = p.create(now);
-    let _ = p.redeem("cccccccccccccccccccccccccc", now);
-    assert!(
-        p.redeem(&code, now).is_ok(),
-        "one typo after a fresh code must not burn it"
-    );
 }

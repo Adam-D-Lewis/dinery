@@ -27,7 +27,7 @@ What they can reach:
 
 - **No open port by default.** `dined` talks to other machines and devices only through iroh (QUIC, end to end encrypted, both ends authenticated by key). It opens a UDP socket on a port the system picks and needs no inbound port forwarded. When no direct path exists, traffic goes through a relay, which forwards packets it cannot decrypt.
 - **Every connection is authenticated before a byte of a request is read.** `dined` maps the remote key to a principal (a machine, a device, a preview key) and refuses anything else. The one exception is the join channel: any key may open it, but only to send one request per connection, at most a few connections at a time, and only a valid invite token admits it. What each principal may do is one function with a test per row; anything not listed is refused.
-- **Invites** (`dine invite`) are single use, expire in 10 minutes, are stored as hashes, and every open code is thrown away after 5 wrong tries.
+- **Invites** (`dine invite`) are single use, expire in 10 minutes, are 128 random bits stored as hashes; a wrong code spoils no open one, so nobody can keep a new machine out by guessing.
 - **The web app** served by `dine app` listens on `127.0.0.1` only.
 - **Optional, off by default:**
   - A self-hosted relay (`dine relay enable`) opens TCP 443, TCP 80, UDP 7842 and TCP 7843 on its host. It admits only keys that are current members of the fleet; the check is answered by `dined` on loopback only and fails closed. See [relay.md](relay.md).
