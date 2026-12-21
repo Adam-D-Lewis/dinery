@@ -140,3 +140,29 @@ fn sandboxes_use_the_hosts_public_name_servers_or_public_ones() {
         vec![Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(8, 8, 8, 8)]
     );
 }
+
+// ISO-9: a gVisor sandbox's writable layer lives in an ext4 image of its
+// disk size, made sparse, so the space is taken only as it is written and
+// never past the size.
+#[test]
+fn a_sandbox_disk_is_an_ext4_image_of_its_size() {
+    let dir = std::env::temp_dir().join(format!(
+        "dine-gvisor-disk-{}-{}",
+        std::process::id(),
+        crate::common::unique()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let img = dir.join("disk.img");
+    dine::gvisor::make_disk_image(&img, 64).unwrap();
+    let meta = std::fs::metadata(&img).unwrap();
+    assert_eq!(meta.len(), 64 << 20, "its size is the disk's");
+    use std::os::unix::fs::MetadataExt;
+    assert!(
+        meta.blocks() * 512 < 32 << 20,
+        "sparse: {} blocks",
+        meta.blocks()
+    );
+    let bytes = std::fs::read(&img).unwrap();
+    assert_eq!(&bytes[1080..1082], &[0x53, 0xef], "an ext2/3/4 superblock");
+    let _ = std::fs::remove_dir_all(&dir);
+}

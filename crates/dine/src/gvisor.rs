@@ -97,6 +97,62 @@ pub struct Gvisor {
     net_plan: Option<Arc<crate::gvisor_net::NetPlan>>,
 }
 
+/// A sandbox's disk image, in its folder.
+const DISK_IMAGE: &str = "disk.img";
+
+/// In a sandbox's folder: its writable layer is a plain folder, not an
+/// image (the base's builder, whose layer becomes part of the base).
+const PLAIN: &str = "plain";
+
+/// A new sandbox's disk, unless its policy says: `DINE_GVISOR_DISK_MIB`,
+/// by default 20 GiB, as a microVM's.
+fn default_disk_mib() -> u32 {
+    std::env::var("DINE_GVISOR_DISK_MIB")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20 * 1024)
+}
+
+fn disk_mib(p: &Policy) -> u32 {
+    p.disk_mib.unwrap_or_else(default_disk_mib)
+}
+
+/// A sparse file of `mib` MiB holding an empty ext4 filesystem: a
+/// sandbox's disk, which takes host space only as it is written and never
+/// more than its size.
+pub fn make_disk_image(path: &Path, mib: u32) -> anyhow::Result<()> {
+    let f = std::fs::File::create(path)?;
+    f.set_len(u64::from(mib) << 20)?;
+    drop(f);
+    // In /sbin, which a user's PATH may leave out.
+    let mkfs = ["/usr/sbin/mkfs.ext4", "/sbin/mkfs.ext4"]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| "mkfs.ext4".into());
+    let out = std::process::Command::new(mkfs)
+        .args([
+            "-q",
+            "-F",
+            "-m",
+            "0",
+            "-E",
+            "lazy_itable_init=1,lazy_journal_init=1",
+        ])
+        .arg(path)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| {
+            anyhow::anyhow!("mkfs.ext4 (e2fsprogs) is needed for gVisor sandboxes: {e}")
+        })?;
+    anyhow::ensure!(
+        out.status.success(),
+        "mkfs.ext4 failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(())
+}
+
 /// Where gVisor sandboxes are kept: `DINE_GVISOR_DIR`, by default
 /// `$XDG_DATA_HOME/dine-gvisor`.
 pub fn store_dir() -> PathBuf {
@@ -207,7 +263,7 @@ impl Gvisor {
     /// cannot be read from: a running sandbox taken as stopped would be
     /// booted again, ending every program in it.
     pub async fn state(&self, name: &str) -> anyhow::Result<VmState> {
-        if !self.dir(name).join("upper").is_dir() {
+        if !self.has_disk(name) {
             return Ok(VmState::Missing);
         }
         #[derive(serde::Deserialize)]
@@ -238,20 +294,82 @@ impl Gvisor {
             "the gVisor base image is not built; run `dine setup`"
         );
         self.new_disk(name, &base_lowers(&base)?)?;
+        make_disk_image(&self.dir(name).join(DISK_IMAGE), disk_mib(policy))?;
         self.boot(name, policy).await
     }
 
+    /// Whether sandbox `name` has a disk: its image, or (made before
+    /// images, or the base's builder) a plain writable folder.
+    fn has_disk(&self, name: &str) -> bool {
+        let dir = self.dir(name);
+        dir.join(DISK_IMAGE).is_file() || dir.join("upper").is_dir() || dir.join(PLAIN).exists()
+    }
+
+    /// The sandbox's folder and lower layers; its writable layer is made
+    /// by the caller (an image, or a plain folder for the base's builder).
     fn new_disk(&self, name: &str, lowers: &[PathBuf]) -> anyhow::Result<()> {
         let dir = self.dir(name);
         anyhow::ensure!(
             !dir.exists(),
             "a gVisor sandbox named {name} already exists"
         );
-        for d in ["upper", "work", "rootfs"] {
-            std::fs::create_dir_all(dir.join(d))?;
-        }
+        std::fs::create_dir_all(dir.join("rootfs"))?;
         let lowers: Vec<String> = lowers.iter().map(|p| p.display().to_string()).collect();
         std::fs::write(dir.join("lower"), lowers.join(":"))?;
+        Ok(())
+    }
+
+    /// Mounts sandbox `name`'s disk image and returns its writable layer
+    /// and overlayfs work folder. A sandbox made before images keeps its
+    /// files: they move into a new image first, once.
+    async fn mount_disk(&self, name: &str) -> anyhow::Result<(PathBuf, PathBuf)> {
+        let dir = self.dir(name);
+        let (img, mnt) = (dir.join(DISK_IMAGE), dir.join("disk"));
+        if !img.is_file() {
+            self.move_into_image(name).await?;
+        }
+        std::fs::create_dir_all(&mnt)?;
+        host(
+            "mount",
+            &["-o", "loop,nosuid,nodev", &path_str(&img), &path_str(&mnt)],
+        )
+        .await?;
+        let (upper, work) = (mnt.join("upper"), mnt.join("work"));
+        std::fs::create_dir_all(&upper)?;
+        std::fs::create_dir_all(&work)?;
+        Ok((upper, work))
+    }
+
+    /// A sandbox made before disk images: its writable folder is copied,
+    /// with its whiteouts, owners and attributes, into an image big enough
+    /// for it and `DINE_GVISOR_DISK_MIB` more, and removed once copied.
+    async fn move_into_image(&self, name: &str) -> anyhow::Result<()> {
+        let dir = self.dir(name);
+        let old = dir.join("upper");
+        anyhow::ensure!(old.is_dir(), "the disk of {name} is gone");
+        let used = crate::disk::used_mib(&old, crate::disk::Budget::default()).unwrap_or(0);
+        let mib = u32::try_from(used)
+            .unwrap_or(u32::MAX)
+            .saturating_add(default_disk_mib());
+        let (img, mnt) = (dir.join(format!("{DISK_IMAGE}.new")), dir.join("disk"));
+        let _ = std::fs::remove_file(&img);
+        make_disk_image(&img, mib)?;
+        std::fs::create_dir_all(&mnt)?;
+        host("mount", &["-o", "loop", &path_str(&img), &path_str(&mnt)]).await?;
+        let copied = Command::new("cp")
+            .arg("-a")
+            .arg(&old)
+            .arg(mnt.join("upper"))
+            .status()
+            .await;
+        let _ = host("umount", &[&path_str(&mnt)]).await;
+        anyhow::ensure!(
+            copied.as_ref().is_ok_and(|s| s.success()),
+            "moving the disk of {name} into an image failed: {copied:?}"
+        );
+        std::fs::rename(&img, dir.join(DISK_IMAGE))?;
+        std::fs::remove_dir_all(&old)?;
+        let _ = std::fs::remove_dir_all(dir.join("work"));
         Ok(())
     }
 
@@ -274,10 +392,7 @@ impl Gvisor {
     }
 
     pub async fn rebuild_in_place(&self, name: &str, policy: &Policy) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            self.dir(name).join("upper").is_dir(),
-            "the disk of {name} is gone"
-        );
+        anyhow::ensure!(self.has_disk(name), "the disk of {name} is gone");
         self.stop(name).await?;
         self.boot(name, policy).await
     }
@@ -289,10 +404,20 @@ impl Gvisor {
         // Clean up what a crash or a host reboot left behind.
         self.teardown(name).await;
         let lower = std::fs::read_to_string(dir.join("lower"))?;
+        // The base's builder writes to a plain folder (it becomes a layer);
+        // every sandbox to its disk image, which bounds what it can take.
+        let (upper, work) = match dir.join(PLAIN).exists() {
+            true => {
+                std::fs::create_dir_all(dir.join("upper"))?;
+                std::fs::create_dir_all(dir.join("work"))?;
+                (dir.join("upper"), dir.join("work"))
+            }
+            false => self.mount_disk(name).await?,
+        };
         let opts = format!(
             "lowerdir={lower},upperdir={},workdir={}",
-            dir.join("upper").display(),
-            dir.join("work").display()
+            upper.display(),
+            work.display()
         );
         host(
             "mount",
@@ -361,6 +486,10 @@ impl Gvisor {
         let _ = self.runsc(&os(&["kill", name, "KILL"]), short).await;
         let _ = self.runsc(&os(&["delete", "--force", name]), short).await;
         let _ = host("umount", &[&path_str(&self.dir(name).join("rootfs"))]).await;
+        let disk = self.dir(name).join("disk");
+        if disk.is_dir() {
+            let _ = host("umount", &[&path_str(&disk)]).await;
+        }
         crate::gvisor_net::down(&self.dir(name), &Path::new("/run/netns").join(name));
         // Deleting a namespace deletes both ends of its links.
         let _ = host("ip", &["netns", "delete", name]).await;
@@ -554,6 +683,7 @@ impl Gvisor {
         let n = crate::oci::pull(image, &layers, &progress).await?;
         let lowers: Vec<PathBuf> = (0..n).rev().map(|i| layers.join(i.to_string())).collect();
         self.new_disk(builder, &lowers)?;
+        std::fs::write(self.dir(builder).join(PLAIN), "")?;
         progress("installing the agents into the base image");
         // With dine-net, the builder's network holds no credential.
         let me = match self.creds {

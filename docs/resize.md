@@ -47,7 +47,7 @@ In the app: the sandbox's **Resize** panel does the same, with sliders that stop
 | Disk smaller | Refused: a disk only grows |
 | Any change on a stopped sandbox | Applies on the next start |
 
-On machines without KVM (gVisor), CPU and memory changes restart the sandbox, and a disk size is refused.
+On machines without KVM (gVisor), CPU and memory changes restart the sandbox, and a disk size is refused: a gVisor sandbox's disk is an image of 20 GiB (or `DINE_GVISOR_DISK_MIB`), fixed when it is made.
 
 ## What is refused
 

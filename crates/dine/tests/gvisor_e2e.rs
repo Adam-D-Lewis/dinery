@@ -254,3 +254,28 @@ async fn credentials_mounts_and_host_rules_are_refused_and_say_why() {
         "no credential variable in the guest: {env}"
     );
 }
+
+// ISO-9: a gVisor sandbox's disk is an ext4 image of its size: writing
+// past it fails inside the sandbox (ENOSPC) and the host loses at most the
+// image's size, never its whole disk.
+#[tokio::test]
+#[ignore = "needs root and runsc: run scripts/e2e-gvisor.sh"]
+async fn a_sandbox_cannot_write_past_its_disk() {
+    let d = Dine::start_with(vec![("DINE_GVISOR_DISK_MIB".into(), "300".into())], |_| {});
+    let agent = d.new_agent(&["--agent", SHELL]);
+    d.wait_started(&agent).await;
+    let free = |p: &str| dine::disk::space(std::path::Path::new(p)).unwrap().1;
+    let before = free("/");
+    let mut t = d.attach(&agent).await;
+    t.until("ready").await;
+    let out = t
+        .run("dd if=/dev/zero of=/workspace/fill bs=1M count=2000 2>&1; echo dd-done")
+        .await;
+    assert!(out.contains("No space left"), "{out}");
+    let after = free("/");
+    assert!(
+        before.saturating_sub(after) <= 400,
+        "the host lost {} MiB",
+        before - after
+    );
+}
