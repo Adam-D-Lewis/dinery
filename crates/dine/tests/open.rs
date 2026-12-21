@@ -90,3 +90,18 @@ async fn a_connection_without_the_link_cookie_never_reaches_the_sandbox() {
     let _ = open.kill();
     let _ = open.wait();
 }
+
+/// The browser gets the one-time link from a file only this user can read,
+/// never on a command line, which every local user sees in /proc.
+#[test]
+fn the_link_reaches_the_browser_in_a_private_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let url = "http://127.0.0.1:4000/__dine/lan?t=0123abcd";
+    let page = dine::open::link_page(url).unwrap();
+    assert!(!page.to_string_lossy().contains("0123abcd"));
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&page), 0o600);
+    assert_eq!(mode(page.parent().unwrap()), 0o700);
+    assert!(std::fs::read_to_string(&page).unwrap().contains(url));
+    std::fs::remove_dir_all(page.parent().unwrap()).unwrap();
+}

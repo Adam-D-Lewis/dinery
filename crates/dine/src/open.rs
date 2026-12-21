@@ -27,11 +27,26 @@ pub async fn forward(
     let url = format!("http://{here}/__dine/lan?t={}", gate.issue(None));
     println!("{workspace}:{port} is at {url}  (opens once; Ctrl-C stops it)");
     if browser {
+        // A command line is readable by every local user: the browser gets
+        // the link from a page only this user can read.
+        let page = link_page(&url)?;
         for opener in ["xdg-open", "open"] {
-            if std::process::Command::new(opener).arg(&url).spawn().is_ok() {
+            if std::process::Command::new(opener)
+                .arg(&page)
+                .spawn()
+                .is_ok()
+            {
                 break;
             }
         }
+        // Gone once the link has had time to open (it works once anyway).
+        let dir = page.parent().map(Path::to_owned);
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+            if let Some(d) = dir {
+                let _ = std::fs::remove_dir_all(d);
+            }
+        });
     }
     loop {
         let (tcp, _) = listener.accept().await?;
@@ -52,4 +67,24 @@ pub async fn forward(
         };
         tokio::spawn(gate.clone().serve(tcp, connect));
     }
+}
+
+/// A page that sends the browser on to `url`, in a new folder only this
+/// user may open (0700, the page 0600). Its path says nothing of the link.
+pub fn link_page(url: &str) -> std::io::Result<std::path::PathBuf> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let dir = std::env::temp_dir().join(format!("dine-open-{}", crate::lan::random_hex(8)));
+    std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    let page = dir.join("open.html");
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&page)?;
+    write!(
+        f,
+        "<!doctype html><meta http-equiv=\"refresh\" content=\"0;url={url}\"><a href=\"{url}\">Open the preview</a>"
+    )?;
+    Ok(page)
 }

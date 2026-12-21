@@ -29,7 +29,7 @@ When an agent starts a server, the app lists the port under the agent, with the 
 
      Leave out the port when the sandbox serves only one.
 
-**What you should see:** the page opens in a new browser tab, on a `127.0.0.1` address of its own, different from the app's, so the page cannot read the app's data. From the app it is `http://127.0.0.1:7434/`, served while `dine app` runs. `dine open` prints a one-time link to it and serves it until you press Ctrl-C. The link opens once and leaves a cookie in that browser: another user of this computer who finds the port reaches nothing, and a request naming any host but `127.0.0.1:<port>` is refused. To open it in another browser, run `dine open` again.
+**What you should see:** the page opens in a new browser tab, on a `127.0.0.1` address of its own, different from the app's, so the page cannot read the app's data. From the app it is `http://127.0.0.1:7434/`, served while `dine app` runs. `dine open` prints a one-time link to it and serves it until you press Ctrl-C. The link opens once and leaves a cookie in that browser: another user of this computer who finds the port reaches nothing, and a request naming any host but `127.0.0.1:<port>` is refused. The browser gets the link from a page in a folder only you can read, never on a command line other users can see. To open it in another browser, run `dine open` again.
 
 ## On the home network
 
