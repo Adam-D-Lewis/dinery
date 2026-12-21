@@ -29,4 +29,5 @@ regexes = [
   '''^abcdefghijklmnop0123456789$''',
   # The made-up Entra client secret the API guard masking test feeds in (crates/dine/tests/api_guard.rs).
   '''^abc8Q~Zx1Yw2Vu3Ts4Rq5Po6Nm7Lk8Ji9Hg0Fe1Dc$''',
+  '''^r2-secret-0a1b2c3d4e5f$''',
 ]
