@@ -12,13 +12,16 @@
 //! own way out carries only the placeholder. The guard:
 //!
 //! - puts the real token in where the placeholder is, in headers only;
-//! - refuses, before anything leaves, the calls that would hand the
-//!   sandbox a credential: storage and cluster keys and other `list...Keys`
-//!   or `regenerate...` calls, publishing credentials, federated identity
-//!   credentials, Graph `addPassword` and `addKey` (and any body setting
-//!   `passwordCredentials` or `keyCredentials`), temporary access passes,
-//!   and new or rolled Cloudflare API and service tokens;
-//! - masks the real token out of every answer;
+//! - on Azure Resource Manager, Graph and Cloudflare, lets reads through
+//!   and a write only when it is on the guard's list of ordinary ones
+//!   (`refused`); any other, which could mint a credential (`listKeys`, a
+//!   deployment whose outputs call it, a new API token), run code holding
+//!   one (a VM's run command) or give someone lasting access (a role
+//!   assignment, a service principal), is refused before anything leaves,
+//!   as is a Graph body setting `passwordCredentials` or `keyCredentials`
+//!   however its member names are escaped;
+//! - masks the real token out of every answer, and every key-shaped value
+//!   out of an Azure, Graph or Cloudflare answer that is text;
 //! - answers agy's refresh of the dummy refresh token dine wrote for it
 //!   at Google's token endpoint (`TOKEN_HOST`) itself, with the
 //!   placeholder, and puts no token into any call there.

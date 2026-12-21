@@ -122,9 +122,9 @@ Give agents the least the work needs: a role with only the actions they use, a s
 
 ## What is refused
 
-- **AWS:** services and regions outside the account's lists; any call whose answer is a credential (assuming roles, making access keys, reading secret values, registry tokens); presigned URLs.
+- **AWS:** services and regions outside the account's lists; any call whose answer is a credential (assuming roles, making access keys, reading secret values, registry tokens); presigned URLs. Also, unless the account's `--action` list names the call exactly (a wildcard does not count): calls that run code holding a role (SSM commands and automations, Lambda function code, configuration and invocations, ECS tasks and services, CodeBuild builds, CloudFormation stacks, EC2 instances given a role), and every IAM, Organizations and IAM Roles Anywhere write.
 - **Google Cloud:** identity tokens, and the APIs that mint service account tokens and keys.
-- **Azure:** resources the account was not granted, and calls that list or make keys and secrets.
+- **Azure:** resources the account was not granted, and every write that is not on the API guard's list of ordinary ones ([API guard](concepts/api-guard.md)): deployments, run commands, key listing, role assignments and the like.
 
 A refusal comes back in the cloud's own error form, with a reason starting `dine:`.
 

@@ -49,6 +49,7 @@ On every request, whatever the limits:
 - With a namespace list, anything outside it, cluster-wide lists (`kubectl get pods -A`) and cluster-scoped resources (nodes).
 - With `--read-only`, anything but get, list and watch, and no exec, attach, port-forward or proxy.
 - Always: reading or changing Secrets, service account tokens, certificate signing requests, impersonation, `exec` and `attach` into pods, and workloads that mount a Secret or a service account token. Their answers would carry credentials into the sandbox.
+- Always: anything that reaches past a workload to the node or the cluster's rights. The API server's proxies to nodes, services and pods; RBAC writes (roles, role bindings, cluster roles and bindings); PersistentVolume writes. A workload (any kind with a pod template, created, replaced or patched) may use only emptyDir, configMap, persistentVolumeClaim, ephemeral and downwardAPI volumes, and must meet the "restricted" Pod Security Standard: no privileged container, host network, PID or IPC, host port, added capability other than `NET_BIND_SERVICE`, root user, privilege escalation, unconfined seccomp or AppArmor, unmasked `/proc` or sysctls. dinery fills in `runAsNonRoot`, the runtime's default seccomp profile, no privilege escalation and dropping every capability where the workload leaves them out, so an image that must run as root does not start. A JSON patch may not touch the pod spec.
 
 A refusal comes back as a Kubernetes 403, so kubectl prints the reason.
 

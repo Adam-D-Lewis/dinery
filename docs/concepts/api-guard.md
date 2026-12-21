@@ -23,9 +23,16 @@ In a sandbox granted one of these tokens, those host names point at the sandbox 
 
 For each call, the guard:
 
-1. **Refuses calls that would hand out a credential**, before anything leaves your machine: listing or regenerating storage and cluster keys, publishing credentials, Graph's `addPassword` and `addKey`, new or rolled Cloudflare API and service tokens, a new Cloud Storage HMAC key, and similar. The agent gets an answer saying why.
+1. **Lets reads through, and writes only from a list.** On Azure, Graph and Cloudflare, a write passes only when it is one of the ordinary ones the guard knows:
+   - Azure: resource groups, tags, storage accounts and their containers, shares, queues and tables, networks and DNS records, disks and snapshots, monitoring, SQL databases and firewall rules, App Service plans; starting, stopping and restarting; Resource Graph and cost queries.
+   - Graph: the user's own mail, calendar, files, contacts, to-do, notes, chats and planner; SharePoint drive and list items; chat and channel messages. Never sharing, membership, sign-in methods, app role grants or mail forwarding rules, anywhere.
+   - Cloudflare: Workers, KV, R2 buckets, D1, Pages, Queues, Vectorize, Workers AI and Images on an account; a new zone; a zone's DNS records, cache, settings, rules, Workers routes and firewall.
+
+   Anything else is refused before it leaves your machine, with an answer saying why: an ARM deployment (its outputs can call `listKeys()`), a VM's run command or extension, listing or regenerating keys, a role assignment, a Graph app, service principal or app role assignment, new or rolled Cloudflare API and service tokens, R2 temporary credentials, tunnel management, a new Cloud Storage HMAC key, and the like. A Graph body is parsed, so a member name such as `keyCredentials` is caught however it is written, inside a `$batch` too.
 2. **Puts the real token in** where the placeholder is, in the credential's own headers only. It uses the token current at that moment, so a token the control plane renewed reaches a long-running agent at its next call.
-3. **Masks the real token** out of every answer before the sandbox sees it.
+3. **Masks the real token** out of every answer before the sandbox sees it. An Azure, Graph or Cloudflare answer that is text is read whole, and every value shaped like a key in it is masked too: account and Service Bus keys, connection strings, Entra client secrets, temporary access keys.
+
+Widening the write list for one credential (for example to let an agent create web apps or VMs) is not possible yet; the guard's list is the same for every credential.
 
 Every call it passes or refuses can be written to the [network audit log](network-audit.md) (off by default), by credential name, never by value.
 
