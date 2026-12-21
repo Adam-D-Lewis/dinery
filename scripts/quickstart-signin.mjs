@@ -79,7 +79,9 @@ const code = await until("no sign-in code", `document.querySelector("[data-user-
 const shown = `${code.slice(0, 4)}-${code.slice(4)}`;
 console.log(`the sign-in screen shows ${shown}; running: dine device approve ${shown}`);
 console.log(execFileSync("dine", ["device", "approve", shown], { encoding: "utf8" }).trim());
-await until("still on the sign-in screen", `!document.querySelector(".signin-screen") && /All agents/.test(document.body.innerText)`, 90);
-console.log("signed in: the app shows All agents");
+// Signed in: the app's shell, whose sidebar counts the machines online
+// (the app opens on the chat, not the agent list).
+await until("still on the sign-in screen", `!document.querySelector(".signin-screen") && /of \\d+ machines? online/.test(document.body.innerText)`, 90);
+console.log("signed in: the app shows its machines online");
 ws.close();
 chrome.kill();
