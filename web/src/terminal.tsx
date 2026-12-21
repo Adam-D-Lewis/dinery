@@ -8,7 +8,7 @@ import type { Dine } from "./dine";
 import { BareBadge } from "./bare-view";
 import { agentHeading, branchOf, childRows, delegateNote, harnessName, lineIndex, offlineText, parentRow, rows, status, subtitle, title, type Row } from "./model";
 import { connected, endedCode, exitTitle, GRACE_MS, lastOutput, QUIET_MS, retryDelay, termEnded, termGaveUp, termLink, termNotice, tryLimit, within, type TermNotice } from "./link-state";
-import { Button, Glyph, Icon, Kbd, KindTile, LineBadge, MOD, toast, useMedia, usePresence } from "./ui";
+import { Button, Icon, Kbd, LineBadge, MOD, toast, useMedia, usePresence } from "./ui";
 import { useChanges } from "./motion";
 import { Face } from "./avatar-view";
 import { chipAvatar } from "./repos";
@@ -34,7 +34,7 @@ import { crashed } from "./recovery";
 import { CheckpointsButton, DownloadFilesButton, FailureLogButton, RecoverButton } from "./recovery-view";
 import { canResume, ResumeSheet } from "./resume-view";
 import { isShell } from "./shells";
-import { HeaderActions, HeaderLead, HeaderSub } from "./page-header";
+import { AgentHeading, HeaderActions } from "./page-header";
 import { ModelSwitch } from "./model-picker";
 import { AgentArtifacts } from "./artifact-page";
 import { NoticeBar } from "./notice-bar";
@@ -754,43 +754,29 @@ export function TerminalView({ dine, row, onBack, onSettings, onBrowser, onChang
 
 	return (
 		<main class={`term-screen tone-${s.tone}`} ref={screen}>
-			<HeaderLead>
-				<KindTile brand={brandOf(row.agent.harness)} small />
-			</HeaderLead>
-			<HeaderSub>
-				<span class="term-head">
-					<span class="term-title">
-						<span class="term-title-text">{heading.title}</span>
-						<span title={s.text}>
-							<Glyph tone={s.tone} changed={toneChanged} />
-						</span>
-						<span class="visually-hidden">{s.text}</span>
+			<AgentHeading brand={brandOf(row.agent.harness)} title={heading.title} tone={s.tone} state={s.text} changed={toneChanged}>
+				{heading.repo && (
+					<span class="term-sub-item">
+						{heading.repo.owner && <Face image={chipAvatar(`https://github.com/${heading.repo.label}`, [], 32)} email={heading.repo.owner} size={14} lazy />}
+						<span class="term-sub-text">{heading.repo.label}</span>
 					</span>
-					<span class="term-sub">
-						{heading.repo && (
-							<span class="term-sub-item">
-								{heading.repo.owner && <Face image={chipAvatar(`https://github.com/${heading.repo.label}`, [], 32)} email={heading.repo.owner} size={14} lazy />}
-								<span class="term-sub-text">{heading.repo.label}</span>
-							</span>
-						)}
-						{branch && (
-							<span class="term-sub-item">
-								<Icon.branch size={12} />
-								<span class="term-sub-text">{branch}</span>
-							</span>
-						)}
-						<span class="term-sub-item term-machine">
-							<Icon.server size={12} />
-							{row.machine.name}
-						</span>
-						{row.agent.harness.kind !== "command" && !row.sandbox && (
-							<span class="term-sub-item term-model">
-								<ModelSwitch dine={dine} row={row} />
-							</span>
-						)}
+				)}
+				{branch && (
+					<span class="term-sub-item">
+						<Icon.branch size={12} />
+						<span class="term-sub-text">{branch}</span>
 					</span>
+				)}
+				<span class="term-sub-item term-machine">
+					<Icon.server size={12} />
+					{row.machine.name}
 				</span>
-			</HeaderSub>
+				{row.agent.harness.kind !== "command" && !row.sandbox && (
+					<span class="term-sub-item term-model">
+						<ModelSwitch dine={dine} row={row} />
+					</span>
+				)}
+			</AgentHeading>
 			<HeaderActions>
 				{/* What needs a look shows here when there is something: warnings, and ports where no side panel lists them. */}
 				{!phone && running && exit === null && <NoticeBar dine={dine} row={row} onMoreMemory={() => setResize(true)} compact />}

@@ -1,0 +1,72 @@
+/* An agent a message names (agent-chip.tsx AgentCard): the agents table's row in short, a block of its own. Its logo
+   tile round as there, its title over what it last did, its state at the end. */
+.agent-card {
+	display: flex;
+	align-items: center;
+	gap: var(--s3);
+	max-width: 100%;
+	margin: var(--s2) 0 var(--s3);
+	padding: var(--s2) var(--s4) var(--s2) var(--s3);
+	border: var(--seam) solid var(--line);
+	border-radius: var(--r-panel);
+	background: var(--surface);
+	line-height: 20px;
+}
+
+/* In ink, not a link's colour, inside Markdown too (run-page.css sets its links). */
+.agent-card:is(:link, :visited) {
+	color: var(--ink);
+	text-decoration: none;
+}
+
+.agent-card-spot:empty {
+	display: none;
+}
+
+.agent-card > .kind-tile {
+	width: 30px;
+	height: 30px;
+	border-radius: 50%;
+	box-shadow: inset 0 0 0 var(--seam) var(--line);
+}
+
+.agent-card-main {
+	display: flex;
+	flex: 1 1 auto;
+	flex-direction: column;
+	min-width: 0;
+}
+
+.agent-card-title, .agent-card-act {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.agent-card-title {
+	font-size: var(--fs-md);
+}
+
+.agent-card-act {
+	color: var(--ink-3);
+	font-family: var(--font-mono);
+	font-size: var(--fs-2xs);
+	line-height: 16px;
+}
+
+.agent-card > .ag-state {
+	flex: none;
+	font-size: var(--fs-sm);
+}
+
+@media (hover: hover) {
+	.agent-card:hover {
+		border-color: var(--line-strong);
+		background: var(--surface-2);
+	}
+}
+
+.agent-card:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: 2px;
+}

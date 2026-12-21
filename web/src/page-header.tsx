@@ -10,7 +10,8 @@ import { useContext, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { SECTION_ICON } from "./section-icons";
 import { depthOf, formatRoute, type Route } from "./route";
 import { collapse, parentOf, trail, type Crumb, type CrumbIcon, type Names } from "./trail";
-import { Button, Icon, useMedia } from "./ui";
+import { Button, Glyph, Icon, KindTile, useMedia, type Tone } from "./ui";
+import type { Brand } from "./brand";
 import { Dialog } from "./dialog";
 import { useOnRouteChange } from "./route-change";
 import { GitHubMark } from "./logos/marks";
@@ -86,6 +87,33 @@ export function HeaderLead({ children }: { children: ComponentChildren }) {
 export function HeaderSub({ children }: { children: ComponentChildren }) {
 	const el = useContext(Slots).sub;
 	return el ? createPortal(<>{children}</>, el) : null;
+}
+
+/**
+ * An agent as the header names it, on its own page and on the chat: its logo tile leading, its title with its state's
+ * mark (the word for screen readers, and on hover), and a line under the title of what the page adds (its repo, the
+ * model and account pickers). It takes the breadcrumb's place, so the header stays one row.
+ */
+export function AgentHeading({ brand, title, tone, state, changed, children }: { brand: Brand; title: ComponentChildren; tone: Tone; state: string; changed?: number; children?: ComponentChildren }) {
+	return (
+		<>
+			<HeaderLead>
+				<KindTile brand={brand} small />
+			</HeaderLead>
+			<HeaderSub>
+				<span class="term-head">
+					<span class="term-title">
+						<span class="term-title-text">{title}</span>
+						<span title={state}>
+							<Glyph tone={tone} changed={changed} />
+						</span>
+						<span class="visually-hidden">{state}</span>
+					</span>
+					{children && <span class="term-sub">{children}</span>}
+				</span>
+			</HeaderSub>
+		</>
+	);
 }
 
 /** The pages the sidebar lists: on a phone their bar opens the menu rather than going back. */

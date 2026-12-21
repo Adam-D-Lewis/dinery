@@ -7716,6 +7716,8 @@ form.form > .field {
 /* One column width for every page, centred in the panel; the action bar's contents line up with it. */
 .shell-body {
 	--col: 880px;
+	/* One column of reading text (the chat's messages): as wide as a chat app's, about 80 characters at body size. */
+	--col-read: 768px;
 	--col-pad: 32px;
 	--panel-bg: var(--surface);
 }

@@ -1,4 +1,4 @@
-// The chat's layout check, run in CI: the orchestrator chat in the demo (?demo=agents), on a desktop (1440 wide) and a
+// The chat's layout check, run in CI: the orchestrator chat in the demo (?demo=agents), on a desktop (1440 and 1946 wide) and a
 // phone (375 wide), light and dark, in each of its states (the setup, empty, a conversation, the orchestrator working,
 // the actions menu, files in the box, the control plane restarting). It fails on:
 // - text clipped by its box without an ellipsis, or spilling out of it; a short identifier broken across lines;
@@ -6,8 +6,14 @@
 // - the page scrolling sideways, or content closer than 8px to the window's edge (the bottom too);
 // - a missing icon (an icon-only button with no drawn icon, an empty icon);
 // - text with contrast below WCAG AA (4.5:1, 3:1 for large text);
-// - the chat's own known defects: its head without the agent's logo tile and state chip (a coloured dot and plain
-//   text instead), a raw transport error on screen.
+// - type off the app's scale: any size that is not one of its tokens, a message's text not at the body size and a line
+//   height of about 1.5, a heading larger than the app's page title (a message's larger than a title), a page title of
+//   the chat's own;
+// - a head that is not one compact row of the page's bar (the agent's logo tile, its state, the model and account
+//   pickers), or a coloured dot for the state;
+// - an agent's card on a line with a message's words; text faded by a mask; a message column wider than 768px, not
+//   centred, or not lined up with the text box;
+// - a raw transport error on screen.
 // Usage: node chat-layout.mjs <base-url> [out-dir]
 // CHROMIUM=/path/to/chromium uses that browser instead of Playwright's own.
 import { chromium } from "playwright";
@@ -17,6 +23,8 @@ const launch = process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } :
 const variants = [
 	{ name: "desktop-light", viewport: { width: 1440, height: 900 }, scheme: "light" },
 	{ name: "desktop-dark", viewport: { width: 1440, height: 900 }, scheme: "dark" },
+	{ name: "wide-light", viewport: { width: 1946, height: 1000 }, scheme: "light" },
+	{ name: "wide-dark", viewport: { width: 1946, height: 1000 }, scheme: "dark" },
 	{ name: "phone-light", viewport: { width: 375, height: 812 }, scheme: "light", touch: true },
 	{ name: "phone-dark", viewport: { width: 375, height: 812 }, scheme: "dark", touch: true },
 ];
@@ -175,7 +183,7 @@ function faults() {
 	}
 
 	// A short identifier (an agent's id, a sandbox's, a credential's name) never breaks across lines.
-	for (const e of all.filter((e) => e.matches("code, .chat-val, kbd, .agent-chip-title, .ag-state, .chat-account-name, a") && !/\s/.test(e.textContent.trim()) && e.textContent.trim().length <= 40)) {
+	for (const e of all.filter((e) => e.matches("code, .chat-val, kbd, .ag-state, .chat-account-name, a") && !/\s/.test(e.textContent.trim()) && e.textContent.trim().length <= 40)) {
 		if (e.getClientRects().length > 1) bad.push(`${name(e)} breaks across lines`);
 	}
 
@@ -278,11 +286,84 @@ function faults() {
 	}
 
 	// The chat's own defects.
-	const head = document.querySelector(".chat-head, .page-bar-sub");
-	if (document.querySelector("main.chat")) {
-		if (document.querySelector(".chat-dot")) bad.push("the orchestrator shows as a coloured dot, not the agents' state chip");
-		if (!document.querySelector(".chat-head .kind-tile")) bad.push(`the chat's head has no logo tile of the agent that runs it (${head ? name(head) : "no head"})`);
-		if (!document.querySelector(".chat-head .ag-state")) bad.push("the chat's head has no state chip");
+	const chat = document.querySelector("main.chat");
+	if (chat) {
+		const token = (t) => parseFloat(getComputedStyle(document.documentElement).getPropertyValue(t));
+		const sizes = ["--fs-2xs", "--fs-xs", "--fs-sm", "--fs-md", "--fs-input", "--fs-lg", "--fs-xl", "--fs-2xl", "--fs-3xl"].map(token);
+		const body = token("--fs-md");
+		const title = token("--fs-3xl");
+		const words = all.filter((e) => ownText(e) && chat.contains(e) && !e.closest("[role=listbox], [role=menu], .cbx-pop"));
+
+		// Type: every size one of the app's, the messages at its body size and line height, as a chat app's (15 to 16px, 1.5).
+		for (const e of words) {
+			const size = parseFloat(getComputedStyle(e).fontSize);
+			if (!sizes.some((t) => Math.abs(t - size) < 0.01)) bad.push(`${name(e)} is ${size}px, not one of the app's type sizes (${sizes.join(", ")})`);
+		}
+		for (const e of chat.querySelectorAll(".chat-answer :is(p, li), .chat-bubble")) {
+			if (!shown(e)) continue;
+			const cs = getComputedStyle(e);
+			const size = parseFloat(cs.fontSize);
+			const lh = parseFloat(cs.lineHeight) / size;
+			if (Math.abs(size - body) > 0.01) bad.push(`${name(e)}: a message's text is ${size}px, not the app's body size (${body}px)`);
+			if (!(lh >= 1.4 && lh <= 1.6)) bad.push(`${name(e)}: a message's line height is ${lh.toFixed(2)}, not about 1.5`);
+		}
+
+		// Headings: none larger than the app's page title; in a message none larger than a title (--fs-lg); and no page
+		// title of the chat's own, since the bar names the page.
+		for (const h of chat.querySelectorAll("h1, h2, h3, h4, h5, h6")) {
+			if (!shown(h)) continue;
+			const size = parseFloat(getComputedStyle(h).fontSize);
+			if (size > title + 0.01) bad.push(`${name(h)} is ${size}px, larger than the app's page title (${title}px)`);
+			if (h.closest(".chat-answer") && size > token("--fs-lg") + 0.01) bad.push(`${name(h)} in a message is ${size}px, larger than a title (${token("--fs-lg")}px)`);
+			if (h.matches("h1")) bad.push(`${name(h)}: a page title beside the chat, which the bar already names`);
+		}
+
+		// The head: the orchestrator's logo tile, its state and the model and account pickers, in one row of the page's bar.
+		const bar = document.querySelector(".page-bar");
+		const parts = [bar?.querySelector(".kind-tile"), bar?.querySelector(".glyph"), ...(bar?.querySelectorAll(".mp-switch, .chat-account") ?? [])];
+		if (parts.length < 4 || parts.some((p) => !p || !shown(p))) bad.push("the chat's head is not in the page's bar: its logo tile, state, model and account pickers are not all there");
+		else {
+			const rs = parts.map((p) => p.getBoundingClientRect());
+			const top = Math.min(...rs.map((r) => r.top));
+			const bottom = Math.max(...rs.map((r) => r.bottom));
+			if (bottom - top > 52) bad.push(`the chat's head is not one compact row: ${px(bottom - top)}px tall`);
+		}
+		if (bar && document.querySelector(".chat-dot")) bad.push("the orchestrator shows as a coloured dot, not the agents' state mark");
+
+		// An agent named in a message: a card of its own, never on a line with the message's words.
+		for (const ref of chat.querySelectorAll(".chat-answer :is(.agent-chip, .agent-card)")) {
+			const r = ref.getBoundingClientRect();
+			const answer = ref.closest(".chat-answer");
+			const walk = document.createTreeWalker(answer, NodeFilter.SHOW_TEXT);
+			for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+				if (!n.textContent.trim() || ref.contains(n)) continue;
+				const range = document.createRange();
+				range.selectNodeContents(n);
+				const hit = [...range.getClientRects()].find((t) => t.width > 0 && Math.min(t.bottom, r.bottom) - Math.max(t.top, r.top) > 2);
+				if (hit) {
+					bad.push(`an agent's card ${name(ref)} shares a line with the message's words "${n.textContent.trim().slice(0, 30)}"`);
+					break;
+				}
+			}
+		}
+
+		// Nothing fades the messages: text under a mask has no contrast anyone can rely on.
+		for (const x of [chat, ...chat.querySelectorAll("*")]) {
+			const m = getComputedStyle(x).maskImage;
+			if (m && m !== "none" && !x.matches("textarea") && words.some((e) => x.contains(e))) bad.push(`text fades under the mask of ${x.tagName.toLowerCase()}.${[...x.classList].join(".")}`);
+		}
+
+		// One readable column, 720 to 768px at most, centred in the panel; the text box lines up with it.
+		const col = chat.querySelector(".chat-col");
+		const pane = col?.parentElement;
+		if (col && shown(col)) {
+			const c = col.getBoundingClientRect();
+			const p = pane.getBoundingClientRect();
+			if (c.width > 768.5) bad.push(`the messages' column is ${px(c.width)}px wide, wider than a reading column (768px)`);
+			if (Math.abs(c.left - p.left - (p.right - c.right)) > 2) bad.push(`the messages' column is not centred (${px(c.left - p.left)}px left, ${px(p.right - c.right)}px right)`);
+			const box = chat.querySelector(".chat-box")?.getBoundingClientRect();
+			if (box && (Math.abs(box.left - c.left) > 1 || Math.abs(box.right - c.right) > 1)) bad.push(`the text box (${px(box.left)}..${px(box.right)}) does not line up with the messages (${px(c.left)}..${px(c.right)})`);
+		}
 	}
 	if (/closed before reply|Reconnecting:/.test(document.body.innerText)) bad.push("a raw transport error is on screen");
 	if (window.chatLayoutFault) bad.push(window.chatLayoutFault);

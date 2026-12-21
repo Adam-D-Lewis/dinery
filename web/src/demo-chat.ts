@@ -20,6 +20,14 @@ const SUMMARY = `Three agents on **workstation** need a look:
 
 Nothing else is stuck.`;
 
+/** A report as an orchestrator writes one: an agent named at the start of its first line, a bare link, a heading, code. */
+const REPORT = `[k3x9p2qa](/a/m-studio/k3x9p2qa) opened a draft PR #42: https://github.com/example/app/pull/42 (26 files, +496/-33).
+
+### What changed
+
+- The checkout reaches the payments service through its own \`payments\` client (new setting \`checkout.paymentTools\`: hidden, deferred or direct).
+- Commands like \`/mcp login\` now say what they did instead of "Ran /mcp".`;
+
 const ANSWER: Proposal = { kind: "answer", agent: "a1b2c3d4:0", text: "yes" };
 
 interface State {
@@ -42,6 +50,7 @@ function seed(fresh: boolean): State {
 	s.orch = { agent: ORCHESTRATOR, harness: { kind: "claude" }, state: "running", status: { state: "idle" }, credentials: ["claude-work"] };
 	post(s, "dine", "Your orchestrator started with Claude Code.", now - 9 * 60_000);
 	if (EMPTY) return s;
+	post(s, "orchestrator", REPORT, now - 6 * 60_000);
 	post(s, "owner", "status?", now - 3 * 60_000);
 	post(s, "orchestrator", SUMMARY, now - 3 * 60_000 + 20_000);
 	post(s, "orchestrator", "The migration only touches staging, and your prompt said staging is fine to change.", now - 3 * 60_000 + 25_000, ANSWER);

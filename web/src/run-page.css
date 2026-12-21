@@ -93,6 +93,10 @@
 	margin-top: var(--s1);
 }
 
+:is(.run-answer, .gh-md) :is(strong, b) {
+	font-weight: var(--weight-medium);
+}
+
 :is(.run-answer, .gh-md) a {
 	color: var(--accent-text);
 	text-underline-offset: 2px;

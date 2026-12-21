@@ -1,12 +1,13 @@
 // An agent as the app shows it wherever it appears: the state chip of the agents table (its mark and word), and the
-// chip that names an agent inside text (the chat's messages): its harness's logo tile, its title and its state, opening
-// the agent's page.
+// card for an agent a message names (the chat's): the agents table's row in short, a block of its own under the words
+// that name it, opening the agent's page.
 
 import { Link } from "./link";
 import { useChanges } from "./motion";
-import { bucketOf, stateTone, status, subtitle, type Row } from "./model";
+import { activityLine, bucketOf, stateTone, status, subtitle, type Row } from "./model";
 import { brandOf } from "./brand";
 import { Glyph, KindTile } from "./ui";
+import "./agent-card.css";
 
 /** The agents table's state: the mark and the word, coloured by state; a change plays once. */
 export function AgentState({ r }: { r: Row }) {
@@ -24,12 +25,17 @@ export function AgentState({ r }: { r: Row }) {
 	);
 }
 
-/** An agent named in text: its logo tile, title and state, a link to its page. */
-export function AgentChip({ r }: { r: Row }) {
+/** An agent a message names: as its row in the agents table, its logo tile, its title over what it last did, and its
+ * state; a link to its page. */
+export function AgentCard({ r }: { r: Row }) {
+	const act = activityLine(r.agent.activity, 90);
 	return (
-		<Link to={{ name: "agent", machine: r.machine.id, agent: r.agent.id }} class="agent-chip" label={`${subtitle(r)}, ${status(r).text}, on ${r.machine.name}`}>
+		<Link to={{ name: "agent", machine: r.machine.id, agent: r.agent.id }} class="agent-card" label={`${subtitle(r)}, ${status(r).text}, on ${r.machine.name}`}>
 			<KindTile brand={brandOf(r.agent.harness)} small />
-			<span class="agent-chip-title">{subtitle(r)}</span>
+			<span class="agent-card-main">
+				<span class="agent-card-title">{subtitle(r)}</span>
+				{act && <span class="agent-card-act">{act}</span>}
+			</span>
 			<AgentState r={r} />
 		</Link>
 	);

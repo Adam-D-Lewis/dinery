@@ -55,8 +55,8 @@ for (const v of variants) {
 	await board.setContent(`<body style="margin:0;background:#888;font:14px system-ui;display:flex;gap:10px;padding:10px">${pics.map((p, i) => `<figure style="margin:0"><figcaption style="color:#fff;padding:0 0 6px">${["Chat", "All agents", "One agent"][i]}</figcaption><img src="${p}" width="${v.viewport.width}"></figure>`).join("")}</body>`);
 	await board.screenshot({ path: `${out}/${v.name}-side-by-side.png`, fullPage: true });
 	await board.close();
-	check(v, "the chat's head shows the orchestrator's logo tile and its state as the agents table does", (await page.locator(".chat-orch .kind-tile").count()) === 1 && (await page.locator(".chat-orch .ag-state").count()) === 1);
-	check(v, "an agent named in a message is the agent's chip", (await page.locator(".chat-answer .agent-chip").count()) >= 3);
+	check(v, "the page's bar names the orchestrator as an agent's page does: its logo tile and its state", (await page.locator(".page-bar-lead .kind-tile").count()) === 1 && (await page.locator(".page-bar .term-title .glyph").count()) === 1);
+	check(v, "an agent named in a message gets the agent's card", (await page.locator(".chat-answer .agent-card").count()) >= 3);
 	// The account it signs in with shows in the head; changing it there moves it onto the one picked.
 	const account = page.locator(".chat-account");
 	check(v, "the head shows the account it signs in with", (await account.textContent())?.includes("claude-work") ?? false);
@@ -64,7 +64,7 @@ for (const v of variants) {
 	await page.getByRole("option", { name: /personal/ }).click();
 	await page.waitForFunction(() => !document.querySelector(".chat-account")?.textContent?.includes("claude-work"));
 	check(v, "picking another account moves it there", !((await account.textContent()) ?? "").includes("claude-work"));
-	check(v, "the page's head stays in view with the chat at its latest message", await page.locator(".chat-orch").isVisible());
+	check(v, "the page's head stays in view with the chat at its latest message", await page.locator(".page-bar .term-title").isVisible());
 	check(v, "the window itself does not scroll: the messages do", await page.evaluate(() => document.scrollingElement.scrollHeight <= innerHeight + 1));
 
 	// 14. Where the box lives: in the middle of an empty page, under a welcome.

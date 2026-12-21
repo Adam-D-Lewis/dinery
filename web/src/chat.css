@@ -19,14 +19,15 @@
 	overflow: hidden;
 }
 
+/* The messages scroll under the page's bar, which stays, solid, as a chat app's head does: nothing fades the words. Its
+   scroll bar takes room on both sides, so the column stays centred over the text box. */
 .chat-scroll {
-	--chat-pad: 40px;
 	flex: 1 1 0;
 	min-height: 0;
 	overflow-y: auto;
 	overscroll-behavior: contain;
-	mask-image: linear-gradient(to bottom, transparent 0, #000 var(--chat-pad), #000 calc(100% - var(--s4)), transparent 100%);
-	padding: var(--s8, 32px) var(--col-pad) var(--s4);
+	scrollbar-gutter: stable both-edges;
+	padding: var(--s6) var(--col-pad) var(--s4);
 }
 
 /* The conversation: one message after another, at reading width (its width and centring with the head's, below). */
@@ -87,7 +88,6 @@
 	border-radius: 20px 20px 6px 20px;
 	background: var(--surface-3);
 	color: var(--ink);
-	line-height: 1.55;
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }
@@ -96,87 +96,15 @@
 	opacity: 0.6;
 }
 
-/* The orchestrator writes on the page itself, as the big chat apps do: no bubble around a long answer. */
+/* The orchestrator writes on the page itself, as the big chat apps do: no bubble around a long answer. Its Markdown is
+   the app's (run-page.css .run-answer): body size and line height, inline code, lists, links. */
 .chat-answer {
 	min-width: 0;
 	max-width: 100%;
-	line-height: 1.65;
-	overflow-wrap: anywhere;
-}
-
-.chat-answer > :first-child {
-	margin-top: 0;
 }
 
 .chat-answer > :last-child {
 	margin-bottom: 0;
-}
-
-.chat-answer :is(p, ul, ol, pre, table, blockquote) {
-	margin: 0 0 var(--s3);
-}
-
-.chat-answer :is(ul, ol) {
-	padding-left: 1.4em;
-}
-
-.chat-answer li + li {
-	margin-top: var(--s1);
-}
-
-.chat-answer :is(h1, h2, h3, h4) {
-	margin: var(--s5) 0 var(--s2);
-	font-size: var(--fs-md);
-	font-weight: var(--weight-medium);
-}
-
-.chat-answer :is(strong, b) {
-	font-weight: var(--weight-medium);
-	color: var(--ink);
-}
-
-.chat-answer a {
-	color: var(--accent-text);
-	text-decoration: underline;
-	text-underline-offset: 2px;
-}
-
-.chat-answer code {
-	padding: 1px 5px;
-	border-radius: 5px;
-	background: var(--surface-2);
-	font-family: var(--font-mono);
-	font-size: 0.9em;
-}
-
-.chat-answer pre {
-	padding: var(--s3);
-	border-radius: 10px;
-	background: var(--surface-2);
-	overflow-x: auto;
-}
-
-.chat-answer pre code {
-	padding: 0;
-	background: none;
-}
-
-.chat-answer table {
-	display: block;
-	overflow-x: auto;
-	border-collapse: collapse;
-}
-
-.chat-answer :is(th, td) {
-	padding: var(--s1) var(--s3);
-	border-bottom: 1px solid var(--line);
-	text-align: left;
-}
-
-.chat-answer blockquote {
-	padding-left: var(--s3);
-	border-left: 3px solid var(--line);
-	color: var(--ink-2);
 }
 
 .chat-system {
@@ -218,12 +146,13 @@
 	overflow-wrap: anywhere;
 }
 
+/* A proposal's own values, as the app's Markdown sets inline code (run-page.css). */
 .chat-val {
-	padding: 1px 5px;
-	border-radius: 5px;
-	background: var(--surface-3);
+	padding: 1px var(--s1);
+	border-radius: var(--r-badge);
+	background: var(--surface-2);
 	font-family: var(--font-mono);
-	font-size: 0.88em;
+	font-size: var(--fs-xs);
 	font-weight: var(--weight-regular);
 }
 
@@ -601,85 +530,14 @@
 }
 
 .chat {
-	--chat-col: calc(var(--col) - 2 * var(--col-pad));
+	/* The messages and the text box: one reading column (styles.css --col-read). */
+	--chat-col: var(--col-read);
 	display: flex;
 	flex-direction: column;
 	flex: 1 1 0;
 	min-width: 0;
 	min-height: 0;
 	position: relative;
-}
-
-.chat-head h1 {
-	margin-bottom: 0;
-}
-
-.chat-orch {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: var(--s2) var(--s4);
-	min-width: 0;
-}
-
-.chat-orch-agent {
-	display: inline-flex;
-	align-items: center;
-	gap: 10px;
-	min-height: 40px;
-	min-width: 0;
-	padding-right: var(--s1);
-	border-radius: 10px;
-	color: inherit;
-	text-decoration: none;
-}
-
-.chat-orch-name {
-	display: flex;
-	flex-direction: column;
-	min-width: 0;
-	line-height: 1.3;
-}
-
-/* The harness under the name: the second line, not every span in the block (the state chip keeps its own look). */
-.chat-orch-name > span:last-child {
-	color: var(--ink-3);
-	font-size: var(--fs-xs);
-}
-
-.chat-orch .ag-state {
-	font-size: var(--fs-sm);
-}
-
-/* The account as the model beside it is shown: the app's header switch, one more item of the line (mp-switch). Without
-   a stored account, the same line in muted words. */
-.chat-account.is-none {
-	display: inline-flex;
-	align-items: center;
-	gap: 6px;
-	color: var(--ink-3);
-	font-size: var(--fs-sm);
-}
-
-.chat-account > svg {
-	flex: none;
-	color: var(--ink-3);
-}
-
-.chat-account-name {
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
-.chat-answer a.agent-chip {
-	color: var(--ink);
-	text-decoration: none;
-}
-
-.agent-chip:hover {
-	border-color: var(--line-strong);
 }
 
 /* A sandbox's or machine's name in a card, from the app's own list: one piece, never broken. */
@@ -699,11 +557,6 @@
 .chat-example > svg {
 	flex: none;
 	color: var(--ink-3);
-}
-
-.agent-chip .kind-tile.small {
-	width: 20px;
-	height: 20px;
 }
 
 /* The lists open on the side with room. */
@@ -795,10 +648,6 @@
 	text-overflow: ellipsis;
 }
 
-.chat-account-short {
-	display: none;
-}
-
 .chat-welcome {
 	padding: 0 var(--col-pad) var(--s5);
 	padding-inline: var(--col-pad);
@@ -807,7 +656,7 @@
 
 .chat.is-empty .chat-welcome, .chat.is-empty .chat-dock {
 	width: 100%;
-	max-width: var(--col);
+	max-width: calc(var(--chat-col) + 2 * var(--col-pad));
 }
 
 /* A short identifier stays on one line; a longer value wraps anywhere rather than spill. */
@@ -815,74 +664,8 @@
 	white-space: nowrap;
 }
 
-.chat-head .chat-orch {
-	flex: 1 1 auto;
-}
-
-/* Logo tiles as the agents table draws them: round. */
-.chat-orch .kind-tile {
-	width: 30px;
-	height: 30px;
+.chat-menu .kind-tile {
 	border-radius: 50%;
-}
-
-.agent-chip .kind-tile, .chat-menu .kind-tile {
-	border-radius: 50%;
-}
-
-/* ---------- An agent named in a message: its logo tile, title and state ---------- */
-.agent-chip {
-	align-items: center;
-	gap: 6px;
-	max-width: 100%;
-	margin: 1px 0;
-	border-radius: 8px;
-	color: var(--ink);
-	vertical-align: middle;
-	line-height: 1.4;
-	text-decoration: none;
-	display: inline;
-	padding: 0;
-	border: 0;
-	background: none;
-}
-
-.agent-chip > .kind-tile {
-	margin-right: 6px;
-	vertical-align: -2px;
-}
-
-.agent-chip-title {
-	flex: 0 1 auto;
-	min-width: 0;
-	text-overflow: ellipsis;
-	font-weight: var(--weight-medium);
-	display: inline;
-	max-width: none;
-	overflow: visible;
-	white-space: normal;
-	font-size: inherit;
-}
-
-.chat-answer a.agent-chip:hover .agent-chip-title {
-	text-decoration: underline;
-	text-underline-offset: 3px;
-}
-
-/* An agent's chip keeps its state whole; its title gives way first. */
-.agent-chip .ag-state {
-	gap: 4px;
-	flex: none;
-	display: inline;
-	margin-left: 6px;
-	font-size: inherit;
-	white-space: nowrap;
-}
-
-.agent-chip .ag-state > svg.glyph {
-	display: inline-block;
-	margin: 0 8px 0 0;
-	vertical-align: -2px;
 }
 
 /* Copy under an answer takes no room of its own while it is hidden: the next message keeps its usual distance. */
@@ -895,11 +678,6 @@
 		color: var(--ink);
 	}
 
-	.chat-orch-agent:hover .chat-orch-name strong {
-		text-decoration: underline;
-		text-underline-offset: 3px;
-	}
-
 	.chat-said .chat-tools {
 		opacity: 0;
 		transition: opacity var(--t-fast);
@@ -908,9 +686,9 @@
 }
 
 /* Centred in the panel at reading width, as the app's content pages are. */
-.chat-head, .chat-welcome {
+.chat-welcome {
 	width: 100%;
-	max-width: var(--col);
+	max-width: calc(var(--chat-col) + 2 * var(--col-pad));
 	margin-inline: auto;
 }
 
@@ -934,13 +712,6 @@
 /* The lists open from the box itself. */
 .chat-box-wrap {
 	position: relative;
-}
-
-/* The orchestrator's name with its state right after it, as an agent's page has it. */
-.chat-orch-title {
-	display: flex;
-	align-items: center;
-	gap: var(--s2);
 }
 
 /* The setup's form is centred like the chat's column, so the page keeps its edges when setup is done. */
@@ -1064,17 +835,6 @@
 	vertical-align: -2px;
 }
 
-/* The orchestrator's name as names are in the agents table: primary text at body size, its state beside it as there. */
-.chat-orch-name strong {
-	font-weight: var(--weight-medium);
-	color: var(--ink);
-	font-size: var(--fs-md);
-}
-
-.chat-head .chat-orch .ag-state {
-	font-size: var(--fs-md);
-}
-
 /* Bigger targets for a finger. */
 @media (pointer: coarse) {
 	.chat-box .pill-btn, .chat-act {
@@ -1128,31 +888,6 @@
 	text-wrap: pretty;
 }
 
-/* ---------- The page's head: its title as on All agents, and the orchestrator as an agent row shows one ---------- */
-.chat-head {
-	flex: none;
-	display: flex;
-	flex-wrap: wrap;
-	gap: var(--s3) var(--s6);
-	width: 100%;
-	padding: 48px var(--col-pad) var(--s4);
-	max-width: var(--col);
-	margin-inline: auto;
-	justify-content: flex-start;
-	column-gap: var(--s6);
-	align-items: center;
-}
-
-/* The model and the account, together at the head's end. */
-.chat-orch-controls {
-	display: flex;
-	align-items: center;
-	gap: var(--s2);
-	min-width: 0;
-	margin-left: auto;
-	flex: none;
-}
-
 /* Agents in the @ list with the agents table's tile size. */
 .chat-menu .kind-tile {
 	width: 28px;
@@ -1160,98 +895,49 @@
 }
 
 @media (max-width: 760px) {
-	/* A phone's bar names the page, as on All agents; the orchestrator and its account share one row. */
+	
 
-	.chat-head .head-text {
-		display: none;
-	}
+	
 
-	.chat-head {
-		padding: var(--s3) var(--s4);
-	}
+	
 
-	.chat-orch {
-		flex-wrap: nowrap;
-		width: 100%;
-	}
+	
 
-	.chat-orch-agent, .chat-orch .ag-state {
-		flex: none;
-	}
+	
 
-	.chat-orch .cbx-trigger.chat-account, .chat-orch .chat-account.is-none {
-		flex: 0 1 auto;
-		min-width: 0;
-	}
+	
 
-	.chat-orch .chat-account .cred-tags {
-		display: none;
-	}
+	
 
 	.chat-scroll, .chat-dock, .chat-welcome {
 		padding-inline: var(--s4);
 	}
 
-	.chat-orch .ag-state {
-		min-width: 0;
-		flex: none;
-	}
+	
 
-	/* As on an agent's page on a phone: the state says itself with its mark alone; the word stays for screen readers. */
+	
 
-	.chat-orch-title .ag-state {
-		display: none;
-	}
+	
 
-	/* The account by its short name, which fits. */
+	
 
-	.chat-account-name, .chat-orch .chat-account .cred-tags {
-		display: none;
-	}
+	
 
-	.chat-account-short {
-		display: inline;
-	}
+	
 
 	.chat-examples {
 		justify-content: stretch;
 	}
 
-	.chat-head, .chat-welcome {
+	.chat-welcome {
 		max-width: none;
 	}
 
-	.chat-orch-agent {
-		flex: 0 1 auto;
-		min-width: 0;
-	}
+	
 
-	.chat-orch-name {
-		overflow: hidden;
-	}
+	
 
-	.chat-orch-name > span:last-child {
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-}
-
-
-.chat-orch-controls {
-	font-size: var(--fs-sm);
-	gap: var(--s4);
-}
-
-@media (max-width: 760px) {
-	/* As in an agent's header on a phone: the model by its mark alone; the list names it. */
-	.chat-orch .mp-switch .mp-name {
-		display: none;
-	}
-
-	.chat-orch-controls {
-		gap: var(--s2);
-	}
+	
 }
 
 /* The page's own ground under the box, the same on a phone and a desktop. */
@@ -1273,7 +959,6 @@
 .dictate.chat-box.is-scrolled > textarea.textarea {
 	mask-image: linear-gradient(to bottom, transparent 0, #000 10px);
 }
-
 
 /* The chips start where the + is drawn (a finger's + is wider), with the box's own air above them. */
 .chat-box .chat-files {
@@ -1306,51 +991,46 @@
 	}
 }
 
-/* An agent's state in a message reads in full ink, as in the agents table. */
-.agent-chip .ag-state {
-	color: var(--ink);
+/* ---------- The orchestrator in the page's bar (AgentHeading, page-header.css) ---------- */
+.chat-orch-link {
+	color: inherit;
+	text-decoration: none;
 }
 
-/* The state's word under the name is a phone's; a desktop says it beside the name. */
-.chat-orch-word {
+@media (hover: hover) {
+	.chat-orch-link:hover {
+		text-decoration: underline;
+		text-underline-offset: 3px;
+	}
+}
+
+/* The account as the model beside it is shown: the app's header switch (mp-switch). Without a stored account, the same
+   line in its words. */
+.chat-account.is-none {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--s1);
+}
+
+.chat-account-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.chat-account-short {
 	display: none;
 }
 
-@media (max-width: 760px) {
-	.chat-orch-word {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		margin-right: 4px;
-	}
-
-	.chat-orch-sub {
-		display: flex;
-		align-items: center;
-	}
-
-	.chat-orch-word {
-		flex: none;
-	}
-
-	/* Reconnecting is long: the logo tile says which agent it is. */
-	.chat-orch-sub.is-away .chat-orch-harness {
+/* A narrow bar (a phone): the harness goes, the model by its mark alone as on an agent's page, the account by its short
+   name. */
+@container page-bar (max-width: 700px) {
+	.chat-orch-harness, .chat-account .cred-tags, .chat-account-name {
 		display: none;
 	}
 
-	.chat-orch-sub.is-away .chat-orch-word > span {
-		display: none;
-	}
-
-	.chat-orch-harness {
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-
-	.chat-orch-word .glyph {
-		width: 12px;
-		height: 12px;
+	.chat-account-short {
+		display: inline;
 	}
 }

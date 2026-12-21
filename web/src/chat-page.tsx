@@ -1,7 +1,8 @@
 // /chat: the owner's conversation with their orchestrator agent (docs/design/orchestrator.md), a page of the app's
-// shell like Agents. Its head shows the orchestrator as an agent row does (logo tile, state, the account it signs in
-// with); under it the messages (the owner's on the right, the orchestrator's on the left as Markdown with the agents it
-// names as their chips, dine's notes small, proposal cards that only the owner's tap acts on) and the text box
+// shell like Agents. The page's bar names the orchestrator as an agent's page does (logo tile, title and state, its
+// model and the account it signs in with); under it the messages (the owner's on the right, the orchestrator's on the
+// left as Markdown with a card for each agent it names, dine's notes small, proposal cards that only the owner's tap
+// acts on) and the text box
 // (chat-composer.tsx). One long poll keeps it live; a send that never reached the control plane waits and goes again.
 // The first-run setup picks the agent and the account it signs in with.
 
@@ -10,6 +11,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import type { Dine } from "./dine";
 import { Button, CredIcon, Glyph, Icon, KindTile, toast } from "./ui";
 import { goTo, Link } from "./link";
+import { AgentHeading } from "./page-header";
 import { ModelSwitch } from "./model-picker";
 import { renderMarkdown } from "./markdown";
 import { agentFor, presetName } from "./presets";
@@ -22,7 +24,8 @@ import { useCreds } from "./cred-name";
 import { credLabel } from "./cred-identity";
 import { TagBadges } from "./tag-badges";
 import { agentHeading, rows, stateTone, status, type Row } from "./model";
-import { AgentChip, AgentState } from "./agent-chip";
+import { AgentCard, AgentState } from "./agent-chip";
+import { useChanges } from "./motion";
 import { brandOf } from "./brand";
 import { useMe } from "./use-me";
 import { useAvatar } from "./avatar-view";
@@ -158,7 +161,7 @@ export function ChatPage({ dine }: { dine: Dine }) {
 	useEffect(() => {
 		if (atFoot) seen.current = lastId;
 	}, [atFoot]);
-	// What grows after it is drawn (an agent's chip, a picture) keeps the foot in view too.
+	// What grows after it is drawn (an agent's card, a picture) keeps the foot in view too.
 	useEffect(() => {
 		const el = pane.current;
 		if (!el || typeof ResizeObserver === "undefined") return;
@@ -275,15 +278,7 @@ export function ChatPage({ dine }: { dine: Dine }) {
 
 	return (
 		<main class={`chat${empty ? " is-empty" : ""}`} ref={page}>
-			<div class="page-head chat-head">
-				<div class="head-text">
-					<h1 class="head-with-icon">
-						<Icon.comment size={24} />
-						Chat
-					</h1>
-				</div>
-				<OrchestratorHead dine={dine} cp={cp} orch={orch} row={mine} away={away} />
-			</div>
+			<OrchestratorHead dine={dine} cp={cp} orch={orch} row={mine} away={away} />
 			{empty ? (
 				<div class="chat-welcome">
 					<h2>{welcomeOf(avatar?.login ?? me?.email?.split("@")[0] ?? null, new Date().getHours())}</h2>
@@ -459,46 +454,68 @@ function inertHtml(html: string): string {
 type FindRow = (machine: string, agent: string) => Row | undefined;
 
 /**
- * The orchestrator's words as Markdown (the app's sanitising renderer). A link to an agent's page becomes the agent's
- * chip (its logo tile, title and state, as everywhere in the app), kept live; one to an agent the app does not list keeps
- * its words and opens the page.
+ * The orchestrator's words as Markdown (the app's sanitising renderer and its Markdown style). An agent it links to
+ * keeps its words, and gets the agent's card (its logo tile, title and state, as the agents table has them, kept live)
+ * under the paragraph or list item that names it: a block of its own, never inside the sentence. One the app does not
+ * list keeps its words as a link that opens the page.
  */
 function Answer({ text, find }: { text: string; find: FindRow }) {
 	const html = useMemo(() => inertHtml(renderMarkdown(text)), [text]);
 	const box = useRef<HTMLDivElement>(null);
-	const spots = useRef<{ node: HTMLElement; machine: string; agent: string; words: string }[]>([]);
+	const spots = useRef<{ words: HTMLElement; card: HTMLElement | null; machine: string; agent: string; text: string }[]>([]);
 	useLayoutEffect(() => {
 		const root = box.current;
 		if (!root) return;
 		const made: typeof spots.current = [];
+		// Per block: the agents carded under it, and its last card, so the next goes after it.
+		const under = new Map<Element, { keys: Set<string>; last: Element }>();
 		for (const a of [...root.querySelectorAll("a[href]")]) {
 			const path = appLink(a.getAttribute("href"));
 			const m = path ? /^\/a\/([^/]+)\/([^/]+)$/.exec(path) : null;
 			if (!m) continue;
-			const node = document.createElement("span");
-			node.className = "agent-chip-spot";
-			a.replaceWith(node);
-			made.push({ node, machine: decodeURIComponent(m[1]), agent: decodeURIComponent(m[2]), words: a.textContent ?? "" });
+			const machine = decodeURIComponent(m[1]);
+			const agent = decodeURIComponent(m[2]);
+			const words = document.createElement("span");
+			a.replaceWith(words);
+			const block = words.closest("li, td, th, blockquote, p, h1, h2, h3, h4, h5, h6") ?? words;
+			const at = under.get(block) ?? { keys: new Set<string>(), last: block };
+			under.set(block, at);
+			let card: HTMLElement | null = null;
+			if (!at.keys.has(`${machine}/${agent}`)) {
+				at.keys.add(`${machine}/${agent}`);
+				card = document.createElement("div");
+				card.className = "agent-card-spot";
+				// Inside a list item or a cell, at its end; after a paragraph or heading.
+				if (at.last === block && block.matches("li, td, th, blockquote")) block.append(card);
+				else at.last.after(card);
+				at.last = card;
+			}
+			made.push({ words, card, machine, agent, text: a.textContent ?? "" });
 		}
 		spots.current = made;
-		return () => made.forEach((s) => render(null, s.node));
+		return () =>
+			made.forEach((s) => {
+				render(null, s.words);
+				if (s.card) render(null, s.card);
+			});
 	}, [html]);
 	useLayoutEffect(() => {
 		for (const s of spots.current) {
 			const r = find(s.machine, s.agent);
 			render(
 				r ? (
-					<AgentChip r={r} />
+					<>{s.text}</>
 				) : (
 					<Link to={{ name: "agent", machine: s.machine, agent: s.agent }} class="link">
-						{s.words}
+						{s.text}
 					</Link>
 				),
-				s.node,
+				s.words,
 			);
+			if (s.card) render(r ? <AgentCard r={r} /> : null, s.card);
 		}
 	});
-	return <div class="chat-answer" ref={box} dangerouslySetInnerHTML={{ __html: html }} />;
+	return <div class="run-answer chat-answer" ref={box} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 /** A card's sentence: fixed words as text, the proposal's own values set apart. */
@@ -645,8 +662,9 @@ function useAccounts(dine: Dine, cp: MachineInfo, preset: PresetInfo | undefined
 	return signInAccounts(preset, creds);
 }
 
-/** Beside the page's title: the orchestrator as the agents table shows an agent (its logo tile and state), the account
- * it signs in with and a way to change it, and its own page. */
+/** The orchestrator in the page's bar, as an agent's page names its agent (AgentHeading): its logo tile, its title (a
+ * link to its terminal) and state, and under them its harness, its model and the account it signs in with, each
+ * switched in place. */
 function OrchestratorHead({ dine, cp, orch, row, away }: { dine: Dine; cp: MachineInfo; orch: Orchestrator; row: Row | undefined; away: string | null }) {
 	const { preset } = usePresets(dine, dine.states.get(cp.id), presetOf(orch.harness));
 	const accounts = useAccounts(dine, cp, preset);
@@ -672,67 +690,54 @@ function OrchestratorHead({ dine, cp, orch, row, away }: { dine: Dine; cp: Machi
 	};
 	// Its row with the state as the chat last heard it; none while the control plane does not answer.
 	const live = !away && row ? { ...row, agent: { ...row.agent, status: orch.status } } : null;
+	// Reconnecting, the app's word, while the control plane does not answer.
+	const tone = live ? stateTone(live) : "starting";
+	const changed = useChanges(tone);
 	return (
-		<div class="chat-orch">
-			<Link to={{ name: "agent", machine: cp.id, agent: orch.agent }} class="chat-orch-agent" label={`Your orchestrator, ${name}: open its terminal`}>
-				<KindTile brand={brandOf(orch.harness)} />
-				<span class="chat-orch-name">
-					{/* Its state right after its name, as an agent's page has it: as the chat last heard it (fresher than the
-					    list of sandboxes), or Reconnecting, the app's word, while the control plane does not answer. */}
-					<span class="chat-orch-title">
-						<strong>Orchestrator</strong>
-						{away ? (
-							<span class="ag-state is-away" title={away}>
-								<Glyph tone="starting" />
-								<span>Reconnecting</span>
-							</span>
-						) : (
-							live && <AgentState r={live} />
-						)}
-					</span>
-					{/* A phone says its state here, the mark and the word together as the agents list has them, under the
-					    name, so the switches keep their place beside it. */}
-					<span class={`chat-orch-sub${away ? " is-away" : ""}`}>
-						{(away || live) && (
-							<span class="chat-orch-word">
-								<Glyph tone={live ? stateTone(live) : "starting"} />
-								{live ? status(live).text : "Reconnecting"}
-								<span aria-hidden="true">·</span>
-							</span>
-						)}
-						<span class="chat-orch-harness">{name}</span>
-					</span>
-				</span>
-			</Link>
-			{/* Its model and its account, at the head's end: the model switched in place, as on any agent's page. */}
-			<span class="chat-orch-controls">
-				{row && <ModelSwitch dine={dine} row={row} />}
-				{accounts.length > 0 ? (
-				<Combobox
-					class="mp-switch chat-account"
-					label="The account it signs in with"
-					value={current ? accountId(current) : ""}
-					disabled={busy}
-					options={accounts.map((c) => ({ value: accountId(c), label: credLabel(c).title, detail: accountId(c), badges: c.tags }))}
-					onChange={(v) => void change(v)}
-				>
-					{/* As the model switch beside it draws its choice (model-picker.tsx Chosen): a 12px mark, the name, the
-					    dropdown's chevron. A phone has room for the account's short name: its tag, else its id. */}
-					<span class="mp-chosen">
-						<Icon.key size={12} />
-						<span class="chat-account-name">{current ? credLabel(current).title : "No account"}</span>
-						<span class="chat-account-short">{current ? (current.tags?.[0] ?? accountId(current)) : "None"}</span>
-						<Chevron />
-					</span>
-				</Combobox>
-			) : (
-				<span class="chat-account is-none" title="It signs in inside its terminal">
-					<Icon.key size={12} />
-					No stored account
+		<AgentHeading
+			brand={brandOf(orch.harness)}
+			tone={tone}
+			changed={changed}
+			state={away ? "Reconnecting" : live ? status(live).text : "Connecting"}
+			title={
+				<Link to={{ name: "agent", machine: cp.id, agent: orch.agent }} class="chat-orch-link" label={`Your orchestrator, ${name}: open its terminal`}>
+					Orchestrator
+				</Link>
+			}
+		>
+			<span class="term-sub-item chat-orch-harness">{name}</span>
+			{row && (
+				<span class="term-sub-item term-model">
+					<ModelSwitch dine={dine} row={row} />
 				</span>
 			)}
+			<span class="term-sub-item chat-account-item">
+				{accounts.length > 0 ? (
+					<Combobox
+						class="mp-switch chat-account"
+						label="The account it signs in with"
+						value={current ? accountId(current) : ""}
+						disabled={busy}
+						options={accounts.map((c) => ({ value: accountId(c), label: credLabel(c).title, detail: accountId(c), badges: c.tags }))}
+						onChange={(v) => void change(v)}
+					>
+						{/* As the model switch beside it draws its choice (model-picker.tsx Chosen): a 12px mark, the name, the
+						    dropdown's chevron. A phone has room for the account's short name: its tag, else its id. */}
+						<span class="mp-chosen">
+							<Icon.key size={12} />
+							<span class="chat-account-name">{current ? credLabel(current).title : "No account"}</span>
+							<span class="chat-account-short">{current ? (current.tags?.[0] ?? accountId(current)) : "None"}</span>
+							<Chevron />
+						</span>
+					</Combobox>
+				) : (
+					<span class="chat-account is-none" title="It signs in inside its terminal">
+						<Icon.key size={12} />
+						No stored account
+					</span>
+				)}
 			</span>
-		</div>
+		</AgentHeading>
 	);
 }
 

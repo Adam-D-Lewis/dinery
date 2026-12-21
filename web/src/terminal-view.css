@@ -168,99 +168,11 @@ html.term-full body {
 	color: var(--danger-mark);
 }
 
-/* ---------- The agent screen's header, at every width: one row of the agent's mark, its title with a status dot
-   over its repo, branch and machine, then what needs a look (chips) and the few controls used all the time. As tall
-   as the other pages' headers (60px), its two lines clear of its edges and of each other, and on a desk it starts
-   where the terminal's text does. The breadcrumb's segments are in the line under the title; the sidebar and Back
-   lead up. ---------- */
-
+/* ---------- The agent screen's header: its heading (AgentHeading, page-header.css) over its repo, branch and machine,
+   then what needs a look (chips) and the few controls used all the time; on a desk it starts where the terminal's
+   text does. ---------- */
 .page-frame.term:has(> .term-screen) > .page-bar {
-	min-height: 60px;
-	/* Its 44px buttons set the row; the title and repo lines, 40px together, get 10px above and below. */
-	padding-top: 8px;
-	padding-bottom: 8px;
 	padding-left: calc(var(--s4) + var(--safe-l, 0px));
-}
-
-.page-frame.term:has(> .term-screen) > .page-bar .page-crumbs {
-	display: none;
-}
-
-.page-bar-sub:has(> .term-head) {
-	display: block;
-	min-width: 0;
-}
-
-.term-head {
-	display: flex;
-	flex-direction: column;
-	min-width: 0;
-}
-
-.term-head .term-sub {
-	margin-top: 4px;
-}
-
-.term-title {
-	display: flex;
-	align-items: center;
-	gap: var(--s2);
-	min-width: 0;
-	color: var(--ink);
-	font-size: var(--fs-sm);
-	line-height: 20px;
-}
-
-.term-title-text {
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
-.term-title .glyph {
-	flex: none;
-}
-
-.term-sub {
-	display: flex;
-	align-items: center;
-	gap: var(--s3);
-	min-width: 0;
-	overflow: hidden;
-	color: var(--ink-3);
-	font-size: var(--fs-xs);
-	line-height: 16px;
-	white-space: nowrap;
-}
-
-.term-sub-item {
-	display: inline-flex;
-	align-items: center;
-	gap: 4px;
-	min-width: 0;
-}
-
-.term-sub-text {
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-}
-
-/* The machine goes first when the header is narrow, then the branch and the repo shorten. */
-.term-machine {
-	flex: none;
-}
-
-@container page-bar (max-width: 700px) {
-	.term-machine {
-		display: none;
-	}
-}
-
-.term-sub-item > svg,
-.term-sub-item > .user-avatar {
-	flex: none;
 }
 
 /* The warning chip and its list in the header: the list opens under it, at the header's right. */
@@ -299,12 +211,8 @@ html.term-full body {
 		margin-right: 2px;
 	}
 
-	.term-sub {
-		gap: var(--s2);
-	}
-
 	/* The title alone on its line: the state is in the agent list and More. */
-	.term-title .glyph {
+	.page-frame.term .term-title .glyph {
 		display: none;
 	}
 
