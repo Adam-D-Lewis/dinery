@@ -1400,4 +1400,18 @@ async fn checkpoint_of_a_hanging_guest_times_out() {
         async || paused(&w, &other).await == Some(PauseReason::Idle),
     )
     .await;
+    // The stand-in guest's git still waits on the FIFO: HEAD is put back
+    // for any later save, and a writer that closes at once ends each git
+    // still waiting, so the test leaves no process behind.
+    let fifo = project.join(".git/HEAD.fifo");
+    std::fs::rename(project.join(".git/HEAD"), &fifo).unwrap();
+    std::fs::write(project.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    for _ in 0..20 {
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true);
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NONBLOCK);
+        let _ = o.open(&fifo);
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
