@@ -483,6 +483,10 @@ jobs:
           scripts/release-guard.test.sh
           scripts/release-ancestry.test.sh
           python3 -I scripts/ci/release_key_docs_test.py
+      - name: e2e-fresh base image store lookup and unpack tests
+        run: |
+          scripts/e2e-fresh/store-lookup.test.sh
+          scripts/e2e-fresh/store-unpack.test.sh
 
   rust:
     needs: [changes, fmt, clippy, macos-check, test-build, test-build-bins, test-build-it, test-build-it-deps, test, guest, desktop, scripts]

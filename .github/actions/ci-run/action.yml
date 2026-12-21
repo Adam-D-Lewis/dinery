@@ -1,5 +1,5 @@
 name: ci-run
-description: Finds the finished ci run of this commit that still keeps every named artifact, so a later workflow takes what ci built instead of building it again; a job uploads its artifact only after its build succeeded, so a run that failed elsewhere (a flaky test) still counts
+description: Finds the finished ci run of this commit, pushed to main of this repository (never a pull request's, whose workflow code is the pull request's), that still keeps every named artifact, so a later workflow takes what ci built instead of building it again; a job uploads its artifact only after its build succeeded, so a run that failed elsewhere (a flaky test) still counts
 inputs:
   artifacts:
     description: Artifact names, space-separated, all of which the run must still keep
@@ -21,7 +21,7 @@ runs:
         NAMES: ${{ inputs.artifacts }}
       run: |
         set -euo pipefail
-        run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=completed&per_page=1" --jq '.workflow_runs[0].id // empty')
+        run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main&status=completed&per_page=5" --jq "first(.workflow_runs[] | select(.head_repository.full_name == \"$GITHUB_REPOSITORY\") | .id) // empty")
         if [ -n "$run" ]; then
           kept=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" --jq '.artifacts[] | select(.expired | not) | .name')
           for name in $NAMES; do

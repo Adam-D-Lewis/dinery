@@ -98,7 +98,8 @@ jobs:
       # The cache evicts the store within hours (the repository's caches
       # stand over their 10 GB), so a run that builds it also keeps it 30
       # days as an artifact; a later run takes it from there into the cache,
-      # one download instead of a build.
+      # one download instead of a build. Only one this workflow kept on main:
+      # a fork's pull request can upload an artifact by the same name.
       - id: kept
         if: steps.cached.outputs.cache-hit != 'true'
         env:
@@ -106,7 +107,7 @@ jobs:
           NAME: ${{ steps.key.outputs.key }}
         run: |
           set -euo pipefail
-          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$NAME&per_page=100" --jq '[.artifacts[] | select(.expired | not)][0].workflow_run.id // empty')
+          run=$(scripts/e2e-fresh/store-lookup.sh "$NAME")
           if [ -n "$run" ]; then echo "run=$run" | tee -a "$GITHUB_OUTPUT"; fi
       - if: steps.kept.outputs.run
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -256,11 +257,12 @@ jobs:
           path: ~/e2e-store.tar.zst
           key: ${{ needs.base.outputs.key }}
           fail-on-cache-miss: true
+      # Only ~/.microsandbox comes out of it (store-unpack.sh).
       - if: contains(matrix.steps, 'setup')
         name: msb's store
         run: |
           set -euo pipefail
-          zstd -dc ~/e2e-store.tar.zst | tar -xf - -C "$HOME"
+          scripts/e2e-fresh/store-unpack.sh ~/e2e-store.tar.zst
           rm ~/e2e-store.tar.zst
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
