@@ -16,10 +16,15 @@
 //! sessions). Refused too, unless the account's action list names the
 //! call itself (`runs_code_or_changes_trust`): calls that run code holding
 //! a role (an SSM command, a Lambda function's code or invocation, an ECS
-//! task, a build, a CloudFormation stack, an instance with a role), whose
-//! output could carry that role's keys out encoded past any masking, and
-//! every IAM, Organizations and Roles Anywhere write, which could let an
-//! outside account act as this one. Unsigned trailer uploads
+//! task, a build, a stack, an instance with a role or new user data, a
+//! schedule, a state machine, a Glue or Batch job), whose output could
+//! carry that role's keys out encoded past any masking, and calls that
+//! could let an outside account in (every IAM, Organizations, Roles
+//! Anywhere, Identity Center and RAM write; resource policies, grants and
+//! ACLs). Each call is named as its service reads it (`Protocol`): a REST
+//! call by method and path, never by an `X-Amz-Target` or `Action` the
+//! sandbox added. Other writes pass: agents deploy with these accounts,
+//! and the role's own policy is the first limit. Unsigned trailer uploads
 //! (`STREAMING-UNSIGNED-PAYLOAD-TRAILER`) work: only the headers are
 //! signed.
 //!
@@ -412,18 +417,109 @@ fn hands_back_credentials(
         .and_then(|a| why(a))
 }
 
-/// What Lambda call a REST request is, from its method and path (each
-/// segment decoded, as Lambda reads it): the calls that make, change or run
-/// a function's code, and the common reads.
-fn lambda_action(method: &Method, path: &str) -> Option<&'static str> {
-    let segs: Vec<String> = path
-        .split('/')
+/// How a service names its calls, as AWS reads them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Protocol {
+    /// By `Action` (the query protocol: EC2, IAM, STS) or by
+    /// `X-Amz-Target` (the JSON protocol: SSM, KMS). Some (SQS) take
+    /// either, so either may name the call, never both at once: a call
+    /// named by a field its service does not read fails at AWS.
+    Rpc,
+    /// By method and path alone (S3, Lambda). AWS reads no
+    /// `X-Amz-Target` or `Action` there, so a request carrying one is
+    /// refused rather than named by it.
+    Rest,
+    /// A service dine does not know: RPC at the root path, where AWS's
+    /// SDKs send RPC calls, REST anywhere else.
+    Unknown,
+}
+
+fn protocol(service: &str) -> Protocol {
+    match service {
+        "s3" | "s3-object-lambda" | "s3-outposts" | "lambda" | "rolesanywhere" | "iot"
+        | "codeartifact" | "sso" | "scheduler" | "batch" | "ram" | "apigateway" | "eks"
+        | "elasticfilesystem" | "glacier" | "route53" | "cloudfront" | "appsync" => Protocol::Rest,
+        "ec2"
+        | "iam"
+        | "sts"
+        | "autoscaling"
+        | "elasticbeanstalk"
+        | "sns"
+        | "sqs"
+        | "cloudformation"
+        | "rds"
+        | "redshift"
+        | "elasticloadbalancing"
+        | "elasticache"
+        | "ssm"
+        | "ecs"
+        | "codebuild"
+        | "organizations"
+        | "events"
+        | "states"
+        | "glue"
+        | "sagemaker"
+        | "apprunner"
+        | "sso-admin"
+        | "identitystore"
+        | "secretsmanager"
+        | "kms"
+        | "ecr"
+        | "ecr-public"
+        | "ec2-instance-connect"
+        | "cognito-identity"
+        | "lightsail"
+        | "redshift-serverless"
+        | "logs"
+        | "dynamodb"
+        | "kinesis" => Protocol::Rpc,
+        _ => Protocol::Unknown,
+    }
+}
+
+/// A path's segments, each decoded as AWS reads it.
+fn segments(path: &str) -> Vec<String> {
+    path.split('/')
         .filter(|s| !s.is_empty())
-        .map(|s| String::from_utf8_lossy(&sigv4::decode(s)).to_ascii_lowercase())
-        .collect();
+        .map(|s| String::from_utf8_lossy(&sigv4::decode(s)).into_owned())
+        .collect()
+}
+
+/// What call a REST request is, from its method and path, for the
+/// services dine names that way.
+fn rest_action(
+    service: &str,
+    method: &Method,
+    path: &str,
+    query: &str,
+    headers: &HeaderMap,
+) -> Option<String> {
+    let segs = segments(path);
     let segs: Vec<&str> = segs.iter().map(String::as_str).collect();
     let m = method.as_str();
-    Some(match (m, segs.as_slice()) {
+    let name = match (service, m, segs.as_slice()) {
+        ("s3", ..) => return Some(s3_action(method, path, query, headers)),
+        ("lambda", ..) => lambda_action(method, &segs)?,
+        ("rolesanywhere", ..) => rolesanywhere_action(method, &segs)?,
+        ("scheduler", "GET", ["schedules"]) => "ListSchedules",
+        ("scheduler", "POST", ["schedules", _]) => "CreateSchedule",
+        ("scheduler", "PUT", ["schedules", _]) => "UpdateSchedule",
+        ("scheduler", "GET", ["schedules", _]) => "GetSchedule",
+        ("scheduler", "DELETE", ["schedules", _]) => "DeleteSchedule",
+        // Each call its own path: /v1/submitjob, /createresourceshare.
+        ("batch", "POST", ["v1", op]) | ("ram", "POST", [op]) => op,
+        _ => return None,
+    };
+    Some(name.to_owned())
+}
+
+/// What Lambda call a REST request is, from its method and path: the calls
+/// that make, change or run a function's code or share it, and the common
+/// reads.
+fn lambda_action(method: &Method, segs: &[&str]) -> Option<&'static str> {
+    let segs: Vec<String> = segs.iter().map(|s| s.to_ascii_lowercase()).collect();
+    let segs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    Some(match (method.as_str(), segs.as_slice()) {
         ("GET", [_, "functions"]) => "ListFunctions",
         ("POST", [_, "functions"]) => "CreateFunction",
         ("GET", [_, "functions", _]) => "GetFunction",
@@ -440,15 +536,15 @@ fn lambda_action(method: &Method, path: &str) -> Option<&'static str> {
         ("POST", [_, "functions", _, "url"]) => "CreateFunctionUrlConfig",
         ("PUT", [_, "functions", _, "url"]) => "UpdateFunctionUrlConfig",
         ("POST", [_, "functions", _, "policy"]) => "AddPermission",
+        ("POST", [_, "layers", _, "versions", _, "policy"]) => "AddLayerVersionPermission",
         _ => return None,
     })
 }
 
 /// What IAM Roles Anywhere call a REST request is, for the ones that
 /// change who may act as the account.
-fn rolesanywhere_action(method: &Method, path: &str) -> Option<&'static str> {
-    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    Some(match (method.as_str(), segs.as_slice()) {
+fn rolesanywhere_action(method: &Method, segs: &[&str]) -> Option<&'static str> {
+    Some(match (method.as_str(), segs) {
         ("GET", ["trustanchors"]) => "ListTrustAnchors",
         ("POST", ["trustanchors"]) => "CreateTrustAnchor",
         ("GET", ["profiles"]) => "ListProfiles",
@@ -458,152 +554,412 @@ fn rolesanywhere_action(method: &Method, path: &str) -> Option<&'static str> {
     })
 }
 
-/// Why call `action` of `service` would run code that holds a role's
-/// credentials, whose output (a command's, a function's answer, a build's
-/// log) can carry them out encoded past any masking, or change who may act
-/// as the account, if it would. `params` are the names of the query's and
-/// form body's parameters (EC2's). Every IAM, Organizations and Roles
-/// Anywhere write is such a call.
-fn runs_code_or_changes_trust(
-    service: &str,
-    action: &str,
-    method: &Method,
-    params: &[String],
-) -> Option<String> {
+/// A request's parameters, for checks on their names and values.
+struct Fields<'a> {
+    /// The query's pairs and, for an RPC service, a form body's, decoded.
+    pairs: Vec<(String, String)>,
+    /// The body, if dine read it whole.
+    body: Option<&'a [u8]>,
+}
+
+impl Fields<'_> {
+    /// Whether a parameter's name contains `part`, in any letter case.
+    fn name_has(&self, part: &str) -> bool {
+        self.pairs
+            .iter()
+            .any(|(k, _)| k.to_ascii_lowercase().contains(part))
+    }
+
+    /// Whether parameter `name` is `value`, in any letter case.
+    fn is(&self, name: &str, value: &str) -> bool {
+        self.pairs
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case(name) && v.eq_ignore_ascii_case(value))
+    }
+
+    /// Whether the request names `word`: as a parameter's value
+    /// (`AttributeName=Policy`) or as a key in its JSON body
+    /// (`{"Attributes":{"Policy":..}}`). A body dine did not read could.
+    fn names(&self, word: &str) -> bool {
+        fn has_key(v: &serde_json::Value, word: &str) -> bool {
+            match v {
+                serde_json::Value::Object(m) => m
+                    .iter()
+                    .any(|(k, v)| k.eq_ignore_ascii_case(word) || has_key(v, word)),
+                serde_json::Value::Array(a) => a.iter().any(|v| has_key(v, word)),
+                _ => false,
+            }
+        }
+        let Some(body) = self.body else {
+            return true;
+        };
+        self.pairs.iter().any(|(_, v)| v.eq_ignore_ascii_case(word))
+            || serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|v| has_key(&v, word))
+    }
+}
+
+/// One checked request, as the code-running and trust checks see it.
+struct Asked<'a> {
+    service: &'a str,
+    /// The call's name, or empty when dine cannot tell.
+    action: &'a str,
+    method: &'a Method,
+    path: &'a str,
+    query: &'a str,
+    headers: &'a HeaderMap,
+    fields: &'a Fields<'a>,
+}
+
+/// Calls, in whichever service has them, that let another account (or
+/// anyone) use a resource: a resource policy, a permission, a grant.
+const SHARES: &[&str] = &[
+    "PutResourcePolicy",
+    "AddPermission",
+    "PutPermission",
+    "CreateGrant",
+    "PutKeyPolicy",
+    "SetRepositoryPolicy",
+    "PutRegistryPolicy",
+    "AddLayerVersionPermission",
+    "PutDestinationPolicy",
+    "ModifyDocumentPermission",
+];
+
+/// Whether call `c` would run code that holds a role's credentials, whose
+/// output (a command's, a function's answer, a build's log) can carry them
+/// out encoded past any masking, or give another account or anyone
+/// lasting access: if so, the call's name (`s3:PutObjectAcl`) and why.
+/// Every IAM, Organizations, Roles Anywhere, IAM Identity Center, Identity
+/// Store and RAM write is such a call, and so is every SageMaker, App
+/// Runner and Elastic Beanstalk write: running code is what they are for.
+fn runs_code_or_changes_trust(c: &Asked) -> Option<(String, String)> {
+    let (service, action) = (c.service, c.action);
     let a = action.to_ascii_lowercase();
     let is = |names: &[&str]| names.iter().any(|n| n.eq_ignore_ascii_case(action));
-    let param = |p: &str| params.iter().any(|n| n.to_ascii_lowercase().contains(p));
+    let param = |p: &str| c.fields.name_has(p);
     let reads = |prefixes: &[&str]| prefixes.iter().any(|p| a.starts_with(p));
-    let runs = match service {
-        "ssm" => is(&[
-            "SendCommand",
-            "StartAutomationExecution",
-            "StartSession",
-            "StartChangeRequestExecution",
-            "CreateAssociation",
-            "CreateAssociationBatch",
-            "UpdateAssociation",
-            "StartAssociationsOnce",
-            "RegisterTaskWithMaintenanceWindow",
-            "UpdateMaintenanceWindowTask",
-        ]),
-        "lambda" => is(&[
-            "CreateFunction",
-            "UpdateFunctionCode",
-            "UpdateFunctionConfiguration",
-            "Invoke",
-            "InvokeAsync",
-            "InvokeWithResponseStream",
-            "CreateFunctionUrlConfig",
-            "UpdateFunctionUrlConfig",
-            "AddPermission",
-        ]),
-        "ecs" => is(&[
-            "RunTask",
-            "StartTask",
-            "ExecuteCommand",
-            "CreateService",
-            "UpdateService",
-        ]),
-        "codebuild" => is(&[
-            "StartBuild",
-            "StartBuildBatch",
-            "RetryBuild",
-            "RetryBuildBatch",
-            "CreateProject",
-            "UpdateProject",
-        ]),
-        "cloudformation" => is(&[
-            "CreateStack",
-            "UpdateStack",
-            "CreateChangeSet",
-            "ExecuteChangeSet",
-            "CreateStackSet",
-            "UpdateStackSet",
-            "CreateStackInstances",
-        ]),
-        // An instance with a role: named, or in a launch template that
-        // may name one; a role given to one; new user data on one.
-        "ec2" => {
-            is(&[
-                "AssociateIamInstanceProfile",
-                "ReplaceIamInstanceProfileAssociation",
-            ]) || param("iaminstanceprofile")
-                || (is(&["RunInstances"]) && param("launchtemplate"))
-                || (is(&["ModifyInstanceAttribute"]) && param("userdata"))
-        }
-        "iam" => !reads(&["get", "list", "generate", "simulate"]),
-        "organizations" => !reads(&["describe", "list"]),
-        "rolesanywhere" => *method != Method::GET && *method != Method::HEAD,
-        _ => false,
-    };
+    let mut called = action.to_owned();
+    let runs = is(SHARES)
+        || match service {
+            "ssm" => is(&[
+                "SendCommand",
+                "StartAutomationExecution",
+                "StartSession",
+                "StartChangeRequestExecution",
+                "CreateAssociation",
+                "CreateAssociationBatch",
+                "UpdateAssociation",
+                "StartAssociationsOnce",
+                "RegisterTaskWithMaintenanceWindow",
+                "UpdateMaintenanceWindowTask",
+                "CreateDocument",
+                "UpdateDocument",
+                "UpdateDocumentDefaultVersion",
+            ]),
+            "lambda" => is(&[
+                "CreateFunction",
+                "UpdateFunctionCode",
+                "UpdateFunctionConfiguration",
+                "Invoke",
+                "InvokeAsync",
+                "InvokeWithResponseStream",
+                "CreateFunctionUrlConfig",
+                "UpdateFunctionUrlConfig",
+            ]),
+            "ecs" => is(&[
+                "RunTask",
+                "StartTask",
+                "ExecuteCommand",
+                "CreateService",
+                "UpdateService",
+                "CreateTaskSet",
+                "RegisterTaskDefinition",
+            ]),
+            "codebuild" => is(&[
+                "StartBuild",
+                "StartBuildBatch",
+                "RetryBuild",
+                "RetryBuildBatch",
+                "CreateProject",
+                "UpdateProject",
+            ]),
+            "cloudformation" => is(&[
+                "CreateStack",
+                "UpdateStack",
+                "CreateChangeSet",
+                "ExecuteChangeSet",
+                "CreateStackSet",
+                "UpdateStackSet",
+                "CreateStackInstances",
+            ]),
+            // An instance with a role: named, or in a launch template that
+            // may name one (a fleet's, a new or newly default version's);
+            // a role given to one; new user data on one.
+            "ec2" => {
+                is(&[
+                    "AssociateIamInstanceProfile",
+                    "ReplaceIamInstanceProfileAssociation",
+                    "CreateLaunchTemplate",
+                    "CreateLaunchTemplateVersion",
+                    "ModifyLaunchTemplate",
+                    "CreateFleet",
+                    "RequestSpotFleet",
+                    "RequestSpotInstances",
+                ]) || param("iaminstanceprofile")
+                    || (is(&["RunInstances"]) && param("launchtemplate"))
+                    || (is(&["ModifyInstanceAttribute"])
+                        && (param("userdata") || c.fields.is("Attribute", "userData")))
+            }
+            "autoscaling" => is(&[
+                "CreateLaunchConfiguration",
+                "CreateAutoScalingGroup",
+                "UpdateAutoScalingGroup",
+                "StartInstanceRefresh",
+            ]),
+            "scheduler" => is(&["CreateSchedule", "UpdateSchedule"]),
+            "events" => is(&["PutTargets"]),
+            "states" => is(&[
+                "CreateStateMachine",
+                "UpdateStateMachine",
+                "StartExecution",
+                "StartSyncExecution",
+                "RedriveExecution",
+                "TestState",
+            ]),
+            "glue" => is(&[
+                "CreateJob",
+                "UpdateJob",
+                "StartJobRun",
+                "CreateSession",
+                "RunStatement",
+                "CreateDevEndpoint",
+                "UpdateDevEndpoint",
+                "CreateTrigger",
+                "UpdateTrigger",
+                "StartTrigger",
+                "StartWorkflowRun",
+                "ResumeWorkflowRun",
+                "CreateUserDefinedFunction",
+                "UpdateUserDefinedFunction",
+            ]),
+            "batch" => is(&[
+                "SubmitJob",
+                "RegisterJobDefinition",
+                "CreateComputeEnvironment",
+                "UpdateComputeEnvironment",
+            ]),
+            "kms" => is(&["CreateKey", "ReplicateKey"]) && c.fields.names("Policy"),
+            "sns" => is(&["CreateTopic", "SetTopicAttributes"]) && c.fields.names("Policy"),
+            "sqs" => is(&["CreateQueue", "SetQueueAttributes"]) && c.fields.names("Policy"),
+            "s3" => match s3_shares(c) {
+                Some(n) => {
+                    called = n.to_owned();
+                    true
+                }
+                None => false,
+            },
+            "iam" => !reads(&["get", "list", "generate", "simulate"]),
+            "organizations" => !reads(&["describe", "list"]),
+            "rolesanywhere" => *c.method != Method::GET && *c.method != Method::HEAD,
+            "sso-admin" => !reads(&["describe", "list", "get"]),
+            "identitystore" => !reads(&["describe", "list", "get", "ismemberingroups"]),
+            "ram" => !reads(&["get", "list"]),
+            "sagemaker" => !reads(&[
+                "describe",
+                "list",
+                "search",
+                "get",
+                "batchdescribe",
+                "batchget",
+                "query",
+            ]),
+            "apprunner" => !reads(&["describe", "list"]),
+            "elasticbeanstalk" => !reads(&["describe", "list", "check", "validate", "retrieve"]),
+            _ => false,
+        };
     runs.then(|| {
-        let name = match action {
-            "" => format!("{service}:{method}"),
+        let name = match called.as_str() {
+            "" => format!("{service}:{}", c.method),
             a => format!("{service}:{a}"),
         };
-        format!(
+        let why = format!(
             "{name} runs code holding the account's role or changes who may act as the account; \
              dine refuses it unless the account's action list names {name} itself"
-        )
+        );
+        (name, why)
     })
 }
 
-/// What S3 call a path-style request is, roughly, for the audit log.
-fn s3_action(method: &Method, path: &str, query: &str, headers: &HeaderMap) -> String {
-    let keys: Vec<&str> = query
-        .split('&')
-        .filter(|p| !p.is_empty())
-        .map(|p| p.split('=').next().unwrap_or(""))
+/// The S3 call, if any, that would let another account or anyone at a
+/// bucket or object: a policy, an ACL (as a call, or as `x-amz-acl` or
+/// `x-amz-grant-*` on a write), or a public access block changed.
+fn s3_shares(c: &Asked) -> Option<&'static str> {
+    if *c.method == Method::GET || *c.method == Method::HEAD {
+        return None;
+    }
+    const NAMED: &[&str] = &[
+        "PutBucketPolicy",
+        "PutBucketAcl",
+        "PutObjectAcl",
+        "PutPublicAccessBlock",
+        "DeletePublicAccessBlock",
+        "PutAccessPointPolicy",
+        "PutMultiRegionAccessPointPolicy",
+    ];
+    if let Some(n) = NAMED.iter().find(|n| n.eq_ignore_ascii_case(c.action)) {
+        return Some(n);
+    }
+    let segs = segments(c.path);
+    let object = segs.len() > 1;
+    let acl = if object {
+        "PutObjectAcl"
+    } else {
+        "PutBucketAcl"
+    };
+    // S3 Control: any policy or public access block under it.
+    if segs.first().is_some_and(|s| s == "v20180820") {
+        let p = segs.join("/").to_ascii_lowercase();
+        return if p.contains("policy") {
+            Some("PutAccessPointPolicy")
+        } else if p.contains("publicaccessblock") {
+            Some("PutPublicAccessBlock")
+        } else {
+            None
+        };
+    }
+    // Every subresource, however many the query names: S3 picks one.
+    let keys: Vec<String> = form_urlencoded::parse(c.query.as_bytes())
+        .map(|(k, _)| k.to_ascii_lowercase())
         .collect();
-    let has = |k: &str| keys.contains(&k);
+    let has = |k: &str| keys.iter().any(|x| x == k);
+    if has("policy") && *c.method != Method::DELETE {
+        return Some("PutBucketPolicy");
+    }
+    if has("acl") {
+        return Some(acl);
+    }
+    if has("publicaccessblock") {
+        return Some("PutPublicAccessBlock");
+    }
+    let private = |v: &HeaderValue| {
+        matches!(
+            v.to_str().unwrap_or("?"),
+            "private" | "bucket-owner-read" | "bucket-owner-full-control"
+        )
+    };
+    let grants = c
+        .headers
+        .keys()
+        .any(|k| k.as_str().starts_with("x-amz-grant-"))
+        || c.headers.get_all("x-amz-acl").iter().any(|v| !private(v));
+    grants.then_some(acl)
+}
+
+/// What S3 call a path-style request is, for the audit log and action
+/// limits.
+fn s3_action(method: &Method, path: &str, query: &str, headers: &HeaderMap) -> String {
+    let keys: Vec<String> = form_urlencoded::parse(query.as_bytes())
+        .map(|(k, _)| k.into_owned())
+        .collect();
+    let has = |k: &str| keys.iter().any(|x| x == k);
     let trimmed = path.trim_start_matches('/');
-    let object = trimmed.split_once('/').is_some_and(|(_, k)| !k.is_empty());
     let m = method.as_str();
     if trimmed.is_empty() {
         return if m == "GET" { "ListBuckets" } else { m }.to_owned();
     }
-    let a = if object {
-        match m {
-            "GET" => "GetObject",
-            "HEAD" => "HeadObject",
-            "DELETE" if has("uploadId") => "AbortMultipartUpload",
-            "DELETE" => "DeleteObject",
-            "POST" if has("uploads") => "CreateMultipartUpload",
-            "POST" if has("uploadId") => "CompleteMultipartUpload",
-            "PUT" if has("uploadId") => "UploadPart",
-            "PUT" if headers.contains_key("x-amz-copy-source") => "CopyObject",
-            "PUT" => "PutObject",
-            _ => m,
+    let segs = segments(path);
+    let segs: Vec<&str> = segs.iter().map(String::as_str).collect();
+    if segs.first() == Some(&"v20180820") {
+        // S3 Control.
+        return match (m, segs.as_slice()) {
+            ("PUT", [_, "accesspoint", _, "policy"]) => "PutAccessPointPolicy",
+            ("PUT", [_, "bucket", _, "policy"]) => "PutBucketPolicy",
+            ("POST", [_, "async-requests", "mrap", "put-policy"]) => {
+                "PutMultiRegionAccessPointPolicy"
+            }
+            ("PUT", [_, "configuration", "publicAccessBlock"]) => "PutPublicAccessBlock",
+            ("DELETE", [_, "configuration", "publicAccessBlock"]) => "DeletePublicAccessBlock",
+            _ => return format!("{m} {path}"),
         }
-    } else {
-        let list = |k: &str| {
+        .to_owned();
+    }
+    let object = trimmed.split_once('/').is_some_and(|(_, k)| !k.is_empty());
+    if object {
+        let plain = |k: &str| {
             matches!(
                 k,
-                "list-type"
-                    | "prefix"
-                    | "delimiter"
-                    | "max-keys"
-                    | "continuation-token"
-                    | "start-after"
-                    | "marker"
-                    | "encoding-type"
-                    | "fetch-owner"
-                    | "x-id"
-            )
+                "uploadId" | "partNumber" | "versionId" | "uploads" | "x-id" | "select-type"
+            ) || k.starts_with("response-")
         };
-        if let Some(sub) = keys.iter().find(|k| !list(k)) {
-            return format!("{m} ?{sub}");
-        }
-        match m {
-            "GET" => "ListObjects",
-            "HEAD" => "HeadBucket",
-            "PUT" => "CreateBucket",
-            "DELETE" => "DeleteBucket",
-            _ => m,
-        }
+        let subs: Vec<&str> = keys
+            .iter()
+            .map(String::as_str)
+            .filter(|k| !plain(k))
+            .collect();
+        let a = match (m, subs.as_slice()) {
+            ("GET", []) => "GetObject",
+            ("HEAD", []) => "HeadObject",
+            ("DELETE", []) if has("uploadId") => "AbortMultipartUpload",
+            ("DELETE", []) => "DeleteObject",
+            ("POST", []) if has("uploads") => "CreateMultipartUpload",
+            ("POST", []) if has("uploadId") => "CompleteMultipartUpload",
+            ("PUT", []) if has("uploadId") => "UploadPart",
+            ("PUT", []) if headers.contains_key("x-amz-copy-source") => "CopyObject",
+            ("PUT", []) => "PutObject",
+            ("GET", ["acl"]) => "GetObjectAcl",
+            ("PUT", ["acl"]) => "PutObjectAcl",
+            ("GET", ["tagging"]) => "GetObjectTagging",
+            ("PUT", ["tagging"]) => "PutObjectTagging",
+            ("DELETE", ["tagging"]) => "DeleteObjectTagging",
+            ("GET", ["attributes"]) => "GetObjectAttributes",
+            ("GET", ["retention"]) => "GetObjectRetention",
+            ("PUT", ["retention"]) => "PutObjectRetention",
+            ("GET", ["legal-hold"]) => "GetObjectLegalHold",
+            ("PUT", ["legal-hold"]) => "PutObjectLegalHold",
+            ("POST", ["restore"]) => "RestoreObject",
+            ("POST", ["select"]) => "SelectObjectContent",
+            (_, []) => m,
+            _ => return format!("{m} ?{}", subs.join("&")),
+        };
+        return a.to_owned();
+    }
+    let list = |k: &str| {
+        matches!(
+            k,
+            "list-type"
+                | "prefix"
+                | "delimiter"
+                | "max-keys"
+                | "continuation-token"
+                | "start-after"
+                | "marker"
+                | "encoding-type"
+                | "fetch-owner"
+                | "x-id"
+        )
     };
-    a.to_owned()
+    if let Some(sub) = keys.iter().find(|k| !list(k)) {
+        return match (m, sub.as_str()) {
+            ("GET", "policy") => "GetBucketPolicy",
+            ("PUT", "policy") => "PutBucketPolicy",
+            ("DELETE", "policy") => "DeleteBucketPolicy",
+            ("GET", "acl") => "GetBucketAcl",
+            ("PUT", "acl") => "PutBucketAcl",
+            ("GET", "publicAccessBlock") => "GetPublicAccessBlock",
+            ("PUT", "publicAccessBlock") => "PutPublicAccessBlock",
+            ("DELETE", "publicAccessBlock") => "DeletePublicAccessBlock",
+            _ => return format!("{m} ?{sub}"),
+        }
+        .to_owned();
+    }
+    match m {
+        "GET" => "ListObjects",
+        "HEAD" => "HeadBucket",
+        "PUT" => "CreateBucket",
+        "DELETE" => "DeleteBucket",
+        _ => m,
+    }
+    .to_owned()
 }
 
 /// The values named `name` in a query string or form body, decoded.
@@ -1103,25 +1459,47 @@ fn vet(
             v.get(..33)
                 .is_some_and(|t| t.eq_ignore_ascii_case("application/x-www-form-urlencoded"))
         });
-    let mut actions: Vec<String> = Vec::new();
-    if let Some(t) = parts.headers.get("x-amz-target") {
-        let t = t.to_str().unwrap_or("");
-        actions.push(t.rsplit('.').next().unwrap_or(t).to_owned());
-    }
-    actions.extend(params(query.as_bytes(), "Action"));
+    // Each service's call is named the way AWS reads it (`Protocol`).
+    let proto = protocol(&service);
+    let rest = proto == Protocol::Rest || (proto == Protocol::Unknown && path != "/");
+    let targets: Vec<String> = parts
+        .headers
+        .get_all("x-amz-target")
+        .iter()
+        .map(|t| {
+            let t = t.to_str().unwrap_or("");
+            t.rsplit('.').next().unwrap_or(t).to_owned()
+        })
+        .collect();
+    let mut named = params(query.as_bytes(), "Action");
     match &body {
         // AWS's query parser reads a body's Action whatever its
         // content type says, so the check does too.
-        ReadBody::Whole(b) if !s3 => actions.extend(params(b, "Action")),
-        ReadBody::Partial(..) if form => {
+        ReadBody::Whole(b) if !rest => named.extend(params(b, "Action")),
+        ReadBody::Partial(..) if form || !rest => {
             return Err(refuse(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "RequestEntityTooLarge",
-                format!("dine: form bodies over {} MiB are refused", BUFFERED >> 20),
+                format!(
+                    "dine: {service} bodies over {} MiB are refused",
+                    BUFFERED >> 20
+                ),
             ));
         }
         _ => {}
     }
+    if rest && !(targets.is_empty() && named.is_empty()) {
+        return Err(denied(format!(
+            "dine: {service} calls are named by method and path, and AWS does not read the X-Amz-Target or Action this request also names one by"
+        )));
+    }
+    if targets.len() > 1 || (!targets.is_empty() && !named.is_empty()) {
+        return Err(denied(
+            "dine: the request names its action more than one way (X-Amz-Target and Action, or two X-Amz-Targets)".into(),
+        ));
+    }
+    let mut actions = targets;
+    actions.extend(named);
     actions.sort();
     actions.dedup();
     if actions.len() > 1 {
@@ -1130,18 +1508,16 @@ fn vet(
             actions.join(", ")
         )));
     }
-    // REST calls name their action in the method and path.
-    let rest = match service.as_str() {
-        "lambda" => lambda_action(&parts.method, &path),
-        "rolesanywhere" => rolesanywhere_action(&parts.method, &path),
-        _ => None,
+    let by_path = if rest {
+        rest_action(&service, &parts.method, &path, &query, &parts.headers)
+    } else {
+        None
     };
-    used.action = match (actions.first(), rest) {
-        (Some(a), _) => a.clone(),
-        (None, Some(r)) => r.to_owned(),
-        (None, None) if s3 => s3_action(&parts.method, &path, &query, &parts.headers),
-        (None, None) => used.action.clone(),
-    };
+    // What the call is named, if dine can tell.
+    let action = actions.first().cloned().or(by_path).unwrap_or_default();
+    if !action.is_empty() {
+        used.action.clone_from(&action);
+    }
     used.resource = path.trim_start_matches('/').to_owned();
     if !s3 && path == "/" {
         used.resource.clear();
@@ -1161,13 +1537,8 @@ fn vet(
         )));
     }
     if !l.actions.is_empty() {
-        let named = match actions.first() {
-            Some(a) => a.clone(),
-            None if s3 || rest.is_some() => used.action.clone(),
-            None => String::new(),
-        };
-        let full = format!("{service}:{named}");
-        if named.is_empty() || !l.actions.iter().any(|p| action_matches(p, &full)) {
+        let full = format!("{service}:{action}");
+        if action.is_empty() || !l.actions.iter().any(|p| action_matches(p, &full)) {
             return Err(denied(format!(
                 "dine: {full} is not an action this agent may use (allowed: {})",
                 l.actions.join(", ")
@@ -1194,29 +1565,38 @@ fn vet(
     if let Some(why) = hands_back_credentials(&service, &actions, &path, decrypts) {
         return Err(denied(format!("dine: {why}")));
     }
-    // What the action is called, and the parameters EC2 reads.
-    let action = match (actions.first(), rest) {
-        (Some(a), _) => a.as_str(),
-        (None, Some(r)) => r,
-        (None, None) => "",
-    };
-    let mut names: Vec<String> = form_urlencoded::parse(query.as_bytes())
-        .map(|(k, _)| k.into_owned())
+    let mut pairs: Vec<(String, String)> = form_urlencoded::parse(query.as_bytes())
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
         .collect();
     if let ReadBody::Whole(b) = &body
-        && !s3
+        && proto != Protocol::Rest
     {
-        names.extend(form_urlencoded::parse(b).map(|(k, _)| k.into_owned()));
+        pairs.extend(form_urlencoded::parse(b).map(|(k, v)| (k.into_owned(), v.into_owned())));
     }
-    if let Some(why) = runs_code_or_changes_trust(&service, action, &parts.method, &names) {
+    let fields = Fields {
+        pairs,
+        body: match &body {
+            ReadBody::Whole(b) => Some(b.as_ref()),
+            ReadBody::Partial(..) => None,
+        },
+    };
+    let asked = Asked {
+        service: &service,
+        action: &action,
+        method: &parts.method,
+        path: &path,
+        query: &query,
+        headers: &parts.headers,
+        fields: &fields,
+    };
+    if let Some((name, why)) = runs_code_or_changes_trust(&asked) {
         // The owner's opt-in: the account's action list names this one
         // call itself, not by a wildcard.
-        let full = format!("{service}:{action}");
-        let named = !action.is_empty()
-            && l.actions
-                .iter()
-                .any(|p| !p.contains('*') && p.eq_ignore_ascii_case(&full));
-        if !named {
+        let named = l
+            .actions
+            .iter()
+            .any(|p| !p.contains('*') && p.eq_ignore_ascii_case(&name));
+        if !named || action.is_empty() {
             return Err(denied(format!("dine: {why}")));
         }
     }

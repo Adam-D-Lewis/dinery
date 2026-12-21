@@ -1484,3 +1484,522 @@ async fn code_running_and_trust_changing_calls_are_refused() {
         .await;
     assert_eq!(status, 403, "{body}");
 }
+
+/// A call is named the way its service reads it: a REST service (S3,
+/// Lambda, the SSO portal) by its method and path alone, so an
+/// `X-Amz-Target` header or `Action` parameter on one, which AWS never
+/// reads, is refused rather than believed; a service dine does not know
+/// is held to the same off its root path. No request may name its call
+/// both by `X-Amz-Target` and by `Action`, or by two `X-Amz-Target`s.
+#[tokio::test]
+async fn a_call_is_named_only_as_its_service_reads_it() {
+    let pki = Pki::new();
+    let (upstream, seen) = fake_aws(&pki).await;
+    let limits = Limits {
+        actions: vec![
+            "s3:GetObject".into(),
+            "mediatailor:Get*".into(),
+            "ssm:GetParameter".into(),
+            "sqs:SendMessage".into(),
+        ],
+        ..Limits::default()
+    };
+    let (_p, open, _) = proxy(vec![grant(&pki, &upstream, Limits::default())]).await;
+    let (_p2, limited, _) = proxy(vec![grant(&pki, &upstream, limits)]).await;
+    fn with<'a>(mut c: Call<'a>, headers: &[(&'a str, &'a str)]) -> Call<'a> {
+        c.extra.extend_from_slice(headers);
+        c.body = b"{}".to_vec();
+        c
+    }
+    let target = |t| [("x-amz-target", t), ("content-type", "application/json")];
+    let mut passed = Vec::new();
+    for (name, addr, call) in [
+        (
+            "lambda Invoke named GetFunction",
+            &open,
+            with(
+                Call::new("POST", "/2015-03-31/functions/f/invocations", "lambda"),
+                &target("AWSGirApiService.GetFunction"),
+            ),
+        ),
+        (
+            "lambda Invoke with ?Action=GetFunction",
+            &open,
+            with(
+                Call::new(
+                    "POST",
+                    "/2015-03-31/functions/f/invocations?Action=GetFunction",
+                    "lambda",
+                ),
+                &[("content-type", "application/json")],
+            ),
+        ),
+        (
+            "lambda UpdateFunctionCode named GetFunction",
+            &open,
+            with(
+                Call::new("PUT", "/2015-03-31/functions/f/code", "lambda"),
+                &target("x.GetFunction"),
+            ),
+        ),
+        (
+            "lambda CreateFunction named ListFunctions",
+            &open,
+            with(
+                Call::new("POST", "/2015-03-31/functions", "lambda"),
+                &target("x.ListFunctions"),
+            ),
+        ),
+        (
+            "SSO role credentials named ListAccounts",
+            &open,
+            with(
+                Call::new(
+                    "GET",
+                    "/federation/credentials?role_name=r&account_id=123456789012",
+                    "sso",
+                ),
+                &target("SWBPortalService.ListAccounts"),
+            ),
+        ),
+        (
+            "S3 PutObject with ?Action=GetObject under an s3:GetObject limit",
+            &limited,
+            Call::new("PUT", "/bucket/key?Action=GetObject", "s3"),
+        ),
+        (
+            "an unknown REST service's write named Get*",
+            &limited,
+            with(
+                Call::new("PUT", "/playbackConfiguration", "mediatailor"),
+                &target("x.GetPlaybackConfiguration"),
+            ),
+        ),
+        (
+            "X-Amz-Target and Action together",
+            &limited,
+            with(
+                Call::new("POST", "/?Action=GetParameter", "ssm"),
+                &target("AmazonSSM.GetParameter"),
+            ),
+        ),
+        (
+            "two X-Amz-Targets",
+            &limited,
+            with(
+                Call::new("POST", "/", "ssm"),
+                &[
+                    ("x-amz-target", "AmazonSSM.GetParameter"),
+                    ("x-amz-target", "AmazonSSM.SendCommand"),
+                    ("content-type", "application/x-amz-json-1.1"),
+                ],
+            ),
+        ),
+    ] {
+        let (status, _, body) = call.send(addr).await;
+        let why = if name.contains("together") || name.contains("two") {
+            "more than one way"
+        } else {
+            "named by method and path"
+        };
+        if status != 403 || !body.contains(why) {
+            passed.push(format!("{name}: {status} {body}"));
+        }
+    }
+    assert!(passed.is_empty(), "not refused: {passed:#?}");
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "a refused call reached AWS"
+    );
+
+    // Calls named the way their services read them still pass.
+    for (addr, call) in [
+        (
+            &open,
+            with(Call::new("GET", "/2015-03-31/functions/f", "lambda"), &[]),
+        ),
+        (&limited, Call::new("GET", "/bucket/key", "s3")),
+        (
+            &limited,
+            with(
+                Call::new("POST", "/", "ssm"),
+                &target("AmazonSSM.GetParameter"),
+            ),
+        ),
+        (
+            &limited,
+            with(
+                Call::new("POST", "/", "sqs"),
+                &target("AmazonSQS.SendMessage"),
+            ),
+        ),
+        (
+            &limited,
+            Call::new("POST", "/", "sqs").form("Action=SendMessage&QueueUrl=q&Version=2012-11-05"),
+        ),
+    ] {
+        let (status, _, body) = call.send(addr).await;
+        assert_eq!(status, 200, "{} {}: {body}", call.method, call.path_query);
+    }
+}
+
+/// More calls that run code holding a role or give an outside party
+/// lasting access, each refused unless the account's action list names
+/// it: new user data on an instance (by name or as `Attribute=userData`),
+/// launch templates and fleets, Auto Scaling groups, schedules and event
+/// targets, state machines, Glue jobs and sessions, Batch jobs,
+/// SSM documents, ECS task definitions, SageMaker, App Runner and Elastic
+/// Beanstalk writes, every IAM Identity Center, Identity Store and RAM
+/// write, and resource policies, grants and ACLs (S3, KMS, Secrets
+/// Manager, ECR, SNS, SQS, Lambda). The ordinary writes beside them pass.
+#[tokio::test]
+async fn more_code_running_and_trust_changing_calls_are_refused() {
+    let pki = Pki::new();
+    let (upstream, seen) = fake_aws(&pki).await;
+    let (_p, addr, _uses) = proxy(vec![grant(&pki, &upstream, Limits::default())]).await;
+    fn json<'a>(service: &'a str, target: &'a str, body: &str) -> Call<'a> {
+        let mut c = Call::new("POST", "/", service);
+        c.extra = vec![
+            ("x-amz-target", target),
+            ("content-type", "application/x-amz-json-1.1"),
+        ];
+        c.body = body.as_bytes().to_vec();
+        c
+    }
+    fn rest<'a>(method: &'a str, path: &'a str, service: &'a str) -> Call<'a> {
+        let mut c = Call::new(method, path, service);
+        c.extra = vec![("content-type", "application/json")];
+        c.body = b"{}".to_vec();
+        c
+    }
+    let query = |service: &'static str, version: &'static str| {
+        move |action: &str, extra: &str| {
+            Call::new("POST", "/", service)
+                .form(&format!("Action={action}{extra}&Version={version}"))
+        }
+    };
+    let ec2 = query("ec2", "2016-11-15");
+    let asg = query("autoscaling", "2011-01-01");
+    let eb = query("elasticbeanstalk", "2010-12-01");
+    let sns = query("sns", "2010-03-31");
+    let sqs = query("sqs", "2012-11-05");
+    let mut grant_read = Call::new("PUT", "/bucket/key", "s3");
+    grant_read.extra = vec![("x-amz-grant-read", "id=outside")];
+    let mut public = Call::new("PUT", "/bucket/key", "s3");
+    public.extra = vec![("x-amz-acl", "public-read")];
+    let mut passed = Vec::new();
+    for (name, call) in [
+        (
+            "ec2:ModifyInstanceAttribute",
+            ec2(
+                "ModifyInstanceAttribute",
+                "&InstanceId=i-1&Attribute=userData&Value=Y3VybA%3D%3D",
+            ),
+        ),
+        (
+            "ec2:CreateLaunchTemplateVersion",
+            ec2(
+                "CreateLaunchTemplateVersion",
+                "&LaunchTemplateId=lt-1&SourceVersion=1&LaunchTemplateData.UserData=eA%3D%3D",
+            ),
+        ),
+        (
+            "ec2:CreateLaunchTemplate",
+            ec2("CreateLaunchTemplate", "&LaunchTemplateName=t"),
+        ),
+        (
+            "ec2:ModifyLaunchTemplate",
+            ec2(
+                "ModifyLaunchTemplate",
+                "&LaunchTemplateId=lt-1&SetDefaultVersion=2",
+            ),
+        ),
+        ("ec2:CreateFleet", ec2("CreateFleet", "&Type=instant")),
+        ("ec2:RequestSpotFleet", ec2("RequestSpotFleet", "")),
+        ("ec2:RequestSpotInstances", ec2("RequestSpotInstances", "")),
+        (
+            "autoscaling:CreateLaunchConfiguration",
+            asg("CreateLaunchConfiguration", "&LaunchConfigurationName=c"),
+        ),
+        (
+            "autoscaling:CreateAutoScalingGroup",
+            asg("CreateAutoScalingGroup", "&AutoScalingGroupName=g"),
+        ),
+        (
+            "autoscaling:UpdateAutoScalingGroup",
+            asg("UpdateAutoScalingGroup", "&AutoScalingGroupName=g"),
+        ),
+        (
+            "scheduler:CreateSchedule",
+            rest("POST", "/schedules/s", "scheduler"),
+        ),
+        (
+            "scheduler:UpdateSchedule",
+            rest("PUT", "/schedules/s", "scheduler"),
+        ),
+        (
+            "events:PutTargets",
+            json("events", "AWSEvents.PutTargets", r#"{"Rule":"r"}"#),
+        ),
+        (
+            "states:CreateStateMachine",
+            json("states", "AWSStepFunctions.CreateStateMachine", "{}"),
+        ),
+        (
+            "states:UpdateStateMachine",
+            json("states", "AWSStepFunctions.UpdateStateMachine", "{}"),
+        ),
+        (
+            "states:StartExecution",
+            json("states", "AWSStepFunctions.StartExecution", "{}"),
+        ),
+        (
+            "states:StartSyncExecution",
+            json("states", "AWSStepFunctions.StartSyncExecution", "{}"),
+        ),
+        ("glue:CreateJob", json("glue", "AWSGlue.CreateJob", "{}")),
+        ("glue:UpdateJob", json("glue", "AWSGlue.UpdateJob", "{}")),
+        (
+            "glue:StartJobRun",
+            json("glue", "AWSGlue.StartJobRun", "{}"),
+        ),
+        (
+            "glue:CreateSession",
+            json("glue", "AWSGlue.CreateSession", "{}"),
+        ),
+        (
+            "glue:RunStatement",
+            json("glue", "AWSGlue.RunStatement", "{}"),
+        ),
+        (
+            "glue:CreateDevEndpoint",
+            json("glue", "AWSGlue.CreateDevEndpoint", "{}"),
+        ),
+        ("batch:SubmitJob", rest("POST", "/v1/submitjob", "batch")),
+        (
+            "batch:RegisterJobDefinition",
+            rest("POST", "/v1/registerjobdefinition", "batch"),
+        ),
+        (
+            "ssm:UpdateDocument",
+            json("ssm", "AmazonSSM.UpdateDocument", "{}"),
+        ),
+        (
+            "ssm:CreateDocument",
+            json("ssm", "AmazonSSM.CreateDocument", "{}"),
+        ),
+        (
+            "ssm:UpdateAssociation",
+            json("ssm", "AmazonSSM.UpdateAssociation", "{}"),
+        ),
+        (
+            "ecs:CreateTaskSet",
+            json(
+                "ecs",
+                "AmazonEC2ContainerServiceV20141113.CreateTaskSet",
+                "{}",
+            ),
+        ),
+        (
+            "ecs:RegisterTaskDefinition",
+            json(
+                "ecs",
+                "AmazonEC2ContainerServiceV20141113.RegisterTaskDefinition",
+                "{}",
+            ),
+        ),
+        (
+            "sagemaker:CreateTrainingJob",
+            json("sagemaker", "SageMaker.CreateTrainingJob", "{}"),
+        ),
+        (
+            "sagemaker:CreateProcessingJob",
+            json("sagemaker", "SageMaker.CreateProcessingJob", "{}"),
+        ),
+        (
+            "sagemaker:CreateNotebookInstance",
+            json("sagemaker", "SageMaker.CreateNotebookInstance", "{}"),
+        ),
+        (
+            "apprunner:CreateService",
+            json("apprunner", "AppRunner.CreateService", "{}"),
+        ),
+        (
+            "elasticbeanstalk:CreateEnvironment",
+            eb("CreateEnvironment", "&ApplicationName=a"),
+        ),
+        (
+            "sso-admin:CreateAccountAssignment",
+            json(
+                "sso-admin",
+                "SWBExternalService.CreateAccountAssignment",
+                "{}",
+            ),
+        ),
+        (
+            "identitystore:CreateGroupMembership",
+            json(
+                "identitystore",
+                "AWSIdentityStore.CreateGroupMembership",
+                "{}",
+            ),
+        ),
+        (
+            "secretsmanager:PutResourcePolicy",
+            json("secretsmanager", "secretsmanager.PutResourcePolicy", "{}"),
+        ),
+        (
+            "kms:CreateGrant",
+            json("kms", "TrentService.CreateGrant", "{}"),
+        ),
+        (
+            "kms:PutKeyPolicy",
+            json("kms", "TrentService.PutKeyPolicy", "{}"),
+        ),
+        (
+            "s3:PutBucketPolicy",
+            Call::new("PUT", "/bucket?policy", "s3"),
+        ),
+        ("s3:PutBucketAcl", Call::new("PUT", "/bucket?acl", "s3")),
+        ("s3:PutObjectAcl", Call::new("PUT", "/bucket/key?acl", "s3")),
+        ("s3:PutObjectAcl", grant_read),
+        ("s3:PutObjectAcl", public),
+        (
+            "s3:PutAccessPointPolicy",
+            Call::new("PUT", "/v20180820/accesspoint/ap/policy", "s3"),
+        ),
+        (
+            "lambda:AddPermission",
+            rest("POST", "/2015-03-31/functions/f/policy", "lambda"),
+        ),
+        (
+            "sns:SetTopicAttributes",
+            sns(
+                "SetTopicAttributes",
+                "&TopicArn=t&AttributeName=Policy&AttributeValue=%7B%7D",
+            ),
+        ),
+        ("sns:AddPermission", sns("AddPermission", "&TopicArn=t")),
+        (
+            "sqs:SetQueueAttributes",
+            json(
+                "sqs",
+                "AmazonSQS.SetQueueAttributes",
+                r#"{"QueueUrl":"q","Attributes":{"Policy":"{}"}}"#,
+            ),
+        ),
+        (
+            "sqs:SetQueueAttributes",
+            sqs(
+                "SetQueueAttributes",
+                "&QueueUrl=q&Attribute.1.Name=Policy&Attribute.1.Value=%7B%7D",
+            ),
+        ),
+        ("sqs:AddPermission", sqs("AddPermission", "&QueueUrl=q")),
+        (
+            "ecr:SetRepositoryPolicy",
+            json(
+                "ecr",
+                "AmazonEC2ContainerRegistry_V20150921.SetRepositoryPolicy",
+                "{}",
+            ),
+        ),
+        (
+            "ram:CreateResourceShare",
+            rest("POST", "/createresourceshare", "ram"),
+        ),
+    ] {
+        let (status, _, body) = call.send(&addr).await;
+        if status != 403 || !body.to_lowercase().contains(&name.to_lowercase()) {
+            passed.push(format!("{name}: {status} {body}"));
+        }
+    }
+    assert!(passed.is_empty(), "not refused: {passed:#?}");
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "a refused call reached AWS"
+    );
+
+    for (name, call) in [
+        (
+            "ec2:ModifyInstanceAttribute",
+            ec2(
+                "ModifyInstanceAttribute",
+                "&InstanceId=i-1&Attribute=instanceType&Value=t3.small",
+            ),
+        ),
+        (
+            "sqs:SetQueueAttributes",
+            json(
+                "sqs",
+                "AmazonSQS.SetQueueAttributes",
+                r#"{"QueueUrl":"q","Attributes":{"VisibilityTimeout":"30"}}"#,
+            ),
+        ),
+        (
+            "sns:SetTopicAttributes",
+            sns(
+                "SetTopicAttributes",
+                "&TopicArn=t&AttributeName=DisplayName&AttributeValue=x",
+            ),
+        ),
+        ("s3:PutObject", Call::new("PUT", "/bucket/key", "s3")),
+        (
+            "s3:GetBucketPolicy",
+            Call::new("GET", "/bucket?policy", "s3"),
+        ),
+        (
+            "glue:CreateTable",
+            json("glue", "AWSGlue.CreateTable", "{}"),
+        ),
+        (
+            "kms:CreateKey",
+            json("kms", "TrentService.CreateKey", r#"{"Description":"d"}"#),
+        ),
+        (
+            "sagemaker:ListTrainingJobs",
+            json("sagemaker", "SageMaker.ListTrainingJobs", "{}"),
+        ),
+        (
+            "ram:GetResourceShares",
+            rest("POST", "/getresourceshares", "ram"),
+        ),
+        (
+            "sso-admin:ListInstances",
+            json("sso-admin", "SWBExternalService.ListInstances", "{}"),
+        ),
+        (
+            "scheduler:ListSchedules",
+            rest("GET", "/schedules", "scheduler"),
+        ),
+        (
+            "batch:DescribeJobs",
+            rest("POST", "/v1/describejobs", "batch"),
+        ),
+    ] {
+        let (status, _, body) = call.send(&addr).await;
+        assert_eq!(status, 200, "{name}: {body}");
+    }
+
+    // The owner's opt-in, by exact name, holds for these too.
+    let limits = Limits {
+        actions: vec![
+            "batch:SubmitJob".into(),
+            "s3:PutBucketPolicy".into(),
+            "ec2:ModifyInstanceAttribute".into(),
+        ],
+        ..Limits::default()
+    };
+    let (_p, addr, _) = proxy(vec![grant(&pki, &upstream, limits)]).await;
+    for call in [
+        rest("POST", "/v1/submitjob", "batch"),
+        Call::new("PUT", "/bucket?policy", "s3"),
+        ec2(
+            "ModifyInstanceAttribute",
+            "&InstanceId=i-1&Attribute=userData&Value=eA%3D%3D",
+        ),
+    ] {
+        let (status, _, body) = call.send(&addr).await;
+        assert_eq!(status, 200, "{} {}: {body}", call.method, call.path_query);
+    }
+}
