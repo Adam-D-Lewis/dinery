@@ -69,6 +69,7 @@ async fn each_grant_records_who_made_it_and_a_revoke_ends_it() {
 #[tokio::test]
 async fn grants_from_before_records_are_stamped_once_and_kept() {
     let mut w = World::start_activated_with(vec![]);
+    w.d.list_owner(ALICE);
     assert!(matches!(
         common::ws::request_as(w.d.lan_addr(), ALICE, Request::Me).await,
         Response::Me { .. }
