@@ -144,6 +144,9 @@ function faults() {
 		if (r.width > 0 && (r.right > innerWidth - 8 || r.left < 8)) bad.push(`an icon in ${name(e.parentElement)} comes within 8px of the window's side`);
 	}
 
+	// An ellipsis draws only in a block box: a flex or grid box's text sits in boxes of its own, cut bare.
+	const ellipsis = (cs) => cs.textOverflow === "ellipsis" && !/flex|grid/.test(cs.display);
+
 	// Text cut by a box around it that hides overflow (not a pane that scrolls). An ellipsis shows only where the box
 	// holding the text is the one that cuts it; a box further out cuts it bare.
 	for (const e of all.filter(ownText)) {
@@ -158,7 +161,7 @@ function faults() {
 			const c = x.getBoundingClientRect();
 			const out = Math.max(c.left - t.left, t.right - c.right, c.top - t.top, t.bottom - c.bottom);
 			if (out <= 1) continue;
-			if (!(x === e && cs.textOverflow === "ellipsis")) bad.push(`${name(e)} is cut ${px(out)}px by ${x === e ? "its own box" : name(x)} with no ellipsis`);
+			if (!(x === e && ellipsis(cs))) bad.push(`${name(e)} is cut ${px(out)}px by ${x === e ? "its own box" : name(x)} with no ellipsis`);
 			break;
 		}
 	}
@@ -167,7 +170,7 @@ function faults() {
 	for (const e of all.filter(ownText)) {
 		const cs = getComputedStyle(e);
 		const cut = e.scrollWidth - e.clientWidth;
-		if (cut > 1 && cs.overflowX !== "visible" && cs.textOverflow !== "ellipsis" && !/auto|scroll/.test(cs.overflowX)) bad.push(`${name(e)} is cut off by ${cut}px with no ellipsis`);
+		if (cut > 1 && cs.overflowX !== "visible" && !ellipsis(cs) && !/auto|scroll/.test(cs.overflowX)) bad.push(`${name(e)} is cut off by ${cut}px with no ellipsis`);
 		if (cut > 1 && cs.overflowX === "visible" && cs.display !== "inline" && !e.matches("textarea, input")) bad.push(`${name(e)} spills ${cut}px out of its box`);
 	}
 
