@@ -355,7 +355,7 @@ async fn the_cli_on_a_worker_adds_and_lists_clouds_with_and_without_on() {
         ]
         .map(str::to_owned)
     };
-    let secret = "wJalrXUtnFEMIK7MDENGbPxRfiCYzz0SECRET0aws\n";
+    let secret = "placeholder-aws-secret\n";
     let a = aws("aws-here");
     let o = run_on_input(&f, &f.worker.d, &a.each_ref().map(String::as_str), secret);
     assert!(
@@ -3010,7 +3010,7 @@ async fn the_control_plane_takes_a_workers_cli_request_only_freshly_signed_for_i
             actions: vec![],
             roles_anywhere: None,
         },
-        secret: "wJalrXUtnFEMIK7MDENGbPxRfiCYzz0SECRET0aws".into(),
+        secret: "placeholder-aws-secret".into(),
     };
     let worker = f.keys[1].to_string();
     let pass = |req: &Request, signed: Option<&serde_json::Value>| Request::ToControlPlane {
