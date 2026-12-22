@@ -2479,7 +2479,7 @@ impl Resume {
 /// because the mount is degraded to read-only rather than refused.
 fn git_mount_reason(host: &str) -> String {
     format!(
-        "{host} holds a git repository; mount it read-only, or clone it inside the sandbox with `dine project add`. \
+        "{host} holds a git repository (or more than a million files and folders, too many to be sure it holds none); mount it read-only, or clone it inside the sandbox with `dine project add`. \
          An agent with write access could add git hooks or config that run on this machine the next time you use git there."
     )
 }
@@ -2555,50 +2555,49 @@ fn degraded_note(degraded: &[String]) -> Option<String> {
         many => (many.join(", "), "hold"),
     };
     Some(format!(
-        "dine mounted {list} read-only because it now {verb} a git repository: an agent with write \
+        "dine mounted {list} read-only because it now {verb} a git repository (or too many files to be sure it does not): an agent with write \
          access could plant git hooks or config that run on this machine. To make it writable \
          again, remove the repository and mount the folder again without --ro."
     ))
 }
 
-/// A git repository at `dir` or a few levels below. It spots a `.git` entry
-/// (a working tree's directory, or a submodule's or worktree's gitfile) and
-/// a bare repository (`HEAD`, `objects` and `refs` side by side). Best
-/// effort and bounded: it looks at a fixed number of directories and no
-/// deeper than a few levels, because the boot-time degrade to read-only
-/// ([`boot_mounts`]), not this early warning, is the real safety net.
+/// Whether `dir` may hold a git repository, at any depth: a `.git` entry
+/// (a working tree's directory, a submodule's or worktree's gitfile, or a
+/// link), or a `HEAD` beside `objects`, `refs` or `commondir` (a bare
+/// repository, or one whose objects and refs git finds elsewhere through
+/// `commondir`). Nothing is followed through a symbolic link. A tree with
+/// more entries than it reads counts as holding one: an agent could pad a
+/// folder to push a repository past any limit, so the scan fails closed.
 fn holds_git(dir: &std::path::Path) -> bool {
-    /// Directories the whole scan may look at.
-    const BUDGET: usize = 4096;
-    /// Levels below `dir` it descends.
-    const DEPTH: u8 = 4;
-    /// Entries it reads in any one directory.
-    const FANOUT: usize = 2048;
-    fn is_repo(dir: &std::path::Path) -> bool {
-        dir.join(".git").exists()
-            || (dir.join("HEAD").is_file()
-                && dir.join("objects").is_dir()
-                && dir.join("refs").is_dir())
-    }
-    fn walk(dir: &std::path::Path, depth: u8, budget: &mut usize) -> bool {
-        if *budget == 0 {
-            return false;
-        }
-        *budget -= 1;
-        if is_repo(dir) {
+    /// Entries (files and folders) the whole scan may read.
+    const BUDGET: usize = 1_000_000;
+    holds_git_within(dir, BUDGET)
+}
+
+/// [`holds_git`], reading at most `budget` entries.
+fn holds_git_within(dir: &std::path::Path, mut budget: usize) -> bool {
+    let has = |d: &std::path::Path, name: &str| std::fs::symlink_metadata(d.join(name)).is_ok();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        if has(&d, ".git")
+            || (has(&d, "HEAD") && ["objects", "refs", "commondir"].iter().any(|n| has(&d, n)))
+        {
             return true;
         }
-        depth > 0
-            && std::fs::read_dir(dir).is_ok_and(|entries| {
-                entries
-                    .flatten()
-                    .take(FANOUT)
-                    .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-                    .any(|e| walk(&e.path(), depth - 1, budget))
-            })
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            if budget == 0 {
+                return true;
+            }
+            budget -= 1;
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                dirs.push(e.path());
+            }
+        }
     }
-    let mut budget = BUDGET;
-    walk(dir, DEPTH, &mut budget)
+    false
 }
 
 /// A host directory to mount must exist and must not hold dine's own state.
@@ -2729,6 +2728,44 @@ mod tests {
         let deep = base.join("deep");
         std::fs::create_dir_all(deep.join("a/b/c/repo/.git")).unwrap();
         assert!(holds_git(&deep), "a repository a few levels down is found");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// An agent that wants a repository kept from `holds_git` cannot hide it
+    /// deeper down, among more folders than the scan reads, or as a
+    /// repository whose objects and refs live elsewhere (`commondir`, which
+    /// git follows). A folder too big to look through whole counts as one
+    /// that may hold a repository.
+    #[test]
+    fn holds_git_cannot_be_hidden_by_depth_breadth_or_commondir() {
+        let base = scratch("hide");
+
+        let deep = base.join("deep");
+        std::fs::create_dir_all(deep.join("a/b/c/d/e/f/.git")).unwrap();
+        assert!(holds_git(&deep), "a repository six levels down");
+
+        let wide = base.join("wide");
+        for i in 0..3000 {
+            std::fs::create_dir_all(wide.join(format!("d{i:04}"))).unwrap();
+        }
+        std::fs::create_dir_all(wide.join("zzzz/.git")).unwrap();
+        assert!(holds_git(&wide), "a repository beside 3000 folders");
+
+        let common = base.join("common");
+        std::fs::create_dir_all(common.join("x")).unwrap();
+        std::fs::create_dir_all(common.join("y/objects")).unwrap();
+        std::fs::create_dir_all(common.join("y/refs")).unwrap();
+        std::fs::write(common.join("x/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(common.join("x/commondir"), "../y\n").unwrap();
+        assert!(holds_git(&common.join("x")), "HEAD and a commondir");
+
+        let big = base.join("big");
+        for i in 0..10 {
+            std::fs::create_dir_all(big.join(format!("d{i}"))).unwrap();
+        }
+        assert!(!holds_git_within(&big, 100), "read whole: no repository");
+        assert!(holds_git_within(&big, 5), "too big to read whole");
 
         let _ = std::fs::remove_dir_all(&base);
     }
