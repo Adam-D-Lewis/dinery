@@ -15,8 +15,10 @@
 #    ever moved or deleted.
 # 4. The public key is added to crates/dine/release-key.pem, committed and
 #    pushed, so the next build trusts it.
-# Rotating: run it again. Keep the old public key in release-key.pem until
-# every machine runs a build that trusts the new one, then remove it.
+# Rotating: run it again. The new public key is pushed first and published
+# signed by the current key; the script waits for that, asks you to confirm
+# every machine runs it, and only then stores the new key. Keep the old
+# public key in release-key.pem until no machine needs it, then remove it.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -39,26 +41,71 @@ if ! gh api "repos/$repo/rulesets?per_page=100" --jq '.[] | select(.target == "t
 		gh api -X POST "repos/$repo/rulesets" --input - >/dev/null
 fi
 
-pub=$(mktemp)
-trap 'rm -f "$pub"' EXIT
-# ec_param_enc:named_curve: macOS's LibreSSL otherwise writes the curve's parameters out in full,
-# which dine's key parser (the p256 crate) rejects, and every build would trust no key.
-openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -pkeyopt ec_param_enc:named_curve 2>/dev/null |
-	tee >(openssl pkey -pubout >"$pub") |
-	gh secret set DINE_RELEASE_SIGNING_KEY --env release --repo "$repo"
-# Wait for the public half from the process substitution.
-for _ in $(seq 50); do grep -q 'END PUBLIC KEY' "$pub" && break; sleep 0.1; done
-grep -q 'END PUBLIC KEY' "$pub" || { echo "release-key: no public key was made" >&2; exit 1; }
-openssl pkey -pubin -in "$pub" -text -noout 2>/dev/null | grep -q 'ASN1 OID: prime256v1' ||
+# Whether the environment holds a key already: then this is a rotation.
+rotating=
+if gh secret list --env release --repo "$repo" --json name --jq '.[].name' 2>/dev/null | grep -qx DINE_RELEASE_SIGNING_KEY; then
+	rotating=1
+fi
+
+# The private key is kept in this shell's memory only, never on disk or in
+# an argument. ec_param_enc:named_curve: macOS's LibreSSL otherwise writes the
+# curve's parameters out in full, which dine's key parser (the p256 crate)
+# rejects, and every build would trust no key.
+key=$(openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -pkeyopt ec_param_enc:named_curve 2>/dev/null)
+pub=$(printf '%s\n' "$key" | openssl pkey -pubout)
+case $pub in *'END PUBLIC KEY'*) ;; *) echo "release-key: no public key was made" >&2; exit 1 ;; esac
+printf '%s\n' "$pub" | openssl pkey -pubin -text -noout 2>/dev/null | grep -q 'ASN1 OID: prime256v1' ||
 	{ echo "release-key: the key does not name its curve (P-256); dine could not read it" >&2; exit 1; }
+
+store_key() { printf '%s\n' "$key" | gh secret set DINE_RELEASE_SIGNING_KEY --env release --repo "$repo"; }
+push_public_key() {
+	printf '%s\n' "$pub" >>crates/dine/release-key.pem
+	git add crates/dine/release-key.pem
+	git commit -q -m "feat: builds trust the release signing key for self-update"
+	git pull -q --rebase
+	git push -q
+}
+# The serial of the newest build the edge release holds, 0 if none.
+edge_serial() {
+	local s
+	s=$(gh release download edge -R "$repo" -p dine-update.json -O - 2>/dev/null |
+		jq -r '.manifest | fromjson | .serial' 2>/dev/null) || s=0
+	case $s in '' | *[!0-9]*) s=0 ;; esac
+	echo "$s"
+}
+
+if [ -n "$rotating" ]; then
+	# A machine installs only a build signed by a key it trusts, and the edge
+	# release holds only the newest build. So the build that first trusts the
+	# new key is signed by the current one and reaches every machine before
+	# the new key signs anything; switching first would leave the fleet on
+	# its last build for good.
+	push_public_key
+	serial=$(git rev-list --count HEAD)
+	echo "Pushed the new public key (serial $serial). Waiting for CI to publish it as edge, signed by the current key..."
+	while [ "$(edge_serial)" -lt "$serial" ]; do sleep 30; done
+	echo "Edge now holds serial $(edge_serial). Before signing switches to the new key, every machine must run serial $serial or later"
+	echo "(dine update --status on the control plane lists each machine's build). A machine that does not yet would never update again."
+	printf 'Type yes once every machine does: '
+	read -r answer
+	if [ "$answer" != yes ]; then
+		echo "Not switched: the current key still signs, and the new key (trusted, but held by no one now) signs nothing. Run this again to rotate." >&2
+		exit 1
+	fi
+	store_key
+	GITHUB_REPOSITORY=$repo scripts/release-guard.sh
+	echo "DINE_RELEASE_SIGNING_KEY in $repo's release environment is now the new key. Remove the old public key from crates/dine/release-key.pem once no machine needs it."
+	exit 0
+fi
+
+# The first key in the environment. A key that was a repository secret
+# cannot be read back to move, so machines that trust only it need the new
+# public key once (docs/deploy.md, "On each machine, one last time").
+store_key
 if gh secret list --repo "$repo" --json name --jq '.[].name' | grep -qx DINE_RELEASE_SIGNING_KEY; then
 	gh secret delete DINE_RELEASE_SIGNING_KEY --repo "$repo"
 fi
 GITHUB_REPOSITORY=$repo scripts/release-guard.sh
-cat "$pub" >>crates/dine/release-key.pem
-git add crates/dine/release-key.pem
-git commit -q -m "feat: builds trust the release signing key for self-update"
-git pull -q --rebase
-git push -q
+push_public_key
 echo "DINE_RELEASE_SIGNING_KEY is set in $repo's release environment and its public key is pushed:"
-cat "$pub"
+printf '%s\n' "$pub"

@@ -11,7 +11,7 @@ pub mod pace;
 pub mod sign;
 
 use crate::paths::Paths;
-use dine_proto::update::{Build, Claim, UpdateEvent, UpdateSettings};
+use dine_proto::update::{Build, Claim, UpdateEvent, UpdateRecord, UpdateSettings};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -216,6 +216,39 @@ impl State {
 /// replaced on its own: the newest release may be older code than it.
 pub fn is_later(new: &Build, running: &Build) -> bool {
     running.serial > 0 && new.serial > running.serial && new.commit != running.commit
+}
+
+/// What a check that found nothing later than `running` says: up to date
+/// with `newest`, the channel's newest build, unless a machine of `fleet`
+/// (this one's own record included) runs a later build than it. Then the
+/// channel stopped getting builds (CI built them but published none), and
+/// no machine behind will ever move: that is said instead.
+pub fn not_later_note(
+    running: &Build,
+    newest: &Build,
+    channel: &str,
+    fleet: &[UpdateRecord],
+) -> String {
+    let ahead = fleet
+        .iter()
+        .filter(|r| r.running.serial > newest.serial)
+        .max_by_key(|r| r.running.serial);
+    match ahead {
+        None => format!(
+            "up to date: {} is the newest {channel} build",
+            running.short()
+        ),
+        Some(r) => format!(
+            "the {channel} release is behind: {} runs {} (serial {}), but the {channel} release holds {} (serial {}). Builds since are not published (see the release-guard job of CI, docs/deploy.md), so no machine behind updates; this one runs {} (serial {})",
+            r.name,
+            r.running.short(),
+            r.running.serial,
+            newest.short(),
+            newest.serial,
+            running.short(),
+            running.serial
+        ),
+    }
 }
 
 /// Whether `exe` is the binary in build `b`'s directory, `dine-<commit>`.

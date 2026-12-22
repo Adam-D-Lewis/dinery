@@ -157,6 +157,47 @@ fn self_update_takes_only_a_later_serial() {
     assert!(!is_later(&build("b", 13), &build("a", 0)));
 }
 
+/// When the channel has nothing later, a machine says it is up to date,
+/// unless a machine of the fleet (itself included) runs a later build than
+/// the newest the channel holds: then the channel stopped getting builds,
+/// and the machine says so instead of calling a stale build the newest.
+#[test]
+fn a_channel_behind_a_machine_of_the_fleet_is_called_stalled_not_newest() {
+    use dine::update::not_later_note;
+    let mut alpha = claiming("m-1", 1);
+    alpha.name = "alpha".into();
+    alpha.claim = None;
+    alpha.running = build(&"a".repeat(40), 403);
+    let mut beta = alpha.clone();
+    beta.name = "beta".into();
+    beta.running = build(&"c".repeat(40), 329);
+    let newest = build(&"c".repeat(40), 329);
+
+    let s = not_later_note(&beta.running, &newest, "edge", std::slice::from_ref(&beta));
+    assert_eq!(s, "up to date: cccccccccc is the newest edge build");
+
+    let s = not_later_note(
+        &beta.running,
+        &newest,
+        "edge",
+        &[beta.clone(), alpha.clone()],
+    );
+    assert!(!s.contains("newest edge build"), "{s}");
+    for word in [
+        "alpha",
+        "aaaaaaaaaa",
+        "403",
+        "cccccccccc",
+        "329",
+        "not published",
+    ] {
+        assert!(s.contains(word), "{word}: {s}");
+    }
+    // The machine that is ahead says it of itself.
+    let s = not_later_note(&alpha.running, &newest, "edge", &[beta, alpha.clone()]);
+    assert!(s.contains("alpha") && s.contains("not published"), "{s}");
+}
+
 fn claiming(machine: &str, since: u64) -> UpdateRecord {
     UpdateRecord {
         machine: machine.into(),
@@ -1057,14 +1098,19 @@ fn dined_installs_a_newer_signed_build_and_puts_back_one_that_does_not_come_up()
         m.home.join(format!(".local/lib/dine-{good}/dine"))
     );
 
-    // An older signed build is never installed over a newer one.
+    // An older signed build is never installed over a newer one, and the
+    // channel that went back is called behind, not up to date.
     publish(
         "3333333333333333333333333333333333333333",
         9,
         &std::fs::read(common::BIN).unwrap(),
     );
     let s = m.cli(&["update", "--now"]);
-    assert!(s.contains("up to date"), "{s}");
+    assert!(s.contains("the edge release is behind"), "{s}");
+    assert_eq!(
+        m.link(),
+        m.home.join(format!(".local/lib/dine-{good}/dine"))
+    );
 }
 
 /// A CLI device key left in the clear (written by a dine from before

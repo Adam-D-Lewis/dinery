@@ -848,6 +848,9 @@ jobs:
             echo ready=true >> "$GITHUB_OUTPUT"
           else
             echo "::error::Not signed or published: the release signing key is not locked to main (above; docs/deploy.md, The signing key)"
+            # Red, not skipped: a green run that published nothing left
+            # every machine on its last build for a day unnoticed.
+            exit 1
           fi
 
   publish:

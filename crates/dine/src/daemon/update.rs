@@ -344,10 +344,13 @@ impl Daemon {
                     s.channel.as_str()
                 )));
             }
-            return Ok(Some(format!(
-                "up to date: {} is the newest {} build",
-                running.short(),
-                s.channel.as_str()
+            let mut fleet = self.others();
+            fleet.push(self.update_record());
+            return Ok(Some(update::not_later_note(
+                &running,
+                &m.build(),
+                s.channel.as_str(),
+                &fleet,
             )));
         }
         let build = m.build();
