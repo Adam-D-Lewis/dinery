@@ -1940,7 +1940,7 @@ impl Daemon {
     /// stopped VM with the mounts it was made with, so only a rebuild
     /// changes them, even if dined stops before that rebuild.
     fn degrade_git_mounts(&self, id: &WorkspaceId) -> anyhow::Result<Vec<String>> {
-        let (_, degraded) = boot_mounts(&self.require(id)?.policy)?;
+        let degraded = boot_mounts(&self.require(id)?.policy)?;
         if !degraded.is_empty() {
             self.update(id, |w| {
                 for m in &mut w.policy.mounts {
@@ -2528,15 +2528,15 @@ fn check_overlap(p: &dine_proto::Policy, guest: &str) -> anyhow::Result<()> {
 }
 
 /// Every mount checked again before a boot, because the agent may have
-/// replaced a mounted path with a symlink since it was added. Returns a
-/// copy of the policy safe to boot with, and the hosts whose writable mount
-/// was degraded to read-only for this boot. A writable mount that now holds
-/// a git repository is degraded rather than refused, so an agent that runs
-/// `git init` in a mount cannot leave the sandbox unable to boot, stop or
-/// take any other change (its revoke, its restart) ever again. Mounting
+/// replaced a mounted path with a symlink since it was added. Returns the
+/// hosts of the writable mounts that now hold a git repository, which
+/// [`Daemon::degrade_git_mounts`] makes read-only rather than refuse, so an
+/// agent that runs `git init` in a mount cannot leave the sandbox unable to
+/// boot, stop or take any other change (its revoke, its restart) ever
+/// again. Mounting
 /// dine's own state is still refused outright: it can only happen through a
 /// deliberate symlink swap, and booting with it mounted is never safe.
-fn boot_mounts(p: &dine_proto::Policy) -> anyhow::Result<(dine_proto::Policy, Vec<String>)> {
+fn boot_mounts(p: &dine_proto::Policy) -> anyhow::Result<Vec<String>> {
     boot_mounts_with(
         p,
         std::env::var("DINE_WRITABLE_MOUNTS").as_deref() == Ok("1"),
@@ -2545,13 +2545,9 @@ fn boot_mounts(p: &dine_proto::Policy) -> anyhow::Result<(dine_proto::Policy, Ve
 
 /// [`boot_mounts`], with whether this machine allows writable mounts
 /// (`DINE_WRITABLE_MOUNTS=1`) given rather than read from the environment.
-fn boot_mounts_with(
-    p: &dine_proto::Policy,
-    writable_allowed: bool,
-) -> anyhow::Result<(dine_proto::Policy, Vec<String>)> {
-    let mut p = p.clone();
+fn boot_mounts_with(p: &dine_proto::Policy, writable_allowed: bool) -> anyhow::Result<Vec<String>> {
     let mut degraded = Vec::new();
-    for m in &mut p.mounts {
+    for m in &p.mounts {
         check_host_path(&m.host)?;
         // Anything the agent writes there, the owner's own tools may act
         // on: a `.git` it makes runs commands from its config the next
@@ -2566,11 +2562,10 @@ fn boot_mounts_with(
             );
         }
         if !m.read_only && holds_git(std::path::Path::new(&m.host)) {
-            m.read_only = true;
             degraded.push(m.host.clone());
         }
     }
-    Ok((p, degraded))
+    Ok(degraded)
 }
 
 /// A sentence for the owner when a boot degraded writable mounts to
@@ -2824,17 +2819,8 @@ mod tests {
             ..Default::default()
         };
 
-        let (booted, degraded) = boot_mounts_with(&policy, true).unwrap();
+        let degraded = boot_mounts_with(&policy, true).unwrap();
         assert_eq!(degraded, vec![real(&repo)], "only the writable git mount");
-        assert!(
-            booted.mounts[0].read_only,
-            "the writable git mount is now ro"
-        );
-        assert!(booted.mounts[1].read_only, "the read-only one stays ro");
-        assert!(
-            !booted.mounts[2].read_only,
-            "a plain writable mount is kept"
-        );
         assert!(degraded_note(&degraded).is_some());
 
         // The same mount is refused outright when a person adds it.
