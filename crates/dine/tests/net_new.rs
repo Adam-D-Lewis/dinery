@@ -13,6 +13,11 @@ struct World {
 
 impl World {
     fn start() -> World {
+        World::start_with(&[])
+    }
+
+    /// As `start`, with dined given the extra variables `extra`.
+    fn start_with(extra: &[(&str, &str)]) -> World {
         let msb = std::env::temp_dir().join(format!(
             "dine-net-msb-{}-{}",
             std::process::id(),
@@ -29,6 +34,10 @@ impl World {
             // Small, so several fit on the test machine.
             ("DINE_SANDBOX_MEMORY".into(), "256M".into()),
         ];
+        let env = env
+            .into_iter()
+            .chain(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())))
+            .collect();
         let d = Dine::start_with(env, offline_fleet);
         World { d, msb }
     }
@@ -57,6 +66,15 @@ impl World {
             .unwrap();
         assert!(!o.status.success(), "dine {args:?} succeeded");
         String::from_utf8_lossy(&o.stderr).into_owned()
+    }
+
+    /// Waits until msb has booted more than `before` VMs.
+    async fn booted_again(&self, before: usize) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while self.boots().len() <= before {
+            assert!(std::time::Instant::now() < deadline, "never booted again");
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
     }
 
     /// Starts a shell agent with `flags` and returns its first boot's flags.
@@ -220,4 +238,51 @@ async fn mounts_refuse_credential_folders_and_writable_by_default() {
     let said = w.cli_err(&["mount", &ws, notes.to_str().unwrap(), "/mnt/notes"]);
     assert!(said.contains("DINE_WRITABLE_MOUNTS"), "{said}");
     w.cli_ok(&["mount", &ws, notes.to_str().unwrap(), "/mnt/notes", "--ro"]);
+}
+
+// A writable mount an agent turns into a git repository is read-only from
+// the next boot on, whichever way the sandbox boots. A plain stop and start
+// is one: msb boots a stopped VM with the mounts it was made with, so the
+// VM must be made again for the mount to change, and the saved policy says
+// read-only so no later boot makes it writable again unasked.
+#[tokio::test]
+async fn a_writable_mount_turned_into_a_repo_is_read_only_after_a_stop_and_start() {
+    let w = World::start_with(&[("DINE_WRITABLE_MOUNTS", "1")]);
+    let id = w.d.new_agent(&["--agent", SHELL]);
+    w.d.wait_started(&id).await;
+    let ws = id.workspace.to_string();
+    let notes = std::env::temp_dir().join(format!("dine-notes-{}", common::unique()));
+    std::fs::create_dir_all(&notes).unwrap();
+    let notes = std::fs::canonicalize(&notes).unwrap();
+    let host = notes.to_str().unwrap();
+    let before = w.boots().len();
+    w.cli_ok(&["mount", &ws, host, "/mnt/notes"]);
+    w.booted_again(before).await;
+    w.d.wait_started(&id).await;
+    let writable = format!("-v {host}:/mnt/notes:uid=1001,gid=1001 ");
+    let boot = w.boots().last().cloned().unwrap_or_default();
+    assert!(boot.contains(&writable), "{boot}");
+
+    // The agent makes a repository there, and the sandbox stops and starts.
+    std::fs::create_dir(notes.join(".git")).unwrap();
+    let before = w.boots().len();
+    w.cli_ok(&["stop", &ws]);
+    w.cli_ok(&["start", &ws]);
+    w.d.wait_started(&id).await;
+
+    let boots = w.boots();
+    assert!(boots.len() > before, "the VM was made again: {boots:?}");
+    let read_only = format!("-v {host}:/mnt/notes:ro,uid=1001,gid=1001 ");
+    let boot = boots.last().unwrap();
+    assert!(boot.contains(&read_only), "{boot}");
+    let (info, _) = w.d.agent(&id).await;
+    assert!(
+        info.policy
+            .mounts
+            .iter()
+            .any(|m| m.guest == "/mnt/notes" && m.read_only),
+        "{:?}",
+        info.policy.mounts
+    );
+    let _ = std::fs::remove_dir_all(&notes);
 }

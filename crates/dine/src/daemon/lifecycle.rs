@@ -1325,18 +1325,23 @@ impl Daemon {
             let vm = msb.state(&name).await?;
             let mut said = why.said().map(cut_off);
             // Writable mounts turned into git repositories since the sandbox
-            // last booted, degraded to read-only for this boot (never a
-            // failed boot); the owner is told below.
-            let mut degraded = Vec::new();
+            // last booted are made read-only before any boot (never a failed
+            // boot); the owner is told below. A VM left running keeps the
+            // mounts it booted with, so they are only checked.
+            let mut degraded =
+                if vm == VmState::Running && !w.pending_policy && w.recovery.is_none() {
+                    boot_mounts(&w.policy)?;
+                    Vec::new()
+                } else {
+                    self.degrade_git_mounts(&id)?
+                };
+            let w = self.require(&id)?;
             if vm == VmState::Missing && w.recovery.is_none() {
                 // Its disk is gone: the checkpoints are all that is left.
                 said = Some(self.rebuild_from_checkpoints(&msb, &w).await?);
             } else if w.pending_policy || w.recovery.is_some() || vm == VmState::Missing {
-                degraded = self.rebuild_vm(&msb, &w).await?;
+                degraded.extend(self.rebuild_vm(&msb, &w).await?);
             } else {
-                let (policy, d) = boot_mounts(&w.policy)?;
-                degraded = d;
-                let w = Workspace { policy, ..w };
                 if vm != VmState::Running {
                     self.start_vm(&msb, &w).await?;
                 }
@@ -1925,25 +1930,37 @@ impl Daemon {
         self.finish(&id, result).await;
     }
 
+    /// Makes read-only, in `id`'s saved policy, every writable mount that
+    /// now holds a git repository, and returns their host folders. It is
+    /// saved, so the app shows it and no later boot makes the folder
+    /// writable again unasked, and it sets `pending_policy`: msb boots a
+    /// stopped VM with the mounts it was made with, so only a rebuild
+    /// changes them, even if dined stops before that rebuild.
+    fn degrade_git_mounts(&self, id: &WorkspaceId) -> anyhow::Result<Vec<String>> {
+        let (_, degraded) = boot_mounts(&self.require(id)?.policy)?;
+        if !degraded.is_empty() {
+            self.update(id, |w| {
+                for m in &mut w.policy.mounts {
+                    if degraded.contains(&m.host) {
+                        m.read_only = true;
+                    }
+                }
+                w.pending_policy = true;
+            });
+        }
+        Ok(degraded)
+    }
+
     /// Recreates the VM from its own disk with the current policy: network
     /// rules, mounts, resources and secrets are fixed when a VM boots. On
     /// msb the disk snapshot is recorded first, so a crash at any step can
     /// resume. gVisor boots the same disk again and needs no snapshot.
     async fn rebuild_vm(&self, msb: &Backend, w: &Workspace) -> anyhow::Result<Vec<String>> {
         let name = w.id.sandbox_name();
-        // A writable mount that now holds a git repository is degraded to
-        // read-only for this boot rather than failing it; the owner is told.
-        let (policy, degraded) = boot_mounts(&w.policy)?;
-        let degraded_w;
-        let w = if degraded.is_empty() {
-            w
-        } else {
-            degraded_w = Workspace {
-                policy,
-                ..w.clone()
-            };
-            &degraded_w
-        };
+        // A writable mount that now holds a git repository is made read-only
+        // rather than failing the boot; the caller tells the owner.
+        let degraded = self.degrade_git_mounts(&w.id)?;
+        let w = &self.require(&w.id)?;
         if w.recovery.is_none() && msb.rebuild_in_place(&name, &w.policy).await? {
             self.boot(msb, w, Fresh::Restored).await?;
             self.update(&w.id, |w| w.pending_policy = false);
@@ -2540,7 +2557,7 @@ fn degraded_note(degraded: &[String]) -> Option<String> {
     Some(format!(
         "dine mounted {list} read-only because it now {verb} a git repository: an agent with write \
          access could plant git hooks or config that run on this machine. To make it writable \
-         again, remove the repository, or unmount and remount the folder without a repository in it."
+         again, remove the repository and mount the folder again without --ro."
     ))
 }
 
