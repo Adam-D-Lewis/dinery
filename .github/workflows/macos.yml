@@ -2,8 +2,9 @@ name: macos
 
 # dine for Apple-silicon Macs (docs/macos.md): builds dine for
 # aarch64-apple-darwin and dine-guest for arm64 Linux guests on a
-# GitHub-hosted macOS runner, starts dined from the build and checks that it
-# answers its owner; and builds the Mac app (docs/desktop.md) as a .dmg from
+# GitHub-hosted macOS runner, packs them into the tarball the installer takes,
+# starts dined from that tarball and checks that it answers its owner; and
+# builds the Mac app (docs/desktop.md) as a .dmg from
 # the web app built on Linux. macOS minutes cost ten times Linux ones, so
 # this runs nightly and on demand only, never on every push.
 on:
@@ -19,8 +20,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # dine for the Mac, and the check that dined answers its owner. Third-party
-  # crates come compiled from the cache; dine itself is built every run.
+  # dine for the Mac. Third-party crates come compiled from the cache; dine
+  # itself is built every run.
   dine:
     # macos-15 is arm64 (M-series).
     runs-on: macos-15
@@ -51,25 +52,6 @@ jobs:
           name: macos-dine
           save: "true"
           hit: ${{ steps.deps.outputs.cache-hit }}
-      - name: dined answers its owner
-        run: |
-          set -euo pipefail
-          home=$(mktemp -d)
-          export DINE_HOME=$home/d XDG_CONFIG_HOME=$home/config
-          bin=$RUNNER_TEMP/bin
-          "$bin/dine" --version
-          "$bin/dine" daemon > "$home/dined.log" 2>&1 &
-          pid=$!
-          ok=
-          for _ in $(seq 1 60); do
-            if "$bin/dine" doctor 2>&1 | tee "$home/doctor.txt" | grep -q '^ok       dined answers'; then ok=1; break; fi
-            kill -0 "$pid" 2>/dev/null || break
-            sleep 1
-          done
-          cat "$home/doctor.txt" || true
-          kill "$pid" 2>/dev/null || true
-          if [ -z "$ok" ]; then echo "dined did not answer; its log:"; cat "$home/dined.log"; exit 1; fi
-          grep -i "sandbox backend" "$home/dined.log" || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dine-bin
@@ -111,11 +93,16 @@ jobs:
           save: "true"
           hit: ${{ steps.deps.outputs.cache-hit }}
 
-  # The tarball and an installer for this build, from the two binaries.
+  # The tarball and an installer for this build, from the two binaries, kept
+  # only when dined started from the tarball answers its owner. On a Mac, not
+  # Linux, to run dine: dined will not start without dine-guest beside it,
+  # which only the tarball (and an install of it) has.
   package:
     needs: [dine, guest]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 2
+    runs-on: macos-15
+    # Not 2: a macOS runner takes longer to start, and dined is given a
+    # minute to answer.
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -140,6 +127,29 @@ jobs:
           sum=$(shasum -a 256 "dist/dine-$version-aarch64-macos.tar.gz" | cut -d' ' -f1)
           sed -e "s/@VERSION@/$version/g" -e "s/@DINE_SHA256@//" -e "s/@DINE_MACOS_SHA256@/$sum/" scripts/install.sh.in > dist/install.sh
           (cd dist && shasum -a 256 dine-*.tar.gz install.sh | tee SHA256SUMS)
+      # dine and dine-guest side by side, as install.sh unpacks them. No
+      # sandbox backend: dined answers without one until a sandbox starts.
+      - name: dined from the tarball answers its owner
+        run: |
+          set -euo pipefail
+          home=$(mktemp -d)
+          export DINE_HOME=$home/d XDG_CONFIG_HOME=$home/config
+          mkdir "$home/bin"
+          tar -xzf dist/dine-*-aarch64-macos.tar.gz -C "$home/bin"
+          bin=$home/bin
+          "$bin/dine" --version
+          "$bin/dine" daemon > "$home/dined.log" 2>&1 &
+          pid=$!
+          ok=
+          for _ in $(seq 1 60); do
+            if "$bin/dine" doctor 2>&1 | tee "$home/doctor.txt" | grep -q '^ok       dined answers'; then ok=1; break; fi
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 1
+          done
+          cat "$home/doctor.txt" || true
+          kill "$pid" 2>/dev/null || true
+          if [ -z "$ok" ]; then echo "dined did not answer; its log:"; cat "$home/dined.log"; exit 1; fi
+          grep -i "sandbox backend" "$home/dined.log" || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dine-aarch64-macos
