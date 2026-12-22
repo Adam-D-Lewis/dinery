@@ -204,6 +204,25 @@ fn stderr(o: &std::process::Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
+/// The deploy gate's fresh sandbox on a worker: asked through
+/// `Client::local`, unsigned and with no credentials, it is made and
+/// removed again, even with a device key there that dine refuses. A worker
+/// whose gate could not make one would put back every update.
+#[tokio::test]
+async fn the_deploy_gates_fresh_sandbox_is_made_on_a_worker_whatever_its_device_key() {
+    let f = fleet_with(|_| {}, |_| {});
+    let file = f.worker.d.home.join("data/cli-device.key");
+    let clear = data_encoding::HEXLOWER.encode(&iroh::SecretKey::generate().to_bytes());
+    dine::fsutil::write_private(&file, clear.as_bytes()).unwrap();
+    let socket = f.worker.d.home.join("dined.sock");
+    let made = dine::update::gate::fresh_sandbox(&socket).await;
+    assert_eq!(made, Ok(None), "{}", f.worker.d.log());
+    match f.worker.d.request(Request::List).await {
+        Response::Workspaces { workspaces, .. } => assert!(workspaces.is_empty(), "{workspaces:?}"),
+        other => panic!("{other:?}"),
+    }
+}
+
 /// A device key dine refuses (one in the clear) fails only what it would
 /// sign: on a worker. The control plane's own CLI signs nothing, so the
 /// owner there still adds credentials and starts agents; the key itself
