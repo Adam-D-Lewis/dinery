@@ -215,6 +215,14 @@ impl World {
             .is_dir()
     }
 
+    /// The state dined saved for sandbox `ws`: what a dined started after a
+    /// crash takes up.
+    fn saved_state(&self, ws: &dine_proto::WorkspaceId) -> Option<SandboxState> {
+        let saved = self.d.home.join(format!("data/workspaces/{ws}.json"));
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(saved).ok()?).ok()?;
+        serde_json::from_value(v.get("state")?.clone()).ok()
+    }
+
     pub async fn wait_running(&self, id: &AgentId) {
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
@@ -226,7 +234,10 @@ impl World {
                 w.detail,
                 self.d.log()
             );
-            if w.state == SandboxState::Running {
+            // dined shows a change a moment before it is on disk; a test
+            // that crashes dined next needs the saved state to be running.
+            if w.state == SandboxState::Running && self.saved_state(&id.workspace) == Some(w.state)
+            {
                 return;
             }
             assert!(Instant::now() < deadline, "{w:?}\n{}", self.d.log());
