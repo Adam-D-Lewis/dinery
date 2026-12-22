@@ -151,6 +151,44 @@ async fn a_credential_added_on_a_worker_is_kept_on_the_control_plane_and_reaches
     );
 }
 
+/// `dine connect chatgpt` on a worker signs in on the control plane, which
+/// holds the fleet's credentials: the ChatGPT connection is stored there,
+/// and its refresh token is on neither machine's disk in plain text.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chatgpt_connection_made_on_a_worker_is_kept_on_the_control_plane() {
+    let o = common::openai::serve(Some("acct-1")).await;
+    let f = fleet_env(o.env(), |_| {}, |_| {});
+    cli_key_on_worker(&f).await;
+    let home = f.worker.d.home.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        Command::new(common::BIN)
+            .args(["connect", "chatgpt"])
+            .env("DINE_HOME", &home)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n--- worker ---\n{}\n--- control plane ---\n{}",
+        stderr(&out),
+        f.worker.d.log(),
+        f.cp.d.log()
+    );
+    assert_eq!(
+        credential_names(f.cp.d.request(Request::CredList).await),
+        ["chatgpt-alice-example-com-codex"]
+    );
+    for d in [&f.worker.d, &f.cp.d] {
+        assert_eq!(
+            holds(&d.home, common::openai::REFRESH),
+            Vec::<PathBuf>::new()
+        );
+    }
+}
+
 /// The worker's CLI signed in as a device: `dine device key` there makes
 /// the key and says what to run on the control plane, which admits it.
 /// Returns the key, once the worker knows it.
