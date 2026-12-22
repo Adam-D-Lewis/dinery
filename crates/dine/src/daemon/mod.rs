@@ -154,6 +154,10 @@ pub struct Daemon {
     activity: Mutex<HashMap<AgentId, String>>,
     /// Each agent's program's pid, as the watchdog last saw it.
     pids: Mutex<HashMap<AgentId, u32>>,
+    /// How many times dined started each agent's program (`forget_pid`):
+    /// a pid read that began before the last start is of the program
+    /// that ended.
+    launches: Mutex<HashMap<AgentId, u64>>,
     /// Preview keys, what each may open, and who granted it.
     grants: Mutex<Vec<access::StoredGrant>>,
     grants_path: PathBuf,
@@ -549,6 +553,7 @@ pub async fn run(
         ports: Mutex::default(),
         activity: Mutex::default(),
         pids: Mutex::default(),
+        launches: Mutex::default(),
         branches: Mutex::default(),
         grants: Mutex::new(access::load_grants(&paths.data.join("grants.json"))),
         grants_path: paths.data.join("grants.json"),

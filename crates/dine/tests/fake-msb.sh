@@ -505,6 +505,8 @@ exec)
 			sep=,
 		done
 		printf '}}'
+		# hold-health: what it read is answered only once released.
+		hold health
 		;;
 	"dine-guest session end")
 		[ -f "$ses/$4.exit" ] || exit 1

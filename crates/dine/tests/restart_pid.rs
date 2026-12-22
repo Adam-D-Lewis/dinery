@@ -121,3 +121,63 @@ async fn an_agent_started_again_never_shows_the_deploy_gate_its_ended_program() 
     let r = gate::compare(&socket, &before, gate::PID_WAIT).await;
     assert_eq!(r, Ok(()), "{}", w.d.log());
 }
+
+/// A look at an agent's program that began before dined started the program
+/// again (a watchdog pass, in flight while the agent was stopped and
+/// started) answers with the program that ended: dined never lists that
+/// pid as the agent's, or the deploy gate would take it for the program
+/// that runs.
+#[tokio::test]
+async fn a_pid_read_before_the_agent_started_again_is_never_listed() {
+    use dine_proto::{Request, Response};
+    let w = World::start_with(vec![("DINE_WATCHDOG_MS".into(), "2000".into())]);
+    w.add_credential();
+    let id =
+        w.d.new_agent(&[WIDGET, PROMPT, "--agent", "claude", "--cred", "anthropic"]);
+    w.wait_running(&id).await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let first = loop {
+        if let Some(p) = pid_of(&w, &id).await {
+            break p;
+        }
+        assert!(Instant::now() < deadline, "no pid\n{}", w.d.log());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    // A watchdog pass has read `first` and has not answered yet.
+    w.hold("health");
+    w.wait_held("health");
+
+    let r = w.d.request(Request::StopAgent { agent: id.clone() }).await;
+    assert!(matches!(r, Response::Ok), "{r:?}");
+    let r =
+        w.d.request(Request::Start {
+            workspace: id.workspace.clone(),
+        })
+        .await;
+    assert!(matches!(r, Response::Ok), "{r:?}");
+    let session = w.guest(&id).join(format!("run/sessions/{id}.pid"));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while std::fs::read_to_string(&session)
+        .ok()
+        .and_then(|p| p.trim().parse::<u32>().ok())
+        .is_none_or(|p| p == first)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "not started again\n{}",
+            w.d.log()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    w.release("health");
+    let until = Instant::now() + Duration::from_millis(1500);
+    while Instant::now() < until {
+        assert_ne!(
+            pid_of(&w, &id).await,
+            Some(first),
+            "it lists the ended program"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}

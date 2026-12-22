@@ -196,6 +196,7 @@ impl Daemon {
             .filter(|a| !a.stopped && !matches!(a.status, AgentStatus::Exited { .. }))
             .collect();
         let sessions: Vec<String> = watched.iter().map(|a| w.agent_id(a).to_string()).collect();
+        let launches = self.launches();
         let h = match self.health_of(&w, &sessions).await {
             Ok(h) => h,
             Err(e) => {
@@ -217,7 +218,11 @@ impl Daemon {
             let agent = w.agent_id(a);
             let key = agent.to_string();
             let sh = h.sessions.get(&key).cloned().unwrap_or_default();
-            self.note_pid(&agent, sh.pid.and_then(|p| u32::try_from(p).ok()));
+            self.note_pid(
+                &agent,
+                &launches,
+                sh.pid.and_then(|p| u32::try_from(p).ok()),
+            );
             let working = a.status == AgentStatus::Working;
             // Its screen, only while it works: what it shows is progress.
             let screen = match working {
@@ -393,8 +398,6 @@ impl Daemon {
         Ok(h)
     }
 
-    /// Keeps the pid the guest reports for `agent`'s program. A session that
-    /// reports none (it ended, or an older server) keeps the last one seen.
     /// Right after dined takes running sandbox `id` back (a restart): asks
     /// each running agent's existing session for its program, so the agent
     /// reports the same program at once, as it did before the restart,
@@ -411,12 +414,13 @@ impl Daemon {
             return;
         }
         let sessions: Vec<String> = running.iter().map(|a| w.agent_id(a).to_string()).collect();
+        let launches = self.launches();
         match self.health_of(&w, &sessions).await {
             Ok(h) => {
                 for a in running {
                     let agent = w.agent_id(a);
                     let pid = h.sessions.get(&agent.to_string()).and_then(|s| s.pid);
-                    self.note_pid(&agent, pid.and_then(|p| u32::try_from(p).ok()));
+                    self.note_pid(&agent, &launches, pid.and_then(|p| u32::try_from(p).ok()));
                 }
             }
             Err(e) => tracing::info!(
@@ -430,13 +434,29 @@ impl Daemon {
     /// new one. Listed, the deploy gate took it for the program that runs
     /// and called a restart that touched nothing one that started another.
     pub(super) fn forget_pid(&self, agent: &AgentId) {
+        let mut launches = self.launches.lock().unwrap();
+        *launches.entry(agent.clone()).or_default() += 1;
         if self.pids.lock().unwrap().remove(agent).is_some() {
             self.changed();
         }
     }
 
-    fn note_pid(&self, agent: &AgentId, pid: Option<u32>) {
+    /// How many times each agent's program was started, taken before a
+    /// read of their pids, for `note_pid`.
+    fn launches(&self) -> HashMap<AgentId, u64> {
+        self.launches.lock().unwrap().clone()
+    }
+
+    /// Keeps the pid the guest reports for `agent`'s program, read after
+    /// `launches`. A session that reports none (it ended, or an older
+    /// server) keeps the last one seen. A read that began before dined
+    /// started the program again is of the program that ended: dropped.
+    fn note_pid(&self, agent: &AgentId, launches: &HashMap<AgentId, u64>, pid: Option<u32>) {
         let Some(pid) = pid else { return };
+        let now = self.launches.lock().unwrap();
+        if now.get(agent) != launches.get(agent) {
+            return;
+        }
         if self.pids.lock().unwrap().insert(agent.clone(), pid) != Some(pid) {
             self.changed();
         }
