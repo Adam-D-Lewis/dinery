@@ -270,11 +270,21 @@ pub struct Swap {
 /// Whether `call` ("METHOD /path", the path made plain by `plain_path`, so
 /// no `..`, `.` or encoded `/` steps out of a prefix) is one of `paths`:
 /// an exact "METHOD /path", or under a "* /prefix/" (any method), and under
-/// no "! /prefix/".
+/// no "! /prefix/". A path with an empty segment (`//`) is on none, since a
+/// server may read it as `/`; a "! /prefix/" also covers the prefix without
+/// its last `/`, in any letter case.
 fn on_paths(paths: &[String], call: &str) -> bool {
     let path = call.split_once(' ').map_or("", |(_, p)| p);
+    if path.contains("//") {
+        return false;
+    }
     let under = |prefix: &str| prefix.ends_with('/') && path.starts_with(prefix);
-    let denied = paths.iter().filter_map(|p| p.strip_prefix("! ")).any(under);
+    let lower = path.to_ascii_lowercase();
+    let denied = paths
+        .iter()
+        .filter_map(|p| p.strip_prefix("! "))
+        .map(str::to_ascii_lowercase)
+        .any(|d| lower.starts_with(&d) || lower == d.trim_end_matches('/'));
     !denied
         && paths.iter().any(|p| match p.strip_prefix("* ") {
             Some(prefix) => under(prefix),
@@ -297,7 +307,7 @@ fn on_paths(paths: &[String], call: &str) -> bool {
 /// ChatGPT.
 const CODEX_PATHS: &[&str] = &[
     "* /backend-api/codex/",
-    "! /backend-api/codex/sites/",
+    CHATGPT_SITES,
     "GET /backend-api/wham/usage",
     "POST /backend-api/wham/usage/thread_usage/query",
     "POST /backend-api/wham/usage/thread-estimates/query",
@@ -310,6 +320,18 @@ const CODEX_PATHS: &[&str] = &[
     "GET /backend-api/wham/security-setup",
     "GET /backend-api/wham/agent-identities/jwks",
 ];
+
+/// The calls on `chatgpt.com` that hand out a credential of their own, which
+/// no ChatGPT connection's token goes to: the git repositories OpenAI hosts
+/// for the account (Codex's git credential helper) and remote control
+/// (enrolling mints a token).
+const CHATGPT_SITES: &str = "! /backend-api/codex/sites/";
+const CHATGPT_REMOTE: &str = "! /backend-api/wham/remote/";
+
+/// Where a ChatGPT connection made with `--apps` goes on `chatgpt.com`: any
+/// path, the apps and plugins of the account and Codex Cloud included, but
+/// none that hands out a credential of its own.
+const CHATGPT_APPS_PATHS: &[&str] = &["* /", CHATGPT_SITES, CHATGPT_REMOTE];
 
 /// The only paths on `host` that credential variable `env`'s value goes
 /// to; empty for any. Google Antigravity's token reaches
@@ -339,7 +361,8 @@ pub fn only_paths(env: &str, host: &str) -> Vec<String> {
 
 /// `only_paths` for credential `c`'s value: a ChatGPT connection made with
 /// `--apps` (`Connection::apps`) reaches any path on chatgpt.com, the apps
-/// and plugins of the ChatGPT account included; every other credential, and
+/// and plugins of the ChatGPT account included, but none that hands out a
+/// credential (`CHATGPT_APPS_PATHS`); every other credential, and
 /// a Codex-only ChatGPT connection, reaches what `only_paths` says.
 pub fn credential_paths(
     env: &str,
@@ -350,7 +373,9 @@ pub fn credential_paths(
         .and_then(|c| c.connection.as_ref())
         .is_some_and(crate::vault::Connection::reaches_chatgpt_apps);
     match (env, host.to_ascii_lowercase().as_str()) {
-        ("CODEX_CHATGPT_OAUTH_TOKEN", CODEX_API) if apps => Vec::new(),
+        ("CODEX_CHATGPT_OAUTH_TOKEN", CODEX_API) if apps => {
+            CHATGPT_APPS_PATHS.iter().map(|p| (*p).to_owned()).collect()
+        }
         _ => only_paths(env, host),
     }
 }
@@ -1290,7 +1315,7 @@ impl Guard {
             })
         {
             let why = format!(
-                "dine: ChatGPT connection {} is for Codex only, and {} is not one of Codex's paths; `dine connect chatgpt --apps` makes one that reaches the ChatGPT apps too",
+                "dine: ChatGPT connection {} does not go to {}: one made for Codex only goes to Codex's own paths (`dine connect chatgpt --apps` makes one that reaches the ChatGPT apps too), and none goes where ChatGPT hands out a credential of its own (Codex's git sites, remote control)",
                 s.credential,
                 path.split('?').next().unwrap_or("")
             );

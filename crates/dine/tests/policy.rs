@@ -2418,7 +2418,14 @@ fn a_chatgpt_connections_token_reaches_only_codexs_paths_unless_it_has_the_apps(
             false,
             dine::api_guard::only_paths("CODEX_CHATGPT_OAUTH_TOKEN", "chatgpt.com"),
         ),
-        (true, Vec::new()),
+        (
+            true,
+            vec![
+                "* /".to_owned(),
+                "! /backend-api/codex/sites/".to_owned(),
+                "! /backend-api/wham/remote/".to_owned(),
+            ],
+        ),
     ] {
         let swaps = dine::policy::guard_swaps(&p, &[cred(apps)]).unwrap();
         let at = |h: &str| {

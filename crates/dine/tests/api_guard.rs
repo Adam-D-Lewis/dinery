@@ -1620,6 +1620,74 @@ async fn a_codex_only_chatgpt_token_never_reaches_the_chatgpt_apps() {
     );
 }
 
+/// The paths ChatGPT hands out a credential of its own on (Codex's git
+/// sites, remote control) are refused to every ChatGPT connection, one made
+/// with `--apps` too, however the path is spelled: an empty segment, other
+/// letter case, or the prefix without its last slash.
+#[tokio::test]
+async fn no_chatgpt_token_reaches_the_calls_that_hand_out_a_credential() {
+    let s = setup().await;
+    let host = "chatgpt.com";
+    let swap = |paths: Vec<String>| Swap {
+        headers: vec!["Authorization".into()],
+        host: host.into(),
+        placeholder: PLACEHOLDER.into(),
+        real: REAL.into(),
+        credential: "chatgpt".into(),
+        paths,
+    };
+    let with_apps = dine::codex::credential(
+        "chatgpt".into(),
+        dine::codex::Tokens {
+            id_token: "h.p.s".into(),
+            access_token: REAL.into(),
+            refresh_token: "r".into(),
+            expires: 4_000_000_000,
+            scopes: vec!["openid".into()],
+        },
+        dine::codex::IdInfo::default(),
+        true,
+        1,
+    );
+    let refused = [
+        ("GET", "/backend-api/codex/sites/git/r/info/refs"),
+        ("GET", "/backend-api/codex//sites/git/r/info/refs"),
+        ("GET", "/backend-api//codex/sites/git/r/info/refs"),
+        ("GET", "/backend-api/codex/Sites/git/r/info/refs"),
+        ("GET", "/backend-api/codex/sites"),
+        ("POST", "/backend-api/wham/remote/control/server/enroll"),
+        ("POST", "/backend-api/wham//remote/control/server/enroll"),
+        ("POST", "/backend-api/wham/Remote/control/server/enroll"),
+    ];
+    for (apps, paths) in [
+        (
+            false,
+            dine::api_guard::only_paths("CODEX_CHATGPT_OAUTH_TOKEN", host),
+        ),
+        (
+            true,
+            dine::api_guard::credential_paths("CODEX_CHATGPT_OAUTH_TOKEN", host, Some(&with_apps)),
+        ),
+    ] {
+        s.guard.set(vec![swap(paths)]);
+        for (method, path) in refused {
+            let (status, body) = call_with(&s, host, method, path, "", "").await;
+            assert_eq!(status, 403, "apps: {apps}: {method} {path}: {body}");
+            assert!(!body.contains(REAL), "{body}");
+        }
+        assert!(
+            s.seen.lock().unwrap().is_empty(),
+            "apps: {apps}: a refused call reached chatgpt.com"
+        );
+    }
+    // With the apps, the rest of chatgpt.com: the apps and Codex Cloud.
+    for path in ["/backend-api/ps/mcp", "/backend-api/wham/tasks"] {
+        let (status, body) = call_with(&s, host, "POST", path, "", "{}").await;
+        assert_eq!(status, 200, "{path}: {body}");
+    }
+    assert_eq!(s.seen.lock().unwrap().len(), 2);
+}
+
 /// Codex's access token is spent only at chatgpt.com: the guard swaps the
 /// placeholder for the real token in Authorization there, and masks it out of
 /// the answer.
