@@ -1841,10 +1841,13 @@ impl Daemon {
         // change.
         boot_mounts(&policy)?;
         if let PolicyChange::Mount {
-            host, read_only, ..
+            host,
+            guest,
+            read_only,
         } = change
         {
             check_new_mount(host, *read_only)?;
+            check_overlap(&policy, guest)?;
         }
         if policy == w.policy {
             return Ok(Response::Ok);
@@ -2495,6 +2498,31 @@ fn check_new_mount(host: &str, read_only: bool) -> anyhow::Result<()> {
     check_host_path(host)?;
     if !read_only && holds_git(std::path::Path::new(host)) {
         anyhow::bail!("{}", git_mount_reason(host));
+    }
+    Ok(())
+}
+
+/// Refuses the mount at `guest` in `p` when its host folder is, holds or
+/// sits inside another mount's and either of the two is writable: the
+/// read-only one would be writable through the other, and through the outer
+/// one the agent could delete or replace the inner folder so that no boot
+/// could mount it again.
+fn check_overlap(p: &dine_proto::Policy, guest: &str) -> anyhow::Result<()> {
+    let guest = guest.trim_end_matches('/');
+    let Some(new) = p.mounts.iter().find(|m| m.guest == guest) else {
+        return Ok(());
+    };
+    let host = std::path::Path::new(&new.host);
+    for m in p.mounts.iter().filter(|m| m.guest != guest) {
+        let other = std::path::Path::new(&m.host);
+        if (host.starts_with(other) || other.starts_with(host)) && !(new.read_only && m.read_only) {
+            anyhow::bail!(
+                "{} overlaps {}, mounted at {}; a writable mount may not overlap another mount. Unmount one, or mount both read-only.",
+                new.host,
+                m.host,
+                m.guest
+            );
+        }
     }
     Ok(())
 }

@@ -286,3 +286,34 @@ async fn a_writable_mount_turned_into_a_repo_is_read_only_after_a_stop_and_start
     );
     let _ = std::fs::remove_dir_all(&notes);
 }
+
+// Two mounts of one folder, or of a folder and one inside it, where either
+// is writable: the read-only one would be writable through the other, and
+// the agent could delete or replace the inner folder through the outer one
+// so that no boot could mount it again. Read-only ones may overlap.
+#[tokio::test]
+async fn a_writable_mount_never_overlaps_another_mount() {
+    let w = World::start_with(&[("DINE_WRITABLE_MOUNTS", "1")]);
+    let id = w.d.new_agent(&["--agent", SHELL]);
+    w.d.wait_started(&id).await;
+    let ws = id.workspace.to_string();
+    let outer = std::env::temp_dir().join(format!("dine-outer-{}", common::unique()));
+    std::fs::create_dir_all(outer.join("inner")).unwrap();
+    let outer = std::fs::canonicalize(&outer).unwrap();
+    let inner = outer.join("inner");
+    let (outer_s, inner_s) = (outer.to_str().unwrap(), inner.to_str().unwrap());
+
+    w.cli_ok(&["mount", &ws, outer_s, "/mnt/outer", "--ro"]);
+    w.cli_ok(&["mount", &ws, inner_s, "/mnt/inner-ro", "--ro"]);
+    let said = w.cli_err(&["mount", &ws, inner_s, "/mnt/inner"]);
+    assert!(said.contains("overlaps"), "{said}");
+    w.cli_ok(&["unmount", &ws, "/mnt/inner-ro"]);
+    w.cli_ok(&["mount", &ws, outer_s, "/mnt/outer"]);
+    let said = w.cli_err(&["mount", &ws, inner_s, "/mnt/inner", "--ro"]);
+    assert!(said.contains("overlaps"), "{said}");
+    let said = w.cli_err(&["mount", &ws, outer_s, "/mnt/again", "--ro"]);
+    assert!(said.contains("overlaps"), "{said}");
+    // Changing the one mount in place is no overlap with itself.
+    w.cli_ok(&["mount", &ws, outer_s, "/mnt/outer", "--ro"]);
+    let _ = std::fs::remove_dir_all(&outer);
+}
