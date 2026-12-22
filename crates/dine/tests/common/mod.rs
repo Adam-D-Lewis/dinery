@@ -10,6 +10,7 @@ pub mod echo_port;
 pub mod fake;
 pub mod fleet;
 pub mod netns;
+pub mod openai;
 pub mod pinned;
 pub mod relay;
 pub mod secrets;

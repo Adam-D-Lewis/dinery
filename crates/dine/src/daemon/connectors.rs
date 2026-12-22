@@ -497,37 +497,22 @@ impl Daemon {
         state: &str,
         p: &Principal,
     ) -> anyhow::Result<Response> {
-        let (tokens, id, apps) = match self.codex.poll(&self.oauth_http, state, p, now()).await? {
+        let (tokens, apps) = match self.codex.poll(&self.oauth_http, state, p, now()).await? {
             crate::codex::Progress::Pending => return Ok(Response::ChatgptPending),
-            crate::codex::Progress::Done { tokens, id, apps } => (tokens, id, apps),
+            crate::codex::Progress::Done { tokens, apps } => (tokens, apps),
         };
-        if id.account_id.is_none() {
-            anyhow::bail!(
-                "OpenAI returned no ChatGPT account id; Codex needs one to route requests. Is this a ChatGPT subscription account?"
-            );
-        }
-        let provider = known("chatgpt")?;
+        let refresh = tokens.refresh_token.clone();
         let scope = self.scope_of(p);
-        let prefix = scope.stored_name("").map_err(anyhow::Error::msg)?;
-        let account = id
-            .email
-            .clone()
-            .or_else(|| id.account_id.clone())
-            .unwrap_or_else(|| "ChatGPT".into());
-        // Named for what it reaches (`chatgpt-<account>-codex[-apps]`), from
-        // the connection's own choice: OpenAI grants every sign-in the same
-        // OAuth scopes.
-        let scopes = crate::codex::catalogue_scopes(apps);
-        let base = crate::connect::base_name(provider, &account, &scopes, &prefix);
-        let cred = crate::codex::credential(base, tokens, id, apps, now());
-        let name = {
-            // One at a time, so two connections never take the same free name.
-            let _turn = self.connecting.lock().unwrap();
-            let existing = self.vault.list()?;
-            let c = crate::connect::place(&existing, cred, &prefix);
-            let name = c.name.clone();
-            self.vault.add(c)?;
-            name
+        let name = match self.chatgpt_store(tokens, apps, &scope) {
+            Ok(name) => name,
+            Err(e) => {
+                // OpenAI has just issued this refresh token: none is left
+                // live there with nobody holding it.
+                if let Err(r) = crate::codex::revoke(&self.oauth_http, &refresh).await {
+                    tracing::warn!("revoking a ChatGPT sign-in that was not stored: {r:#}");
+                }
+                return Err(e);
+            }
         };
         self.oauth_wake.notify_one();
         tracing::info!("connected {name}");
@@ -541,6 +526,42 @@ impl Daemon {
         Ok(Response::Connected {
             credential: Box::new(info),
         })
+    }
+
+    /// Stores a finished ChatGPT sign-in as a credential of `scope`'s
+    /// (named for its account and what it reaches) and returns its name.
+    fn chatgpt_store(
+        &self,
+        tokens: crate::codex::Tokens,
+        apps: bool,
+        scope: &crate::scope::Scope,
+    ) -> anyhow::Result<String> {
+        let id = crate::codex::parse_id_token(&tokens.id_token)?;
+        if id.account_id.is_none() {
+            anyhow::bail!(
+                "OpenAI returned no ChatGPT account id; Codex needs one to route requests. Is this a ChatGPT subscription account?"
+            );
+        }
+        let provider = known("chatgpt")?;
+        let prefix = scope.stored_name("").map_err(anyhow::Error::msg)?;
+        let account = id
+            .email
+            .clone()
+            .or_else(|| id.account_id.clone())
+            .unwrap_or_else(|| "ChatGPT".into());
+        // Named for what it reaches (`chatgpt-<account>-codex[-apps]`), from
+        // the connection's own choice: OpenAI grants every sign-in the same
+        // OAuth scopes.
+        let scopes = crate::codex::catalogue_scopes(apps);
+        let base = crate::connect::base_name(provider, &account, &scopes, &prefix);
+        let cred = crate::codex::credential(base, tokens, id, apps, now());
+        // One at a time, so two connections never take the same free name.
+        let _turn = self.connecting.lock().unwrap();
+        let existing = self.vault.list()?;
+        let c = crate::connect::place(&existing, cred, &prefix);
+        let name = c.name.clone();
+        self.vault.add(c)?;
+        Ok(name)
     }
 
     /// Names connection `name` as its person likes ("Work mail"); `None`

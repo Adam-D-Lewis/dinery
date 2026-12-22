@@ -461,13 +461,10 @@ pub struct Started {
 pub enum Progress {
     /// Not approved yet; poll again after the interval.
     Pending,
-    /// Approved and exchanged: the tokens, the account they are for, and
-    /// whether the connection also reaches the account's ChatGPT apps.
-    Done {
-        tokens: Tokens,
-        id: IdInfo,
-        apps: bool,
-    },
+    /// Approved and exchanged: the tokens, and whether the connection also
+    /// reaches the account's ChatGPT apps. Their refresh token is live at
+    /// OpenAI: whoever takes them stores them or revokes it.
+    Done { tokens: Tokens, apps: bool },
 }
 
 /// The ChatGPT device-code sign-ins in progress, keyed by an opaque state.
@@ -557,12 +554,15 @@ impl DeviceFlows {
                 authorization_code,
                 code_verifier,
             } => {
+                // Taken out before the exchange, so two polls that overlap
+                // exchange the code once: a code used twice may make OpenAI
+                // revoke what it gave for it. A replayed state does nothing.
+                if self.flows.lock().unwrap().remove(state).is_none() {
+                    anyhow::bail!("this sign-in is being finished already");
+                }
                 let tokens =
                     exchange(http, &issuer(), &authorization_code, &code_verifier, now).await?;
-                let id = parse_id_token(&tokens.id_token)?;
-                // Done: forget the flow so a replayed state does nothing.
-                self.flows.lock().unwrap().remove(state);
-                Ok(Progress::Done { tokens, id, apps })
+                Ok(Progress::Done { tokens, apps })
             }
         }
     }
