@@ -149,16 +149,15 @@ const GOOGLE: &[&str] = &[
 /// agy makes next goes out with the access token dine holds now.
 pub const TOKEN_HOST: &str = "oauth2.googleapis.com";
 
-/// ChatGPT's backend API, where Codex spends the access token
-/// (`crate::codex::API_HOST`).
-pub const CODEX_API: &str = "chatgpt.com";
+/// ChatGPT's backend API, where Codex spends the access token.
+pub const CODEX_API: &str = crate::codex::API_HOST;
 
 /// OpenAI's token endpoint host. Codex refreshes there with the dummy
 /// refresh token dine wrote into `auth.json`; the guard answers that refresh
 /// itself with the placeholder (exactly as it does agy's at `TOKEN_HOST`),
 /// and no token of dine's goes into any call to it. Every other call from
 /// the sandbox there is refused (`refused`).
-pub const CODEX_TOKEN: &str = "auth.openai.com";
+pub const CODEX_TOKEN: &str = crate::codex::AUTH_HOST;
 
 /// Whether `host` is a token endpoint whose refresh the guard answers (agy's
 /// or Codex's): its body is read whole, to see whose refresh token it carries.

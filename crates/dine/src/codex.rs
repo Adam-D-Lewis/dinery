@@ -46,11 +46,6 @@ pub const ORIGINATOR: &str = "codex_cli_rs";
 pub const SCOPES: &str =
     "openid profile email offline_access api.connectors.read api.connectors.invoke";
 
-/// How the dummy refresh token dine writes into the sandbox's `auth.json`
-/// begins: the guard answers Codex's refresh of it itself (shared with agy,
-/// `presets::AGY_DUMMY_REFRESH`).
-pub use crate::presets::AGY_DUMMY_REFRESH as DUMMY_REFRESH;
-
 /// `ISSUER`, or in debug builds a stand-in a test names in
 /// `DINE_TEST_CODEX_ISSUER`, so no test calls OpenAI. The stand-in's device
 /// and token endpoints sit under it exactly as OpenAI's do.
@@ -565,15 +560,6 @@ impl DeviceFlows {
                 Ok(Progress::Done { tokens, apps })
             }
         }
-    }
-
-    /// How long a poll should wait before the next, for `state`.
-    pub fn interval(&self, state: &str) -> u64 {
-        self.flows
-            .lock()
-            .unwrap()
-            .get(state)
-            .map_or(5, |p| p.interval)
     }
 }
 
