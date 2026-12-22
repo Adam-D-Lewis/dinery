@@ -220,8 +220,8 @@ pub fn is_later(new: &Build, running: &Build) -> bool {
 
 /// What a check that found nothing later than `running` says: up to date
 /// with `newest`, the channel's newest build, unless a machine of `fleet`
-/// (this one's own record included) runs a later build than it. Then the
-/// channel stopped getting builds (CI built them but published none), and
+/// (this one's own record included) runs a later build than it, on edge.
+/// Then the channel stopped getting builds (CI built them but published none), and
 /// no machine behind will ever move: that is said instead.
 pub fn not_later_note(
     running: &Build,
@@ -229,9 +229,11 @@ pub fn not_later_note(
     channel: &str,
     fleet: &[UpdateRecord],
 ) -> String {
+    // Records do not say their machine's channel, and stable is meant to
+    // lag edge: only edge, which every push to main publishes, is behind.
     let ahead = fleet
         .iter()
-        .filter(|r| r.running.serial > newest.serial)
+        .filter(|r| channel == "edge" && r.running.serial > newest.serial)
         .max_by_key(|r| r.running.serial);
     match ahead {
         None => format!(

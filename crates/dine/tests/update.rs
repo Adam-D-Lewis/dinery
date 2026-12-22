@@ -193,6 +193,15 @@ fn a_channel_behind_a_machine_of_the_fleet_is_called_stalled_not_newest() {
     ] {
         assert!(s.contains(word), "{word}: {s}");
     }
+    // A record does not say its machine's channel, and stable is meant to
+    // lag edge: on stable a later build elsewhere says nothing.
+    let s = not_later_note(
+        &beta.running,
+        &newest,
+        "stable",
+        &[beta.clone(), alpha.clone()],
+    );
+    assert_eq!(s, "up to date: cccccccccc is the newest stable build");
     // The machine that is ahead says it of itself.
     let s = not_later_note(&alpha.running, &newest, "edge", &[beta, alpha.clone()]);
     assert!(s.contains("alpha") && s.contains("not published"), "{s}");
