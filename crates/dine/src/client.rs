@@ -38,6 +38,18 @@ impl Client {
         })
     }
 
+    /// This machine's dined, for dine's own checks of it (the deploy
+    /// gate): what it sends is never signed with the CLI's device key, so
+    /// a device key dine refuses (`device_key::load`) cannot fail them.
+    /// dined answers it as any local client without a device key; it
+    /// trusts it no more.
+    pub async fn local(socket: &Path) -> anyhow::Result<Client> {
+        let s = UnixStream::connect(socket)
+            .await
+            .map_err(|e| anyhow::anyhow!("cannot reach dined at {}: {e}", socket.display()))?;
+        Ok(Client::from_stream(s))
+    }
+
     pub fn from_stream(stream: impl Stream) -> Client {
         Client {
             stream: Box::new(stream),

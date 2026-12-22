@@ -61,8 +61,8 @@ pub fn load(paths: &Paths) -> anyhow::Result<Option<SecretKey>> {
     if !crate::state::Sealed::is_sealed(&bytes) {
         anyhow::bail!(
             "{} is in the clear: dine keeps it sealed, so it was not made by dine (or by a dine \
-             from before sealing). Remove it, run dine device key, and revoke the old key with \
-             dine revoke",
+             from before sealing), and it signs nothing. Anyone who read it holds the device: \
+             rotate it. Remove it, run dine device key, and revoke the old key with dine revoke",
             at.display()
         );
     }

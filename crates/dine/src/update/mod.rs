@@ -681,7 +681,7 @@ fn restart() -> Result<(), String> {
 async fn healthy(socket: &Path, want: &Path) -> Result<(), String> {
     let want = std::fs::canonicalize(want).map_err(|e| format!("{}: {e}", want.display()))?;
     let answer = || async {
-        let c = crate::client::Client::connect(socket)
+        let c = crate::client::Client::local(socket)
             .await
             .map_err(|_| "dined is not answering on its socket".to_owned())?;
         match c.request(&dine_proto::Request::UpdateStatus).await {

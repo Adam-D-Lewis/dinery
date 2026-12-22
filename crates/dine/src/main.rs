@@ -1134,7 +1134,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             ok(connect().await?.request(&Request::Prepare).await?)?;
             println!("ready");
         }
-        Cmd::Doctor => return doctor(connect().await).await,
+        Cmd::Doctor => return doctor(connect().await, &paths).await,
         Cmd::Vitals { workspace, range } => {
             cli_vitals::show(connect().await?, &workspace, range.as_deref()).await?
         }
@@ -2040,7 +2040,7 @@ fn print_table(
 }
 
 /// `dine doctor`: one line per check, ok or what is wrong.
-async fn doctor(c: anyhow::Result<Client>) -> anyhow::Result<ExitCode> {
+async fn doctor(c: anyhow::Result<Client>, paths: &Paths) -> anyhow::Result<ExitCode> {
     use dine::resize::size64;
     let resp = match c {
         Ok(c) => c.request(&Request::List).await,
@@ -2088,6 +2088,15 @@ async fn doctor(c: anyhow::Result<Client>) -> anyhow::Result<ExitCode> {
             size64(d.total_mib)
         ),
         None => println!("ok       disk: this dined does not report it"),
+    }
+    // A refused key is never sealed or used in its place: it may have been
+    // read, so only its owner replaces it.
+    match dine::device_key::load(paths) {
+        Ok(_) => println!("ok       the CLI's device key"),
+        Err(why) => {
+            bad = true;
+            println!("PROBLEM  the CLI's device key is refused: {why:#}");
+        }
     }
     Ok(if bad {
         ExitCode::FAILURE

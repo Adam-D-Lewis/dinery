@@ -1067,6 +1067,60 @@ fn dined_installs_a_newer_signed_build_and_puts_back_one_that_does_not_come_up()
     assert!(s.contains("up to date"), "{s}");
 }
 
+/// A CLI device key left in the clear (written by a dine from before
+/// sealing) never holds back a build: the health check's new sandbox is
+/// dine's own and needs no device's signature, so the update is kept. The
+/// key is still refused, and `dine doctor` tells the owner to rotate it.
+#[test]
+fn a_device_key_in_the_clear_does_not_hold_back_an_update_and_doctor_says_to_rotate_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("clear-key");
+    let (private, public) = keypair(&dir);
+    let gh = github::Github::start();
+    let env = vec![("DINE_DEPLOY_SMOKE".into(), "1".into())];
+    let m = Machine::with(&gh.url, env, |_| {});
+    let key = m.home.join("data/cli-device.key");
+    std::fs::write(&key, "11".repeat(32)).unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::write(m.home.join("update-keys.pem"), &public).unwrap();
+
+    let good = "5555555555555555555555555555555555555555";
+    publish(
+        &gh,
+        &dir,
+        &private,
+        good,
+        10,
+        &std::fs::read(common::BIN).unwrap(),
+    );
+    m.cli(&["update", "--now"]);
+    let s = m.wait_history(1);
+    assert!(s.contains("installed 5555555555"), "{s}\n{}", m.log());
+    assert_eq!(
+        m.link(),
+        m.home.join(format!(".local/lib/dine-{good}/dine"))
+    );
+    assert!(
+        m.cli(&["update", "--status"])
+            .contains(&format!("dine-{good}"))
+    );
+
+    let doctor = Command::new(common::BIN)
+        .arg("doctor")
+        .envs(m.env.iter().map(|(k, v)| (k, v)))
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&doctor.stdout);
+    assert!(!doctor.status.success(), "{text}");
+    assert!(text.contains("ok       dined answers"), "{text}");
+    assert!(
+        text.lines().any(|l| l.starts_with("PROBLEM")
+            && l.contains("cli-device.key")
+            && l.contains("rotate")),
+        "{text}"
+    );
+}
+
 /// Extra release keys are trusted only from beside the database key, never
 /// from the data directory: a restored or synced copy of the data directory
 /// cannot make a machine install a build its author signed.

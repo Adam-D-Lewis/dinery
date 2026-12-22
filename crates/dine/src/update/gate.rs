@@ -1,7 +1,8 @@
 //! The deploy gate: what every sandbox and agent looked like before dined
 //! restarted, compared with what the new dined reports after. A deploy
 //! that disturbed a running agent fails its health check and is put back
-//! (docs/deploy.md#the-deploy-gate).
+//! (docs/deploy.md#the-deploy-gate). It asks dined through
+//! `Client::local`, so no device key is involved.
 
 use dine_proto::{AgentStatus, SandboxState, WorkspaceInfo};
 use serde::{Deserialize, Serialize};
@@ -207,7 +208,7 @@ pub async fn compare(socket: &Path, before: &Snapshot, pid_wait: Duration) -> Re
 }
 
 async fn list(socket: &Path) -> Result<Vec<WorkspaceInfo>, String> {
-    let c = crate::client::Client::connect(socket)
+    let c = crate::client::Client::local(socket)
         .await
         .map_err(|e| e.to_string())?;
     match c.request(&dine_proto::Request::List).await {
@@ -228,7 +229,7 @@ async fn attaches(socket: &Path, id: &str) -> bool {
         return false;
     };
     let drawn = async {
-        let c = crate::client::Client::connect(socket).await.ok()?;
+        let c = crate::client::Client::local(socket).await.ok()?;
         let mut t = c.attach(&agent, false, 0, 0).await.ok()?;
         t.send(dine_proto::term::TermFrame::ScreenRequest)
             .await
@@ -297,7 +298,7 @@ pub fn app_check(
 
 /// The LAN-open counts of the dined on `socket`, `None` if it reports none.
 pub async fn lan_stats(socket: &Path) -> Option<dine_proto::update::LanStats> {
-    let c = crate::client::Client::connect(socket).await.ok()?;
+    let c = crate::client::Client::local(socket).await.ok()?;
     match c.request(&dine_proto::Request::UpdateStatus).await {
         Ok(dine_proto::Response::Update { status }) => status.lan,
         _ => None,
@@ -341,7 +342,7 @@ const SMOKE_WAIT: Duration = Duration::from_secs(240);
 pub async fn fresh_sandbox(socket: &Path) -> Result<Option<String>, String> {
     use dine_proto::{AgentSpec, Harness, ProjectSource, Request, Response};
     let ask = |r: Request| async move {
-        let c = crate::client::Client::connect(socket)
+        let c = crate::client::Client::local(socket)
             .await
             .map_err(|_| "dined is not answering on its socket".to_owned())?;
         c.request(&r).await.map_err(|e| e.to_string())
