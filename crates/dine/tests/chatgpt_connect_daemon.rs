@@ -10,11 +10,12 @@ use std::time::{Duration, Instant};
 
 /// Begins a sign-in and returns its state.
 async fn begin(w: &World) -> String {
-    match w
-        .d
-        .request(Request::ChatgptConnectBegin { apps: false })
-        .await
-    {
+    begin_with(w, false).await
+}
+
+/// Begins a sign-in, reaching the ChatGPT apps too when `apps`.
+async fn begin_with(w: &World, apps: bool) -> String {
+    match w.d.request(Request::ChatgptConnectBegin { apps }).await {
         Response::ChatgptDeviceCode { state, .. } => state,
         other => panic!("{other:?}\n{}", w.d.log()),
     }
@@ -84,4 +85,35 @@ async fn overlapping_polls_exchange_the_code_once() {
         .count();
     assert_eq!(connected, 1, "{a:?}\n{b:?}");
     assert_eq!(o.seen.lock().unwrap().exchanged, ["code-1"]);
+}
+
+/// The orchestrator starts with a model sign-in and nothing more: a
+/// ChatGPT connection that also reaches the account's apps is refused for
+/// it, a Codex-only one is taken.
+#[tokio::test]
+async fn the_orchestrator_never_signs_in_with_a_chatgpt_connection_that_reaches_the_apps() {
+    let o = openai::serve(Some("acct-1")).await;
+    let w = World::start_with(o.env());
+    let mut names = Vec::new();
+    for apps in [true, false] {
+        let state = begin_with(&w, apps).await;
+        match finish(&w, &state).await {
+            Response::Connected { credential } => names.push(credential.name.clone()),
+            other => panic!("{other:?}"),
+        }
+    }
+    let start = |name: &str| {
+        w.d.request(Request::ChatStart {
+            harness: dine_proto::Harness::Codex,
+            credential: Some(name.into()),
+        })
+    };
+    match start(&names[0]).await {
+        Response::Error { message } => assert!(message.contains("more than"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    match start(&names[1]).await {
+        Response::Created { .. } => {}
+        other => panic!("{other:?}\n{}", w.d.log()),
+    }
 }

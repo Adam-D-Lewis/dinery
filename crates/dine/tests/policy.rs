@@ -2443,3 +2443,47 @@ fn a_chatgpt_connections_token_reaches_only_codexs_paths_unless_it_has_the_apps(
         "{codex_only:?}"
     );
 }
+
+/// A ChatGPT connection made with `--apps` reaches the apps and plugins of
+/// the ChatGPT account (mail, files): more than a model sign-in. So an
+/// orchestrator asks before typing into a sandbox that holds one, and a new
+/// Codex never gets one by default; a Codex-only connection is still only
+/// a sign-in, and still chosen.
+#[test]
+fn a_chatgpt_connection_with_the_apps_is_more_than_a_model_sign_in() {
+    let cred = |name: &str, apps: bool| {
+        dine::codex::credential(
+            name.into(),
+            dine::codex::Tokens {
+                id_token: "h.p.s".into(),
+                access_token: format!("real-{name}"),
+                refresh_token: "r".into(),
+                expires: 4_000_000_000,
+                scopes: vec!["openid".into()],
+            },
+            dine::codex::IdInfo {
+                email: Some("alice@example.com".into()),
+                account_id: Some("acct-1".into()),
+            },
+            apps,
+            1,
+        )
+    };
+    // As stored: a new connection is not granted by default (`Vault::add`).
+    let stored = |mut c: dine::vault::Credential| {
+        c.grant_by_default = Some(false);
+        c
+    };
+    let codex = stored(cred("chatgpt-codex", false));
+    let apps = stored(cred("chatgpt-codex-apps", true));
+    let both = vec![codex.clone(), apps.clone()];
+    assert_eq!(
+        dine::policy::powers(&s(&["chatgpt-codex", "chatgpt-codex-apps"]), &both),
+        s(&["chatgpt-codex-apps"])
+    );
+    let sign_ins = dine::presets::sign_ins(dine::presets::find("codex").unwrap());
+    let d = dine::policy::default_credentials(std::slice::from_ref(&apps), &sign_ins);
+    assert!(d.granted.is_empty(), "{:?}", d.granted);
+    let d = dine::policy::default_credentials(&[codex], &sign_ins);
+    assert_eq!(d.granted, s(&["chatgpt-codex"]));
+}

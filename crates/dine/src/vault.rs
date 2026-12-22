@@ -456,6 +456,18 @@ pub struct Connection {
     pub expires: Option<u64>,
 }
 
+impl Connection {
+    /// Whether it reaches more than its agent's model: a ChatGPT connection
+    /// made with `--apps` also reaches the apps and plugins connected to the
+    /// ChatGPT account (mail, files). Its token then goes to any ChatGPT
+    /// path (`api_guard::credential_paths`), an orchestrator asks before
+    /// typing into a sandbox that holds it (`policy::powers`), and no agent
+    /// gets it unless it is chosen for it.
+    pub fn reaches_chatgpt_apps(&self) -> bool {
+        self.provider == "chatgpt" && self.apps
+    }
+}
+
 impl Credential {
     /// Whether dined uses it for the sandbox itself (an SSH key, a
     /// cluster): it is never an msb secret and has no account to check.

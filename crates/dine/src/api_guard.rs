@@ -348,7 +348,7 @@ pub fn credential_paths(
 ) -> Vec<String> {
     let apps = c
         .and_then(|c| c.connection.as_ref())
-        .is_some_and(|x| x.provider == "chatgpt" && x.apps);
+        .is_some_and(crate::vault::Connection::reaches_chatgpt_apps);
     match (env, host.to_ascii_lowercase().as_str()) {
         ("CODEX_CHATGPT_OAUTH_TOKEN", CODEX_API) if apps => Vec::new(),
         _ => only_paths(env, host),

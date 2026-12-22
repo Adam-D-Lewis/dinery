@@ -626,5 +626,11 @@ fn sign_in_of(
         envs.contains(&c.env.as_str()),
         "{name} does not sign this agent in to its model: pick one of its own accounts"
     );
+    anyhow::ensure!(
+        !c.connection
+            .as_ref()
+            .is_some_and(crate::vault::Connection::reaches_chatgpt_apps),
+        "{name} reaches more than the model (the apps connected to the ChatGPT account): pick a connection made without --apps"
+    );
     Ok(vec![c.name.clone()])
 }

@@ -1543,12 +1543,19 @@ pub fn default_credentials(vault: &[Credential], sign_ins: &[&str]) -> DefaultCr
         by_env.entry(&c.env).or_default().push(c);
     }
     // A sign-in that is a connection (made to sign this agent in) is
-    // chosen when none of the agent's sign-ins is on by default.
+    // chosen when none of the agent's sign-ins is on by default; never one
+    // that reaches more than the model (the ChatGPT apps), which is given
+    // only when chosen.
     if !kinds.iter().any(|k| by_env.contains_key(k.env))
         && let Some(c) = kinds.iter().find_map(|k| {
             vault
                 .iter()
-                .filter(|c| c.env == k.env && c.connection.is_some())
+                .filter(|c| {
+                    c.env == k.env
+                        && c.connection
+                            .as_ref()
+                            .is_some_and(|x| !x.reaches_chatgpt_apps())
+                })
                 .min_by_key(|c| plain_name(&c.name))
         })
     {
@@ -1611,15 +1618,19 @@ pub fn sign_in_credentials(vault: &[Credential], sign_ins: &[&str]) -> Vec<Strin
 
 /// Which of `names`, held as `held` says, are more than a model sign-in:
 /// any credential but one with a preset's sign-in variable that reaches
-/// only that preset's hosts. A name `held` lacks counts too.
+/// only that preset's hosts and nothing past its model there (not a ChatGPT
+/// connection that reaches the account's apps). A name `held` lacks counts too.
 pub fn powers(names: &[String], held: &[Credential]) -> Vec<String> {
     let sign_in_only = |c: &Credential| {
-        crate::presets::CREDENTIALS.iter().any(|p| {
-            crate::presets::sign_in_envs().any(|e| e == p.env)
-                && p.env == c.env
-                && !c.hosts.is_empty()
-                && c.hosts.iter().all(|h| p.hosts.contains(&h.as_str()))
-        })
+        !c.connection
+            .as_ref()
+            .is_some_and(crate::vault::Connection::reaches_chatgpt_apps)
+            && crate::presets::CREDENTIALS.iter().any(|p| {
+                crate::presets::sign_in_envs().any(|e| e == p.env)
+                    && p.env == c.env
+                    && !c.hosts.is_empty()
+                    && c.hosts.iter().all(|h| p.hosts.contains(&h.as_str()))
+            })
     };
     names
         .iter()
