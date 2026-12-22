@@ -42,8 +42,12 @@ if ! gh api "repos/$repo/rulesets?per_page=100" --jq '.[] | select(.target == "t
 fi
 
 # Whether the environment holds a key already: then this is a rotation.
+# A lookup that fails stops the script: taken for "no key yet", it would
+# store the new key at once, before any build trusts it.
+names=$(gh secret list --env release --repo "$repo" --json name --jq '.[].name') ||
+	{ echo "release-key: cannot list the release environment's secrets" >&2; exit 1; }
 rotating=
-if gh secret list --env release --repo "$repo" --json name --jq '.[].name' 2>/dev/null | grep -qx DINE_RELEASE_SIGNING_KEY; then
+if printf '%s\n' "$names" | grep -qx DINE_RELEASE_SIGNING_KEY; then
 	rotating=1
 fi
 
@@ -65,13 +69,21 @@ push_public_key() {
 	git pull -q --rebase
 	git push -q
 }
-# The serial of the newest build the edge release holds, 0 if none.
-edge_serial() {
-	local s
-	s=$(gh release download edge -R "$repo" -p dine-update.json -O - 2>/dev/null |
-		jq -r '.manifest | fromjson | .serial' 2>/dev/null) || s=0
-	case $s in '' | *[!0-9]*) s=0 ;; esac
-	echo "$s"
+# The commit of the newest build the edge release holds, empty if none.
+edge_commit() {
+	local c
+	c=$(gh release download edge -R "$repo" -p dine-update.json -O - 2>/dev/null |
+		jq -r '.manifest | fromjson | .commit' 2>/dev/null) || c=
+	case $c in *[!0-9a-f]* | '') c= ;; esac
+	echo "$c"
+}
+# Whether edge holds a build that contains commit $1.
+edge_has() {
+	local c
+	c=$(edge_commit)
+	[ -n "$c" ] || return 1
+	git fetch -q origin main || return 1
+	git merge-base --is-ancestor "$1" "$c" 2>/dev/null
 }
 
 if [ -n "$rotating" ]; then
@@ -80,12 +92,18 @@ if [ -n "$rotating" ]; then
 	# new key is signed by the current one and reaches every machine before
 	# the new key signs anything; switching first would leave the fleet on
 	# its last build for good.
+	# Only main is published: from any other branch the wait below could
+	# never end, or end on a build that does not hold the key.
+	[ "$(git rev-parse --abbrev-ref HEAD)" = main ] ||
+		{ echo "release-key: run this on main" >&2; exit 1; }
 	push_public_key
+	key_commit=$(git rev-parse HEAD)
 	serial=$(git rev-list --count HEAD)
-	echo "Pushed the new public key (serial $serial). Waiting for CI to publish it as edge, signed by the current key..."
-	while [ "$(edge_serial)" -lt "$serial" ]; do sleep 30; done
-	echo "Edge now holds serial $(edge_serial). Before signing switches to the new key, every machine must run serial $serial or later"
+	echo "Pushed the new public key ($key_commit, serial $serial). Waiting for CI to publish a build holding it as edge, signed by the current key..."
+	until edge_has "$key_commit"; do sleep 30; done
+	echo "Edge now holds $(edge_commit), which trusts the new key. Before signing switches to it, every machine must run serial $serial or later"
 	echo "(dine update --status on the control plane lists each machine's build). A machine that does not yet would never update again."
+	echo "A machine on the stable channel gets it only from a release: tag one from main first (docs/deploy.md) and wait for it."
 	printf 'Type yes once every machine does: '
 	read -r answer
 	if [ "$answer" != yes ]; then
