@@ -447,15 +447,21 @@ pub async fn run(
             Fleet::genesis(&identity, &name, &access::home_relay(&endpoint), now())
         }
     };
+    // The handovers this machine accepted before: a different one for the
+    // same number, signed later, never counts here.
+    fleet.set_pins(access::load_pins(&paths.data));
     // The first machine gives a log from before handovers its first one:
     // from then on only the control plane adds devices or revokes keys.
+    // After the pins, so it never signs one its own pin then refuses.
     let holds_state = paths.data.join("state.db").exists();
     if let Err(e) = fleet.migrate(&identity, holds_state, now()) {
         tracing::debug!("fleet handovers: {e}");
     }
-    // The handovers this machine accepted before: a different one for the
-    // same number, signed later, never counts here.
-    fleet.set_pins(access::load_pins(&paths.data));
+    if fleet.has_handovers() && !fleet.is_ruled() {
+        tracing::error!(
+            "the fleet log holds handovers but none this machine follows: it is read by the rules from before them, where every device is a sign-in gateway"
+        );
+    }
     // A machine keeps the name the fleet knows it by, renamed or not.
     let name = fleet
         .members()

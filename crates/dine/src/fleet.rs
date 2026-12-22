@@ -608,6 +608,11 @@ impl Fleet {
         self.view().seq
     }
 
+    /// Whether the log holds handovers, followed or not.
+    pub fn has_handovers(&self) -> bool {
+        !self.handovers.is_empty()
+    }
+
     fn require_control_plane(&self, me: &SecretKey) -> Result<(), FleetError> {
         if !self.is_machine(&me.public()) {
             return Err(FleetError::NotMember);
@@ -680,8 +685,21 @@ impl Fleet {
         if me.public() != self.genesis_key() {
             return Err(FleetError::NotControlPlane);
         }
+        // An older dine saving the log drops the handovers it does not
+        // know; this machine's pin on its lost first handover would then
+        // block every first handover after it, and the log would be read
+        // by the old rules for good. Only this machine's key signs a first
+        // handover, so that pin guards nothing: it goes.
+        let lost = self
+            .pinned
+            .get(&1)
+            .is_some_and(|id| !self.handovers.iter().any(|h| h.id() == *id));
+        if lost {
+            self.pinned.remove(&1);
+            self.changed();
+        }
         if self.is_ruled() {
-            return Ok(false);
+            return Ok(lost);
         }
         let old = self.legacy_view();
         let subject = match holds_state {

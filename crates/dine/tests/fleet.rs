@@ -737,3 +737,54 @@ fn the_first_handover_seals_only_what_the_control_plane_signed() {
         "a worker's device survived the migration"
     );
 }
+
+/// An older dine saving the log drops the handovers it does not know,
+/// while the pins file stays. Started again, the first machine signed a
+/// new first handover, but its pin named the lost one, so it followed
+/// neither: every device was taken for a sign-in gateway, with a LAN-open
+/// app's rights and none of the owner person's credentials. Only the
+/// first machine's key signs a first handover, so its own pin on one the
+/// log no longer holds guards nothing: it follows the rules again.
+#[test]
+fn the_first_machine_follows_the_rules_again_after_an_older_dine_dropped_its_handover() {
+    let a = SecretKey::generate();
+    let phone = SecretKey::generate().public();
+    let mut fleet = Fleet::genesis(&a, "machine-a", RELAY, 1);
+    fleet.add_client(&a, phone, "phone", 2).unwrap();
+    // As dined starts: the pins it kept, then the first handover.
+    let start = |json: &str, pins: dine::fleet::Pins, at: u64| {
+        let mut f = Fleet::from_json(json).unwrap();
+        f.set_pins(pins);
+        f.migrate(&a, true, at).unwrap();
+        f
+    };
+    let first = start(
+        &serde_json::to_string(&fleet).unwrap(),
+        Default::default(),
+        3,
+    );
+    assert!(first.is_ruled() && !first.is_gateway(&phone));
+    let pinned = first.pins();
+    let dropped = |f: &Fleet| {
+        let mut v = serde_json::to_value(f).unwrap();
+        v.as_object_mut().unwrap().remove("handovers");
+        v.to_string()
+    };
+
+    // The older dine saved the log; this one starts on it, and again on
+    // what it saved, with the pin on the lost handover each time.
+    let again = start(&dropped(&first), pinned.clone(), 4);
+    assert!(again.is_ruled(), "the lost handover's pin blocks the rules");
+    assert!(again.is_client(&phone) && !again.is_gateway(&phone));
+    let pins = again.pins();
+    let third = start(&serde_json::to_string(&again).unwrap(), pins, 5);
+    assert!(third.is_ruled() && !third.is_gateway(&phone));
+    assert_eq!(third.handovers(), 1);
+
+    // A log saved by a dine that signed a second first handover before
+    // this fix, the pin still on the lost one, is followed again too.
+    let mut stuck = Fleet::from_json(&dropped(&first)).unwrap();
+    stuck.migrate(&a, true, 4).unwrap();
+    let healed = start(&serde_json::to_string(&stuck).unwrap(), pinned, 6);
+    assert!(healed.is_ruled() && !healed.is_gateway(&phone));
+}
