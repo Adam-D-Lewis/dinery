@@ -425,6 +425,16 @@ impl Daemon {
         }
     }
 
+    /// `agent`'s program is started again: the pid dined knew is the
+    /// program that ended, so none is listed until `note_pid` reads the
+    /// new one. Listed, the deploy gate took it for the program that runs
+    /// and called a restart that touched nothing one that started another.
+    pub(super) fn forget_pid(&self, agent: &AgentId) {
+        if self.pids.lock().unwrap().remove(agent).is_some() {
+            self.changed();
+        }
+    }
+
     fn note_pid(&self, agent: &AgentId, pid: Option<u32>) {
         let Some(pid) = pid else { return };
         if self.pids.lock().unwrap().insert(agent.clone(), pid) != Some(pid) {

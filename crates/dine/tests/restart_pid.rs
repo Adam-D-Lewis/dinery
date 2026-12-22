@@ -50,3 +50,74 @@ async fn an_idle_agent_reports_its_running_program_right_after_a_dined_restart()
     assert_eq!(a.status, AgentStatus::Idle, "its status changed");
     assert_eq!(w.launches().len(), launches, "it was started again");
 }
+
+/// An agent whose program dined started again (stopped and started, as
+/// after a crash or a model switch) reports no program until dined has
+/// read the new one, never the one that ended. The deploy gate notes each
+/// agent's program before a self-update restarts dined: with the ended
+/// program's pid there, a restart that touched nothing read as one that
+/// started another program ("runs another program: pid X, now Y"), and
+/// the update was put back.
+#[tokio::test]
+async fn an_agent_started_again_never_shows_the_deploy_gate_its_ended_program() {
+    use dine::update::gate;
+    use dine_proto::{Request, Response};
+    let mut w = World::start_with(vec![("DINE_WATCHDOG_MS".into(), "600000".into())]);
+    w.add_credential();
+    let id =
+        w.d.new_agent(&[WIDGET, PROMPT, "--agent", "claude", "--cred", "anthropic"]);
+    w.wait_running(&id).await;
+    // dined reads its program when it takes the running sandbox back after
+    // a restart, which a self-update makes as systemd does (SIGTERM).
+    w.d.restart();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let first = loop {
+        if let Some(p) = pid_of(&w, &id).await {
+            break p;
+        }
+        assert!(Instant::now() < deadline, "no pid\n{}", w.d.log());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+
+    let r = w.d.request(Request::StopAgent { agent: id.clone() }).await;
+    assert!(matches!(r, Response::Ok), "{r:?}");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !matches!(w.d.agent(&id).await.1.status, AgentStatus::Exited { .. }) {
+        assert!(Instant::now() < deadline, "never stopped\n{}", w.d.log());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let r =
+        w.d.request(Request::Start {
+            workspace: id.workspace.clone(),
+        })
+        .await;
+    assert!(matches!(r, Response::Ok), "{r:?}");
+    let session = w.guest(&id).join(format!("run/sessions/{id}.pid"));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let now: Option<u32> = std::fs::read_to_string(&session)
+            .ok()
+            .and_then(|p| p.trim().parse().ok());
+        if now.is_some_and(|p| p != first) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "not started again\n{}",
+            w.d.log()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_ne!(
+        pid_of(&w, &id).await,
+        Some(first),
+        "it shows its ended program"
+    );
+
+    // A self-update's gate around a restart of dined that touches nothing.
+    let socket = w.d.home.join("dined.sock");
+    let before = gate::take(&socket, Duration::from_secs(1)).await.unwrap();
+    w.d.restart();
+    let r = gate::compare(&socket, &before, gate::PID_WAIT).await;
+    assert_eq!(r, Ok(()), "{}", w.d.log());
+}

@@ -926,6 +926,7 @@ impl Daemon {
             .map(|s| s.to_string())
             .collect();
         argv.extend(command);
+        self.forget_pid(&w.agent_id(a));
         msb.exec_detached(&w.id.sandbox_name(), As::Agent, &a.cwd, &argv)
             .await?;
         Ok(())
