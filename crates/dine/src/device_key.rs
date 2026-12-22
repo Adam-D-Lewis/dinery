@@ -129,10 +129,17 @@ pub async fn sign_value(paths: &Paths, req: &mut serde_json::Value) -> anyhow::R
         .get("op")
         .and_then(|o| o.as_str())
         .is_some_and(|o| dine_proto::control::SIGNED_OPS.contains(&o));
-    if signs
-        && req.get(dine_proto::control::SIGNED_FIELD).is_none()
-        && let Some(key) = load(paths)?
-        && let Some(machine) = worker_id(paths).await?
+    if !signs || req.get(dine_proto::control::SIGNED_FIELD).is_some() {
+        return Ok(());
+    }
+    // A key dine refuses fails only a request it would sign, on a worker:
+    // the control plane needs no signature, so its owner's CLI goes on.
+    let key = load(paths);
+    if matches!(key, Ok(None)) {
+        return Ok(());
+    }
+    if let Some(machine) = worker_id(paths).await?
+        && let Some(key) = key?
     {
         crate::grants::sign(&key, &machine, None, req);
     }

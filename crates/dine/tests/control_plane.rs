@@ -204,6 +204,38 @@ fn stderr(o: &std::process::Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
+/// A device key dine refuses (one in the clear) fails only what it would
+/// sign: on a worker. The control plane's own CLI signs nothing, so the
+/// owner there still adds credentials and starts agents; the key itself
+/// is never read in as a signature or sealed.
+#[tokio::test]
+async fn a_refused_device_key_holds_back_nothing_on_the_control_plane() {
+    let f = fleet_with(|_| {}, |_| {});
+    let clear = data_encoding::HEXLOWER.encode(&iroh::SecretKey::generate().to_bytes());
+    for d in [&f.cp.d, &f.worker.d] {
+        let file = d.home.join("data/cli-device.key");
+        dine::fsutil::write_private(&file, clear.as_bytes()).unwrap();
+    }
+    let add = run(
+        &f.cp.d,
+        &["cred", "add", "anthropic", "--preset", "anthropic"],
+        &format!("{VALUE}\n"),
+    );
+    assert!(add.status.success(), "{}", stderr(&add));
+    let o = cli_new(&f.cp.d);
+    assert!(o.status.success(), "{}", stderr(&o));
+    // Still refused where it would sign.
+    let o = cli_new(&f.worker.d);
+    assert!(!o.status.success());
+    assert!(stderr(&o).contains("in the clear"), "{}", stderr(&o));
+    let file = f.cp.d.home.join("data/cli-device.key");
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        clear.as_bytes(),
+        "it was changed"
+    );
+}
+
 /// The CLI on a worker signs in as a device of the fleet with a key of its
 /// own (`dine device key`, admitted on the control plane), and signs what
 /// grants with it: `dine new --cred`
