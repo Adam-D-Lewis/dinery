@@ -53,7 +53,8 @@ struct Cli {
     json: bool,
     /// Act on this machine of the fleet (name or id, see `dine fleet`)
     /// instead of this one, as this CLI's own device (`dine device key`),
-    /// the way the app reaches it.
+    /// the way the app reaches it. Commands that set up or check this host
+    /// itself (setup, daemon, machine check, ...) refuse it.
     #[arg(long = "on", global = true, value_name = "MACHINE")]
     target: Option<String>,
 }
@@ -957,7 +958,8 @@ fn reaches_another_machine(cmd: &Cmd) -> bool {
         | Cmd::Transcript { .. }
         | Cmd::Set { .. }
         | Cmd::Update(_)
-        | Cmd::Cred { .. } => true,
+        | Cmd::Cred { .. }
+        | Cmd::Cloud { .. } => true,
         // Pinning without keys scans the host from this machine's network.
         Cmd::SshKey { cmd } => !matches!(
             cmd,

@@ -1505,7 +1505,7 @@ impl Daemon {
     ) -> anyhow::Result<(Principal, Request)> {
         let Some(GrantProof::Signed { signature, request }) = proof else {
             anyhow::bail!(
-                "a worker changes nothing on the control plane for anyone without their signature: ask from the app, on the control plane, or sign this machine's CLI in as a device (dine device key; the control plane admits it)"
+                "a worker changes nothing on the control plane for anyone without their signature: ask from the app, on the control plane, or sign this machine's CLI in as a device (dine device key; the control plane admits it). A CLI signed in already that gets this is on a worker whose dined is too old to pass signatures on: update that machine (dine update shows what each machine runs)"
             );
         };
         let v = crate::grants::verify(signature, request, machine, super::now_ms())

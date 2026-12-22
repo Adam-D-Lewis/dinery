@@ -319,6 +319,72 @@ fn run_on(f: &Fleet, d: &Dine, args: &[&str]) -> std::process::Output {
         .unwrap()
 }
 
+/// `run_on` with `stdin`.
+fn run_on_input(f: &Fleet, d: &Dine, args: &[&str], stdin: &str) -> std::process::Output {
+    let mut c = Command::new(common::BIN)
+        .args(args)
+        .env("DINE_HOME", &d.home)
+        .env("DINE_PEERS_FILE", &f.peers)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    c.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+    c.wait_with_output().unwrap()
+}
+
+/// The owner at a worker, its CLI signed in as a device: `dine cloud add`
+/// and `dine cred ls` there, without `--on`, reach the control plane signed
+/// for the worker, and `--on` (which `dine cloud add --help` offers) takes
+/// them to the control plane itself as that device.
+#[tokio::test]
+async fn the_cli_on_a_worker_adds_and_lists_clouds_with_and_without_on() {
+    let f = fleet_with(|_| {}, |_| {});
+    cli_key_on_worker(&f).await;
+    let aws = |name: &str| {
+        [
+            "cloud",
+            "add",
+            "aws",
+            "--access-key-id",
+            "AKIAIOSFODNN7EXAMPLE",
+            "--name",
+            name,
+        ]
+        .map(str::to_owned)
+    };
+    let secret = "wJalrXUtnFEMIK7MDENGbPxRfiCYzz0SECRET0aws\n";
+    let a = aws("aws-here");
+    let o = run_on_input(&f, &f.worker.d, &a.each_ref().map(String::as_str), secret);
+    assert!(
+        o.status.success(),
+        "{}\n--- worker ---\n{}",
+        stderr(&o),
+        f.worker.d.log()
+    );
+    let o = run_on(&f, &f.worker.d, &["cred", "ls"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains("aws-here"),
+        "{}",
+        String::from_utf8_lossy(&o.stdout)
+    );
+    let mut on = vec!["--on".to_owned(), "cp".to_owned()];
+    on.extend(aws("aws-on-cp"));
+    let args: Vec<&str> = on.iter().map(String::as_str).collect();
+    let o = run_on_input(&f, &f.worker.d, &args, secret);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let o = run_on(&f, &f.worker.d, &["cloud", "ls", "--on", "cp"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        out.contains("aws-here") && out.contains("aws-on-cp"),
+        "{out}"
+    );
+}
+
 /// `dine --on NAME ...` acts on another machine of the fleet as the
 /// CLI's own device, as the app does there: it lists that machine's
 /// agents, starts one there with a credential (signed for that machine),
@@ -2917,6 +2983,100 @@ async fn a_worker_cannot_change_the_fleet_in_anyones_name() {
     assert!(
         matches!(r, Response::Error { .. }),
         "a signature was used twice: {r:?}"
+    );
+}
+
+/// What a worker passes on for its CLI (`dine cloud add`, `dine cred ls`)
+/// is taken only with a fresh signature of an admitted device, made for that
+/// worker, over that request, once: unsigned, signed for another machine,
+/// too old, or used again, it is refused and nothing is stored. An unsigned
+/// one says what is missing, so an owner whose CLI is signed in knows the
+/// worker itself did not pass the signature on.
+#[tokio::test]
+async fn the_control_plane_takes_a_workers_cli_request_only_freshly_signed_for_it() {
+    use dine_proto::cloud::CloudSpec;
+    use dine_proto::control::Forwarded;
+    let f = fleet_with(|_| {}, |_| {});
+    let device = common::device::add(&f).await;
+    let add = |name: &str| Request::CloudAdd {
+        name: Some(name.into()),
+        spec: CloudSpec::Aws {
+            access_key_id: "AKIAIOSFODNN7EXAMPLE".into(),
+            role_arn: None,
+            external_id: None,
+            session_policy: None,
+            services: vec![],
+            regions: vec![],
+            actions: vec![],
+            roles_anywhere: None,
+        },
+        secret: "wJalrXUtnFEMIK7MDENGbPxRfiCYzz0SECRET0aws".into(),
+    };
+    let worker = f.keys[1].to_string();
+    let pass = |req: &Request, signed: Option<&serde_json::Value>| Request::ToControlPlane {
+        from: Forwarded::Owner,
+        machine: worker.clone(),
+        request: Box::new(req.clone()),
+        proof: signed.and_then(dine::grants::proof_of),
+    };
+    let stale = |req: &Request| {
+        let mut v = serde_json::to_value(req).unwrap();
+        let at = dine::daemon::now_ms() - dine::grants::SIGNED_WINDOW_MS - 60_000;
+        dine_proto::control::sign_request(
+            &mut v,
+            &worker,
+            None,
+            at,
+            "00112233445566778899aabbccddeeff".into(),
+            device.public().to_string(),
+            |m| device.sign(m).to_bytes(),
+        );
+        v
+    };
+    let unsigned = |r: &Response| matches!(r, Response::Error { message } if message.contains("without their signature"));
+    for req in [add("refused"), Request::CredList] {
+        let r = as_worker(&f, &pass(&req, None)).await;
+        assert!(unsigned(&r), "unsigned {req:?}: {r:?}");
+        // Names the worker too old to pass a signature on, for a CLI that
+        // is signed in already.
+        assert!(
+            matches!(&r, Response::Error { message } if message.contains("too old to pass signatures on")),
+            "{r:?}"
+        );
+        let elsewhere = common::device::signed(&device, f.keys[0], &req);
+        let r = as_worker(&f, &pass(&req, Some(&elsewhere))).await;
+        assert!(
+            matches!(&r, Response::Error { message } if message.contains("does not match the request or the machine")),
+            "signed for another machine {req:?}: {r:?}"
+        );
+        let r = as_worker(&f, &pass(&req, Some(&stale(&req)))).await;
+        assert!(
+            matches!(&r, Response::Error { message } if message.contains("signed request is too old")),
+            "stale {req:?}: {r:?}"
+        );
+    }
+    // A stranger's key proves nothing.
+    let stranger = iroh::SecretKey::generate();
+    let theirs = common::device::signed(&stranger, f.keys[1], &add("refused"));
+    let r = as_worker(&f, &pass(&add("refused"), Some(&theirs))).await;
+    assert!(
+        matches!(&r, Response::Error { message } if message.contains("no device of the fleet")),
+        "{r:?}"
+    );
+    // Signed for this worker: taken once.
+    let mine = common::device::signed(&device, f.keys[1], &add("kept"));
+    let r = as_worker(&f, &pass(&add("kept"), Some(&mine))).await;
+    assert!(!matches!(r, Response::Error { .. }), "{r:?}");
+    let r = as_worker(&f, &pass(&add("kept"), Some(&mine))).await;
+    assert!(
+        matches!(&r, Response::Error { message } if message.contains("used already")),
+        "replayed: {r:?}"
+    );
+    let names = credential_names(f.cp.d.request(Request::CredList).await);
+    assert_eq!(
+        names,
+        ["kept"],
+        "only the one signed request stored anything"
     );
 }
 
