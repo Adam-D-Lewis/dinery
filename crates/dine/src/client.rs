@@ -19,14 +19,14 @@ pub struct Client {
 
 /// `e`, said as dined dropping the request when that is what it is: a
 /// broken pipe before the request went, a reset or end of file before the
-/// answer came (dined stopped or restarted meanwhile), all said alike.
+/// answer came (dined stopped or restarted meanwhile), all said alike. The
+/// I/O error stays underneath, for a caller that tells them apart (an
+/// older dined closes a request it does not know: `cli_resize`).
 fn lost(e: anyhow::Error) -> anyhow::Error {
     use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
     match e.downcast_ref::<std::io::Error>().map(std::io::Error::kind) {
         Some(BrokenPipe | ConnectionAborted | ConnectionReset | UnexpectedEof) => {
-            anyhow::anyhow!(
-                "dined closed the connection before it answered (it may be restarting): {e}"
-            )
+            e.context("dined closed the connection before it answered (it may be restarting)")
         }
         _ => e,
     }
