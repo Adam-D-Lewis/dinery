@@ -26,7 +26,8 @@ async fn an_idle_agent_reports_its_running_program_right_after_a_dined_restart()
     w.add_credential();
     let id =
         w.d.new_agent(&[WIDGET, PROMPT, "--agent", "claude", "--cred", "anthropic"]);
-    w.wait_running(&id).await;
+    // Idle, as dined saw it before the restart: not still starting.
+    w.d.wait_started(&id).await;
     let session = w.guest(&id).join(format!("run/sessions/{id}.pid"));
     std::fs::write(&session, "751").unwrap();
     let launches = w.launches().len();
