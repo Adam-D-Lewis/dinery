@@ -502,6 +502,7 @@ async fn sized_sandbox(h: &Host, state: SandboxState, memory_mib: u32) -> (Works
             effort: None,
             inbox: Vec::new(),
             ended_by_pause: Vec::new(),
+            prompt_hook_seen: false,
             turns: Default::default(),
         }],
         policy: Policy {
@@ -534,6 +535,7 @@ async fn sized_sandbox(h: &Host, state: SandboxState, memory_mib: u32) -> (Works
         proofs: vec![],
         grant_notices: vec![],
         granted: Default::default(),
+        born: None,
         crashes: vec![],
     };
     let agent = w.agent_id(&w.agents[0]).to_string();

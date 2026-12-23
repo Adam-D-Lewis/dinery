@@ -25,6 +25,7 @@ fn agent(index: u32, harness: Harness, by: Option<&str>) -> Agent {
         effort: None,
         inbox: Vec::new(),
         ended_by_pause: Vec::new(),
+        prompt_hook_seen: false,
         turns: Default::default(),
     }
 }
@@ -76,6 +77,7 @@ fn workspace(agents: Vec<Agent>) -> Workspace {
         proofs: vec![],
         grant_notices: vec![],
         granted: Default::default(),
+        born: None,
         crashes: vec![],
     }
 }

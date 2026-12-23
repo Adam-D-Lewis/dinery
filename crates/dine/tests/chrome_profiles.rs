@@ -247,6 +247,41 @@ async fn uses(w: &World) -> Vec<dine_proto::browser::ProfileUse> {
     }
 }
 
+/// A stop hands each profile back before the sandbox shows stopped, and
+/// the profile is not held again for it meanwhile. For its first minute
+/// dined holds again the profiles of running sandboxes it holds none of
+/// (for Chromes that ran on through a restart, every 2 s); it took a
+/// stopping sandbox for one, and recorded uses of its profiles that never
+/// ended. Here msb's stop is held past two of those passes.
+#[tokio::test]
+async fn a_stopping_sandboxs_profile_is_handed_back_and_not_held_again() {
+    let (w, _) = world_with_proxies(1);
+    let dir = chrome_dir(&[("github.com", false)]);
+    import(&w, "Work", archive_of(&dir, &["Default"])).await;
+    let id = with_profile(&w, "Work");
+    w.wait_running(&id).await;
+    w.hold("stop");
+    let stopping = stop(&w, &id);
+    tokio::pin!(stopping);
+    let held = async {
+        while !w.msb.join("stop-started").exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        // Two passes of the loop.
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    };
+    tokio::select! {
+        () = &mut stopping => panic!("stopped while held"),
+        () = held => {}
+    }
+    w.release("stop");
+    stopping.await;
+    let u = uses(&w).await;
+    assert_eq!(u.len(), 1, "{u:?}");
+    assert!(u[0].ended_ms.is_some(), "{u:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[tokio::test]
 async fn an_agent_given_a_profile_starts_chrome_with_it_and_its_changes_are_saved_back_at_stop() {
     let (mut w, ports) = world_with_proxies(1);
@@ -1147,6 +1182,7 @@ fn run_guest_chrome(
     .unwrap();
     let dir = guest_chrome(w, id);
     std::fs::create_dir_all(&dir).unwrap();
+    let vm = w.msb.join("vms").join(id.workspace.sandbox_name());
     Command::new(chrome)
         .args([
             "--headless=new",
@@ -1161,6 +1197,11 @@ fn run_guest_chrome(
         .arg(url)
         .stdout(std::process::Stdio::null())
         .stderr(std::fs::File::create(w.msb.join("chrome-stderr")).unwrap())
+        // It runs in the VM: the stand-in msb ends it when the VM stops
+        // or is removed, as a Chrome in a VM ends, before it removes the
+        // VM's folder. Before, it went on writing there and the removal
+        // failed ("Directory not empty").
+        .env("DINE_FAKE_VM", vm)
         .spawn()
         .unwrap()
 }

@@ -98,14 +98,16 @@ async fn pipe(
     let _ = child.kill().await;
 }
 
-/// Whether `agent`'s own hooks report its status (`StatusMethod::Hooks`).
-fn hooks_report(w: &crate::model::Workspace, agent: &AgentId) -> bool {
+/// The preset `agent` runs, if any.
+fn preset_of(
+    w: &crate::model::Workspace,
+    agent: &AgentId,
+) -> Option<&'static crate::presets::Preset> {
     w.agents
         .iter()
         .find(|a| a.index == agent.index)
         .and_then(|a| a.harness.preset_id())
         .and_then(crate::presets::find)
-        .is_some_and(|p| p.status == dine_proto::StatusMethod::Hooks)
 }
 
 impl Daemon {
@@ -479,9 +481,17 @@ impl Daemon {
                     // A session that keeps proofs takes `HooksOnly`: an
                     // agent whose hooks report its status works only when
                     // one says so, never on its output alone.
+                    // And `PromptLog`: an agent with no prompt hook whose
+                    // own file of the prompts it takes is its proof.
                     TermFrame::Proofs => {
-                        if hooks_report(&w, agent) {
+                        let p = preset_of(&w, agent);
+                        if p.is_some_and(|p| p.status == dine_proto::StatusMethod::Hooks) {
                             stdin.write_all(&TermFrame::HooksOnly.encode()).await?;
+                        }
+                        if let Some(kind) = p.and_then(|p| p.prompt_log()) {
+                            stdin
+                                .write_all(&TermFrame::PromptLog(kind.into()).encode())
+                                .await?;
                         }
                         continue;
                     }

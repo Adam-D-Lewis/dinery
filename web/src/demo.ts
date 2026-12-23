@@ -14,6 +14,7 @@ import { demoVoiceTunnel } from "./demo-voice.ts";
 import { demoChromeProfiles } from "./demo-chrome-profiles.ts";
 import { demoNotify } from "./demo-notify.ts";
 import { demoArtifacts } from "./demo-artifacts.ts";
+import { demoApprovals } from "./demo-approvals.ts";
 import { demoChat, ORCHESTRATOR } from "./demo-chat.ts";
 import { demoGithub } from "./demo-github.ts";
 import { demoSchedules } from "./demo-schedules.ts";
@@ -1128,6 +1129,8 @@ export class DemoDine {
 		if (gh) return gh;
 		const docs = demoArtifacts(req, m.id === first);
 		if (docs) return docs;
+		const asked = demoApprovals(req, m.id === first);
+		if (asked) return asked;
 		const notified = demoNotify(req, m.id, [...this.states.values()].filter((x) => x.link === "online"));
 		if (notified) return notified;
 		switch (req.op) {

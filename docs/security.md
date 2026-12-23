@@ -94,6 +94,7 @@ One machine is the control plane: it holds the fleet's credentials, profile, sch
 2. You grant it to a sandbox, per sandbox. An agent started without a chosen list gets only credentials switched on for new agents (`dine cred default NAME on|off`). Stored with `dine cred add` and never switched, a GitHub token (`GH_TOKEN`) and the agents' own sign-in keys count as on; everything else counts as off. `dine cred ls` shows each.
 3. The machine running that sandbox fetches only the granted values and holds them in memory (plus a sealed copy, so a restart does not wait for the control plane).
 4. The sandbox sees `NAME=<placeholder>`. The host-side proxy swaps the real value into the named header on requests to the granted hosts only.
+5. Or you grant it with approval (`dine cred grant SANDBOX NAME --ask`): the sandbox gets nothing of it, not even a placeholder. Its agents ask with a dinery command (`dine mail send`), you see exactly what would be done and approve or decline it, and the machine does it with the credential. What is done is built from the fields you saw, once ([approvals.md](approvals.md)).
 
 [internals.md](internals.md#credentials) has the details per kind of credential.
 

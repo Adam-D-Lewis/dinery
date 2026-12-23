@@ -627,6 +627,10 @@ pub fn authorize(p: &Principal, r: &Request, now: u64) -> bool {
             // the key and limits are the owner's (`role_allows`).
             | CallList
             | CallDecide { .. }
+            // Actions the device's agents asked to do with approval
+            // (members: their own).
+            | ApprovalList
+            | ApprovalDecide { .. }
             | CallHangUp { .. }
             | CallLimitsSet { .. }
             | CallConnect { .. }

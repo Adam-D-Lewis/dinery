@@ -1,19 +1,21 @@
 //! The guides every agent gets: skills for Claude Code, Codex and Pi,
 //! written into the agent's home at each boot: delegation (`dine new`),
 //! telling the owner (`dine notify`), publishing documents for them
-//! (`dine artifact publish`), phone calls on their behalf (`dine call`) and
+//! (`dine artifact publish`), phone calls on their behalf (`dine call`),
+//! email they approve (`dine mail send`) and
 //! how the owner opens what they serve on a port (previews).
 
 use std::io;
 use std::path::Path;
 
 /// Each guide, by skill name.
-pub const GUIDES: [(&str, &str); 6] = [
+pub const GUIDES: [(&str, &str); 7] = [
     (ORCHESTRATE, include_str!("orchestrate-guide.md")),
     ("dine-delegate", include_str!("delegate-guide.md")),
     ("dine-notify", include_str!("notify-guide.md")),
     ("dine-artifact", include_str!("artifact-guide.md")),
     ("dine-call", include_str!("call-guide.md")),
+    (MAIL, include_str!("mail-guide.md")),
     (PREVIEW, include_str!("preview-guide.md")),
 ];
 
@@ -76,6 +78,8 @@ const DELEGATE: &str = "dine-delegate";
 const NOTIFY: &str = "dine-notify";
 /// Phone calls: never in a bare sandbox, which may not ask for them.
 const CALL: &str = "dine-call";
+/// Email sent after the owner approves it: never in a bare sandbox either.
+const MAIL: &str = "dine-mail";
 /// Only for the owner's orchestrator (docs/design/orchestrator.md).
 const ORCHESTRATE: &str = "dine-orchestrate";
 
@@ -97,7 +101,7 @@ pub fn install(
         for (name, body) in GUIDES {
             let dest = home.join(place).join(name).join("SKILL.md");
             if (name == DELEGATE && !delegate)
-                || ((name == NOTIFY || name == CALL) && !notify)
+                || ((name == NOTIFY || name == CALL || name == MAIL) && !notify)
                 || (name == ORCHESTRATE && !orchestrator)
             {
                 match std::fs::remove_file(&dest) {

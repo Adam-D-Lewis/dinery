@@ -49,6 +49,10 @@ pub enum TermFrame {
     /// when it works, so its output alone never says working (a program
     /// started again draws itself before any hook, which is no turn).
     HooksOnly,
+    /// From dined, to a session that said `Proofs`: its program records
+    /// each prompt it takes in a file of this kind (`"aider-chat"`), which
+    /// the session reads as a prompt hook's report, from then on.
+    PromptLog(String),
 }
 
 const HELLO: u8 = 0;
@@ -69,6 +73,7 @@ const EXPECT: u8 = 14;
 const SUBMITTED: u8 = 15;
 const TOOK: u8 = 16;
 const HOOKS_ONLY: u8 = 17;
+const PROMPT_LOG: u8 = 18;
 
 impl TermFrame {
     pub fn encode(&self) -> Vec<u8> {
@@ -93,6 +98,7 @@ impl TermFrame {
             TermFrame::Submitted(hash) => (SUBMITTED, hash.as_bytes().to_vec()),
             TermFrame::Took(t) => (TOOK, serde_json::to_vec(t).expect("serializes")),
             TermFrame::HooksOnly => (HOOKS_ONLY, Vec::new()),
+            TermFrame::PromptLog(kind) => (PROMPT_LOG, kind.as_bytes().to_vec()),
         };
         debug_assert!(payload.len() <= MAX_FRAME);
         let mut out = Vec::with_capacity(5 + payload.len());
@@ -132,7 +138,7 @@ impl TermDecoder {
         let Some(&kind) = self.buf.first() else {
             return Ok(None);
         };
-        if !matches!(kind, HELLO..=HOOKS_ONLY) {
+        if !matches!(kind, HELLO..=PROMPT_LOG) {
             return Err(TermError::UnknownType(kind));
         }
         let Some(len) = peek_len(&self.buf[1..])? else {
@@ -178,6 +184,9 @@ impl TermDecoder {
             ),
             TOOK => TermFrame::Took(serde_json::from_slice(p).map_err(FrameError::from)?),
             HOOKS_ONLY => TermFrame::HooksOnly,
+            PROMPT_LOG => TermFrame::PromptLog(
+                String::from_utf8(p.to_vec()).map_err(|_| TermError::Malformed("prompt log"))?,
+            ),
             _ => unreachable!("checked above"),
         };
         self.buf.drain(..5 + len);

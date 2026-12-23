@@ -20,6 +20,20 @@ export default function (pi: any) {
   // A dialog waits for the person.
   pi.on("ui_prompt_start", () => hook("needs_input"));
   pi.on("ui_prompt_end", () => hook(running ? "working" : "pi-idle"));
+  // A prompt it took, as the text parts that enter its conversation (each
+  // at the start of its own turn, a queued one too): dine reads a message
+  // it typed in only once this names it. Not "input", which fires when
+  // the text is queued, though Esc can take it back.
+  pi.on("message_start", (event: any) => {
+    if (event?.message?.role !== "user") return;
+    try {
+      spawnSync("/usr/local/bin/dine-guest", ["hook", "prompt", "/content"], {
+        input: JSON.stringify({ content: event.message.content }),
+        stdio: ["pipe", "ignore", "ignore"],
+        timeout: 5000,
+      });
+    } catch {}
+  });
   // Pi will not go on by itself: done, or waiting, by its last message.
   pi.on("agent_settled", () => {
     running = false;

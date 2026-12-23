@@ -653,7 +653,7 @@ impl Daemon {
             .lock()
             .unwrap()
             .values()
-            .filter(|w| w.policy.credentials.iter().any(|c| c == name))
+            .filter(|w| w.holds(name))
             .map(|w| w.id.to_string())
             .collect();
         if !users.is_empty() {

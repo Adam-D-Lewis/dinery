@@ -138,6 +138,11 @@ pub struct Workspace {
     /// removes both.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub granted: BTreeMap<String, GrantRecord>,
+    /// 16 random hex characters given when it was made: what it asked for
+    /// with approval is done only for it, never for a sandbox made later
+    /// under the same id (`daemon::approvals`). None: made before this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub born: Option<String>,
 }
 
 /// Who made a grant and as whom.
@@ -228,6 +233,9 @@ pub struct Agent {
     /// its session. Until then, a start launches it with its prompt.
     #[serde(default = "yes")]
     pub launched: bool,
+    /// Its prompt hook reported a prompt (`presets::Hook::OnceSeen`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prompt_hook_seen: bool,
     /// When its program last crashed, in Unix milliseconds, for the
     /// automatic restarts' limit. Cleared by `Recover`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -358,6 +366,13 @@ fn yes() -> bool {
 }
 
 impl Workspace {
+    /// Whether credential `name` is granted to it, either way: with a
+    /// placeholder or with approval (`Policy::ask`).
+    pub fn holds(&self, name: &str) -> bool {
+        self.policy.credentials.iter().any(|c| c == name)
+            || self.policy.ask.iter().any(|c| c == name)
+    }
+
     /// Whether its agents may start, list, read and prompt agents with
     /// `dine`: only when its owner allowed it, and never in a custom
     /// agent's sandbox whose definition forbids it.

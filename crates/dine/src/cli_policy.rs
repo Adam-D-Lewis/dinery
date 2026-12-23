@@ -91,9 +91,14 @@ pub enum CredCmd {
         new: String,
     },
     /// Give a sandbox a placeholder for a credential. Restarts it.
+    /// --ask instead gives it nothing of the credential: its agents ask
+    /// you to approve each use (dine mail send), and no restart is needed.
     Grant {
         workspace: WorkspaceId,
         name: String,
+        /// Ask me before each use (email: Google with Gmail send access).
+        #[arg(long)]
+        ask: bool,
     },
     /// Take a credential away from a sandbox. Restarts it.
     Revoke {
@@ -436,8 +441,22 @@ pub async fn cred(paths: &Paths, cmd: CredCmd) -> anyhow::Result<()> {
             .await?)?;
             println!("{said}");
         }
-        CredCmd::Grant { workspace, name } => {
-            change(paths, workspace, PolicyChange::Grant { credential: name }).await?
+        CredCmd::Grant {
+            workspace,
+            name,
+            ask: false,
+        } => change(paths, workspace, PolicyChange::Grant { credential: name }).await?,
+        CredCmd::Grant {
+            workspace,
+            name,
+            ask: true,
+        } => {
+            change(
+                paths,
+                workspace,
+                PolicyChange::GrantAsk { credential: name },
+            )
+            .await?
         }
         CredCmd::Revoke { workspace, name } => {
             change(paths, workspace, PolicyChange::Revoke { credential: name }).await?
@@ -533,6 +552,7 @@ pub async fn change(
     change: PolicyChange,
 ) -> anyhow::Result<()> {
     let before = workspace_info(paths, &workspace).await?;
+    let asks = matches!(change, PolicyChange::GrantAsk { .. });
     ok(request(
         paths,
         Request::UpdatePolicy {
@@ -544,6 +564,18 @@ pub async fn change(
     let after = workspace_info(paths, &workspace).await?;
     if after.policy == before.policy {
         println!("nothing to change");
+        return Ok(());
+    }
+    // Only what is granted with approval changed: nothing in the VM did.
+    let in_vm = |p: &dine_proto::Policy| dine_proto::Policy {
+        ask: Vec::new(),
+        ..p.clone()
+    };
+    if in_vm(&after.policy) == in_vm(&before.policy) {
+        match asks {
+            true => println!("done; its agents ask you before each use, and it keeps running"),
+            false => println!("done; it keeps running"),
+        }
         return Ok(());
     }
     if before.state == SandboxState::Stopped {

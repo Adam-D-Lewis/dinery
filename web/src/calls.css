@@ -18,7 +18,9 @@
 
 .call-page .run-head .call-state { margin-bottom: var(--s3); }
 
-.call-approve { border-color: var(--needs-line); }
+/* A panel's outline is an inset shadow (.panel): the card waiting for an
+   answer, and an outcome, outline it in their tone. */
+.call-approve { box-shadow: inset 0 0 0 var(--seam) var(--needs-line); }
 .call-number {
 	margin: 0 0 var(--s3);
 	font-family: var(--font-mono);
@@ -36,8 +38,14 @@
 .call-goal-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .call-actions { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s3); }
 
-.call-outcome.tone-ok { border-color: var(--ok); }
-.call-outcome.tone-bad { border-color: var(--danger); }
+.call-outcome.tone-ok { box-shadow: inset 0 0 0 var(--seam) var(--ok); }
+.call-outcome.tone-bad { box-shadow: inset 0 0 0 var(--seam) var(--danger); }
+
+/* A call's goal or an email to approve reads at a comfortable measure on a
+   wide screen, its buttons right under it; the page keeps the panel's width. */
+.call-page .call-goal,
+.call-page .call-goal-text,
+.call-page .call-approve .hint { max-width: 72ch; }
 
 .call-transcript { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s2); }
 .call-turn { display: flex; flex-direction: column; gap: 2px; max-width: 85%; }

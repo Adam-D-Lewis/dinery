@@ -67,6 +67,7 @@ export const SOURCES: Record<SideSectionId | "pages" | "settings", (s: Sources) 
 		{ key: "artifacts", group: "Go to", label: "Artifacts", sub: "Reports and pages your agents published", icon: "file", to: { view: { name: "artifacts" } } },
 		{ key: "transcripts", group: "Go to", label: "Transcripts", sub: "Agents' conversations, kept after their sandboxes are deleted", icon: "transcript", to: { view: { name: "transcripts" } } },
 		{ key: "calls", group: "Go to", label: "Calls", sub: "Phone calls your agents asked for, to approve and follow", icon: "phone", to: { view: { name: "calls" } } },
+		{ key: "approvals", group: "Go to", label: "Approvals", sub: "Emails your agents asked to send, to approve or decline", terms: ["email", "mail", "send", "approve"], icon: "mail", to: { view: { name: "approvals" } } },
 		{ key: "network", group: "Go to", label: "Network", sub: "Which sandbox called which host, on every machine", terms: ["egress", "audit", "blocked", "hosts"], icon: "network", to: { view: { name: "network" } } },
 		{ key: "schedules", group: "Go to", label: "Schedules", sub: "Work that starts at a time or on a repeat", icon: "clock", to: { view: { name: "schedules" } } },
 		{ key: "schedule-new", group: "Go to", label: "New schedule", sub: "Start an agent at a time or on a repeat", icon: "plus", to: { view: { name: "schedule-new" } } },

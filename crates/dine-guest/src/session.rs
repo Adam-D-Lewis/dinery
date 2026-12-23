@@ -148,6 +148,8 @@ struct Shared {
     progress: Instant,
     activity: Option<String>,
     proofs: Proofs,
+    /// Its program's prompt log is read (`watch_prompt_log`).
+    prompt_log: bool,
 }
 
 impl Shared {
@@ -275,6 +277,7 @@ pub fn run(id: &str, argv: &[String]) -> io::Result<i32> {
         activity: None,
         progress: Instant::now(),
         proofs: Proofs::load(id),
+        prompt_log: false,
     }));
 
     std::thread::spawn({
@@ -528,6 +531,9 @@ fn serve(mut conn: UnixStream, shared: &Arc<Mutex<Shared>>, master: &File, id: &
                     s.tracker.hooks_only();
                     s.publish_status(Instant::now());
                 }
+                Ok(Some(TermFrame::PromptLog(kind))) if hello.proofs => {
+                    watch_prompt_log(shared, id, &kind);
+                }
                 Ok(Some(TermFrame::TurnEnd(st))) => {
                     let mut s = shared.lock().unwrap();
                     s.tracker.on_turn_end(st, Instant::now());
@@ -543,6 +549,33 @@ fn serve(mut conn: UnixStream, shared: &Arc<Mutex<Shared>>, master: &File, id: &
             Ok(n) => dec.push(&buf[..n]),
         }
     }
+}
+
+/// Reads the prompts the program records in a file of `kind` from now on
+/// (`prompt_log`), as a prompt hook's reports. One reader per session.
+fn watch_prompt_log(shared: &Arc<Mutex<Shared>>, id: &str, kind: &str) {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let Some(mut log) = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| crate::prompt_log::open(kind, &cwd, home.as_deref()))
+    else {
+        return;
+    };
+    if std::mem::replace(&mut shared.lock().unwrap().prompt_log, true) {
+        return;
+    }
+    let (shared, id) = (shared.clone(), id.to_owned());
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_millis(300));
+            for prompt in log.poll() {
+                let mut s = shared.lock().unwrap();
+                let took = s.proofs.submitted(dine_proto::prompt_hash(&prompt));
+                s.proofs.save(&id);
+                s.broadcast(&TermFrame::Took(took).encode(), |c| c.proofs);
+            }
+        }
+    });
 }
 
 /// `dine-guest session end <id>`: ends the session of a program that has
@@ -662,6 +695,12 @@ pub fn submitted(prompt: Option<&str>) -> io::Result<()> {
         Some(p) => tell(&[working, TermFrame::Submitted(dine_proto::prompt_hash(p))]),
         None => tell(&[working]),
     }
+}
+
+/// A prompt-submit hook of an agent whose status comes otherwise: only
+/// that it submitted `prompt`.
+pub fn prompt_only(prompt: &str) -> io::Result<()> {
+    tell(&[TermFrame::Submitted(dine_proto::prompt_hash(prompt))])
 }
 
 /// Tells the session the hook runs in each of `frames`, as a hook client.

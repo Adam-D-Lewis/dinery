@@ -30,9 +30,18 @@ set -u
 D=$FAKE_MSB
 mkdir -p "$D/vms"
 event() { echo "$*" >>"$D/events"; }
-# A VM's processes end with it: its services keeper too.
+# A VM's processes end with it: its services keeper too, and every
+# process that runs in it (marked DINE_FAKE_VM=<its folder>, as each
+# command run in it is and a test's real Chrome), gone before this
+# returns, so nothing writes into its folder after (an rm of it).
 end_keeper() {
 	[ -f "$1/fs/run/dine/services.pid" ] && kill "$(cat "$1/fs/run/dine/services.pid")" 2>/dev/null
+	while :; do
+		in=$(grep -lzx "DINE_FAKE_VM=$1" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3)
+		[ -n "$in" ] || break
+		kill -KILL $in 2>/dev/null
+		sleep 0.02
+	done
 	return 0
 }
 # A VM's real session servers (real-sessions) end with it, and what
@@ -345,6 +354,13 @@ exec)
 		echo "sandbox $name not found" >&2
 		exit 1
 	}
+	# $FAKE_MSB/hold-exec: the command waits here, before msb's own look
+	# at the VM, and goes on even when dined is gone, as a msb exec that
+	# was starting when dined died. Each waiting one's pid is in held-exec/.
+	if [ -e "$D/hold-exec" ]; then
+		mkdir -p "$D/held-exec" && : >"$D/held-exec/$$"
+		while [ -e "$D/hold-exec" ]; do sleep 0.05; done
+	fi
 	# As msb 0.7.15: exec on a stopped sandbox boots it first, resolving
 	# every saved secret from msb's environment.
 	if [ "$(cat "$vm/status" 2>/dev/null)" != running ]; then
@@ -675,7 +691,7 @@ exec)
 				[ -f "$rules" ] || rules=$vm/saved
 				ANTIGRAVITY_OAUTH_TOKEN=$(awk -F"$TAB" '$1 == "E" && $2 == "ANTIGRAVITY_OAUTH_TOKEN" { print $3 }' "$rules")
 				export ANTIGRAVITY_OAUTH_TOKEN
-				exec "$@"
+				DINE_FAKE_VM=$vm exec "$@"
 				;;
 			esac
 		fi
@@ -705,7 +721,7 @@ exec)
 		shift "$n"
 		if [ $real = yes ]; then
 			[ "$1" = sh ] && [ "$2" = -c ] && case $3 in *"dine checkpoint"*) event "checkpoint $5" ;; esac
-			exec "$@"
+			DINE_FAKE_VM=$vm exec "$@"
 		fi
 		[ "$1" = sh ] && [ "$2" = -c ] && case $3 in *drop_caches*) event "reclaim $name" ;; esac
 		cat >/dev/null

@@ -48,7 +48,9 @@ pub fn admit(c: &Caller, req: &SandboxRequest) -> Result<(), String> {
         | SandboxRequest::ArtifactList
         | SandboxRequest::Call { .. }
         | SandboxRequest::CallGet { .. }
-        | SandboxRequest::CallList => false,
+        | SandboxRequest::CallList
+        | SandboxRequest::MailSend { .. }
+        | SandboxRequest::ApprovalGet { .. } => false,
         SandboxRequest::Say { .. }
         | SandboxRequest::Ask { .. }
         | SandboxRequest::Pause { .. }
@@ -95,7 +97,9 @@ pub fn changes(req: &SandboxRequest) -> bool {
         | SandboxRequest::ArtifactList
         | SandboxRequest::Call { .. }
         | SandboxRequest::CallGet { .. }
-        | SandboxRequest::CallList => false,
+        | SandboxRequest::CallList
+        | SandboxRequest::MailSend { .. }
+        | SandboxRequest::ApprovalGet { .. } => false,
     }
 }
 

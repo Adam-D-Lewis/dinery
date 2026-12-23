@@ -73,6 +73,8 @@ export function parseRoute(pathname: string, search: string): Route {
 	if (a === "chat" && parts.length === 1) return { ...home, view: { name: "chat" } };
 	if (a === "calls" && parts.length === 1) return { ...home, view: { name: "calls" } };
 	if (a === "calls" && parts.length === 2) return { ...home, view: { name: "call", id: b } };
+	if (a === "approvals" && parts.length === 1) return { ...home, view: { name: "approvals" } };
+	if (a === "approvals" && parts.length === 2) return { ...home, view: { name: "approval", id: b } };
 	if (a === "network" && parts.length === 1) return { ...home, view: { name: "network" } };
 	if (a === "hosts" && parts.length === 1) return { ...home, view: { name: "hosts" } };
 	// A terminal asks to send its work here: the code it shows, when the link carries it.
@@ -127,6 +129,8 @@ export function formatRoute(r: Route): string {
 	if (v.name === "chat") return "/chat";
 	if (v.name === "calls") return "/calls";
 	if (v.name === "call") return `/calls/${e(v.id)}`;
+	if (v.name === "approvals") return "/approvals";
+	if (v.name === "approval") return `/approvals/${e(v.id)}`;
 	if (v.name === "network") return "/network";
 	if (v.name === "hosts") return "/hosts";
 	if (v.name === "device") return v.code ? `/device?code=${e(v.code)}` : "/device";

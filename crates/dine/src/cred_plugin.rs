@@ -730,7 +730,7 @@ impl Instance {
             .map_err(|e| format!("no socket for the plug-in: {e}"))?;
         // The child's end lives on in the Command's closure, which the
         // spawner drops: the plug-in's exit then closes the socket.
-        let mut child = crate::confine::spawn(cmd)
+        let mut child = crate::tied::spawn(cmd)
             .await
             .map_err(|e| format!("{}: {e}", m.exec))?;
         *self.pid.lock().unwrap() = child.id();

@@ -102,7 +102,7 @@ Four requests switch the stream after the first reply:
 | `Harness` | `{"kind":"claude"}`, `{"kind":"codex"}`, `{"kind":"preset","id":"pi"}`, `{"kind":"command","line":"bash -l"}` |
 | `AgentStatus` | `{"state":"starting"}`, `working`, `idle`, `needs_input`, or `{"state":"exited","code":0}` |
 | `Network` | `{"allowlist":false,"allow":[],"deny":[]}`. `allowlist: true` means only `allow` hosts. |
-| `PolicyChange` | tagged by `change`: `net_allow {host}`, `net_deny {host}`, `net_only {hosts}`, `net_reset`, `net_set {network}`, `grant {credential}`, `revoke {credential}`, `mount {host, guest, read_only}`, `unmount {guest}`, `resources {cpus?, memory_mib?}` |
+| `PolicyChange` | tagged by `change`: `net_allow {host}`, `net_deny {host}`, `net_only {hosts}`, `net_reset`, `net_set {network}`, `grant {credential}`, `grant_ask {credential}` (granted with approval: nothing reaches the sandbox; its agents ask for each use, [approvals.md](approvals.md); the control plane's sandboxes only; no restart), `revoke {credential}` (either way), `mount {host, guest, read_only}`, `unmount {guest}`, `resources {cpus?, memory_mib?}` |
 | `VitalsEvent` | `{"at_ms":1765200000000,"kind":"oom"\|"start"\|"stop"\|"resize","process":"cc1plus"?,"memory_limit_mib":8192?}`: `process` on an OOM kill, `memory_limit_mib` on a start or resize. |
 | `Resize` | `{"cpus":4?,"memory_mib":4096?,"disk_mib":20480?}` |
 | `Vitals` | `{"at_ms":1765200000000,"memory_mib":3174?,"memory_limit_mib":8192?,"cpu_milli":1250?,"memory_max_mib":6100?,"cpu_max_milli":4000?}`: one reading of a sandbox, or one span of them. `memory_mib` is what is in use inside it (its guest's size less what the guest reports available), `memory_limit_mib` its guest's size then (follows a live resize), `cpu_milli` thousandths of a core. On a span (`step_ms` > 0 in the reply) `memory_mib` and `cpu_milli` are averages over it and `memory_max_mib`, `cpu_max_milli` its peaks. Each field is left out when not measured. `list` carries each running sandbox's latest as `vitals` (left out when stopped or none came in the last 10 s), and `usage` events carry `memory_limit_mib` per sandbox. |
@@ -367,6 +367,8 @@ Credential values never leave the machine and never enter a sandbox; sandboxes g
 | `call_list` | none | `calls {calls, settings?}` | all | |
 | `call_decide` | `id`, `approve: bool` | `call {call}` | edit | |
 | `call_hang_up` | `id` | `call` | edit | |
+| `approval_list` | none | `approvals {approvals}`: what agents asked to do with a credential granted with approval, newest first | edit | `dine approvals` |
+| `approval_decide` | `id`, `approve: bool` | `approval {approval}`; an approval is done at once, in the background | edit | `dine approvals approve/decline ID` |
 | `call_limits_set` | `limits: calls::Limits` | `ok` | shared | |
 | `call_connect` | `key` | `calls` | shared | |
 | `call_disconnect` | none | `ok` | shared | |

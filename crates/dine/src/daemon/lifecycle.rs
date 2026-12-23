@@ -508,6 +508,7 @@ impl Daemon {
             effort,
             inbox,
             ended_by_pause: Vec::new(),
+            prompt_hook_seen: false,
             turns: Default::default(),
         };
         let unprepared = projects_names(&projects);
@@ -551,6 +552,7 @@ impl Daemon {
             proofs: proof.into_iter().collect(),
             grant_notices: Vec::new(),
             granted,
+            born: Some(born()),
         };
         let agent_id = w.agent_id(&w.agents[0]);
         {
@@ -1754,6 +1756,7 @@ impl Daemon {
             effort: None,
             inbox: Vec::new(),
             ended_by_pause: Vec::new(),
+            prompt_hook_seen: false,
             turns: Default::default(),
         };
         let agent_id = w.agent_id(&agent);
@@ -1817,6 +1820,33 @@ impl Daemon {
         self.msb.check(&policy)?;
         check_mounts(&policy)?;
         if policy == w.policy {
+            return Ok(Response::Ok);
+        }
+        // Granted with approval: nothing of it is in the VM, so nothing
+        // restarts for it.
+        let in_vm = |p: &dine_proto::Policy| dine_proto::Policy {
+            ask: Vec::new(),
+            ..p.clone()
+        };
+        if in_vm(&policy) == in_vm(&w.policy) {
+            let record = match change {
+                PolicyChange::GrantAsk { credential } => {
+                    Some((credential.clone(), self.grant_record(who, None, credential)))
+                }
+                _ => None,
+            };
+            self.update(id, |w| {
+                w.policy.ask = policy.ask.clone();
+                match (change, record) {
+                    (_, Some((c, r))) => {
+                        w.granted.insert(c, r);
+                    }
+                    (PolicyChange::Revoke { credential }, None) => {
+                        w.granted.remove(credential);
+                    }
+                    _ => {}
+                }
+            });
             return Ok(Response::Ok);
         }
         let stopped = w.state == SandboxState::Stopped;
@@ -2467,6 +2497,13 @@ fn check_host_path(host: &str) -> anyhow::Result<()> {
         anyhow::bail!(why);
     }
     Ok(())
+}
+
+/// A new sandbox's `Workspace::born`.
+fn born() -> String {
+    let mut b = [0u8; 8];
+    getrandom::fill(&mut b).expect("the OS has randomness");
+    data_encoding::HEXLOWER.encode(&b)
 }
 
 #[cfg(test)]

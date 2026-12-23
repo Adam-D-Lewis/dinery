@@ -349,12 +349,24 @@ pub fn apply(p: &Policy, change: &PolicyChange) -> Result<Policy, PolicyError> {
         }
         PolicyChange::NetReset => p.network = Default::default(),
         PolicyChange::NetSet { network } => p.network = checked_network(network)?,
+        // Granted one way only: a grant with approval takes away the
+        // placeholder, and a plain grant ends asking.
         PolicyChange::Grant { credential } => {
+            p.ask.retain(|c| c != credential);
             if !p.credentials.contains(credential) {
                 p.credentials.push(credential.clone());
             }
         }
-        PolicyChange::Revoke { credential } => p.credentials.retain(|c| c != credential),
+        PolicyChange::GrantAsk { credential } => {
+            p.credentials.retain(|c| c != credential);
+            if !p.ask.contains(credential) {
+                p.ask.push(credential.clone());
+            }
+        }
+        PolicyChange::Revoke { credential } => {
+            p.credentials.retain(|c| c != credential);
+            p.ask.retain(|c| c != credential);
+        }
         PolicyChange::Mount {
             host,
             guest,

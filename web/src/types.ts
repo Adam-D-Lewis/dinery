@@ -241,6 +241,8 @@ export interface Policy {
 	memory_mib: number;
 	/** The root disk's size; null or absent: the size it was made with. */
 	disk_mib?: number | null;
+	/** Credentials granted with approval: nothing of them reaches the sandbox. */
+	ask?: string[];
 }
 
 /** Sizes to change; null leaves one as it is. */
@@ -469,6 +471,8 @@ export type Request =
 	| { op: "transcript_read"; workspace: string; name: string; offset: number }
 	| { op: "transcript_delete"; workspace: string }
 	| { op: "call_list" }
+	| { op: "approval_list" }
+	| { op: "approval_decide"; id: string; approve: boolean }
 	| { op: "call_decide"; id: string; approve: boolean }
 	| { op: "call_hang_up"; id: string }
 	| { op: "call_limits_set"; limits: CallLimits }
@@ -603,6 +607,8 @@ export type Response =
 	| { result: "transcript_bytes"; data: string; size: number }
 	| { result: "calls"; calls: Call[]; settings?: CallSettings }
 	| { result: "call"; call: Call }
+	| { result: "approvals"; approvals: Approval[] }
+	| { result: "approval"; approval: Approval }
 	| { result: "chat"; items: ChatItem[]; rev: number; orchestrator?: Orchestrator }
 	| { result: "chat_proposal"; proposal?: Proposal }
 	| { result: "artifact"; artifact: Artifact; body: string }
@@ -745,6 +751,42 @@ export interface Call {
 	cost_milli_usd?: number;
 	started_ms?: number;
 	ended_ms?: number;
+}
+
+/** Where an action asked for with approval is (dine_proto::approvals::State). */
+export type ApprovalState = "awaiting_approval" | "declined" | "expired" | "approved" | "done" | "failed";
+
+/** An email as the owner approves it and as it is sent (dine_proto::approvals::Mail). */
+export interface Mail {
+	to: string[];
+	cc?: string[];
+	subject: string;
+	body: string;
+}
+
+/** What an agent asks to do (dine_proto::approvals::Action). */
+export type ApprovalAction = { kind: "mail_send" } & Mail;
+
+/** An action an agent asked its owner to approve, with a credential granted with approval (dine_proto::approvals::Approval). */
+export interface Approval {
+	id: string;
+	action: ApprovalAction;
+	credential: string;
+	/** The account it acts as. */
+	account: string;
+	state: ApprovalState;
+	created_ms: number;
+	workspace: string;
+	/** The sandbox as it was made when it asked. */
+	born?: string;
+	agent: string | null;
+	agent_title: string;
+	owner: string | null;
+	decided_by?: string;
+	decided_ms?: number;
+	done_ms?: number;
+	result?: string;
+	error?: string;
 }
 
 /** How calling is set up on a machine; never the key (dine_proto::calls::Settings). */

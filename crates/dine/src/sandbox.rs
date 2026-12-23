@@ -586,14 +586,11 @@ impl Backend {
         argv: &[&str],
         input: &[u8],
     ) -> anyhow::Result<()> {
-        use tokio::io::AsyncWriteExt;
-        let mut child = self.exec_stream(name, who, argv).await?;
-        let mut stdin = child.stdin.take().expect("piped");
-        stdin.write_all(input).await?;
-        drop(stdin);
-        let status = child.wait().await?;
-        anyhow::ensure!(status.success(), "{} failed in {name}", argv.join(" "));
-        Ok(())
+        match self {
+            // The command holds the VM's gate (`MsbCli::up`) until it ends.
+            Backend::Msb(m) => m.exec_input(name, who, argv, input).await,
+            _ => feed(self.exec_stream(name, who, argv).await?, name, argv, input).await,
+        }
     }
 
     /// A byte-faithful pipe to a command in the guest, for attach and tunnels.
@@ -767,6 +764,23 @@ impl RulesConfig {
     }
 }
 
+/// Sandbox `name`'s gate, one per sandbox for every `MsbCli` of this
+/// process: a command run in it holds it shared (`MsbCli::up`), a stop,
+/// boot or removal of its VM alone (`MsbCli::alone`).
+fn gate(name: &str) -> std::sync::Arc<tokio::sync::RwLock<()>> {
+    type Gates = std::sync::Mutex<
+        std::collections::HashMap<String, std::sync::Arc<tokio::sync::RwLock<()>>>,
+    >;
+    static GATES: std::sync::OnceLock<Gates> = std::sync::OnceLock::new();
+    GATES
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .entry(name.to_owned())
+        .or_default()
+        .clone()
+}
+
 #[derive(Clone)]
 pub struct MsbCli {
     bin: PathBuf,
@@ -802,15 +816,36 @@ impl MsbCli {
     /// instead, and the watchdog or a start brings the VM back.
     /// Asked each time: a VM that crashed a moment ago must not be booted
     /// by the next command.
-    async fn up(&self, name: &str, timeout: Option<Duration>) -> std::io::Result<()> {
+    ///
+    /// The returned guard holds the sandbox's gate (`gate`) shared: the
+    /// caller keeps it until msb has run the command, so no stop or boot
+    /// of dined's comes between this check and msb's own. Before, a stop
+    /// that came between them was followed by the command booting the VM
+    /// again.
+    async fn up(
+        &self,
+        name: &str,
+        timeout: Option<Duration>,
+    ) -> std::io::Result<tokio::sync::OwnedRwLockReadGuard<()>> {
         let timeout = timeout.unwrap_or(UP_WAIT).min(UP_WAIT);
+        let Ok(held) = tokio::time::timeout(timeout, gate(name).read_owned()).await else {
+            return Err(std::io::Error::other(format!(
+                "{name} is being started or stopped: try again in a moment"
+            )));
+        };
         match self.state_within(name, Some(timeout)).await {
-            Ok(VmState::Running) => Ok(()),
+            Ok(VmState::Running) => Ok(held),
             Ok(_) => Err(std::io::Error::other(format!(
                 "{name} is not running: start it first"
             ))),
             Err(e) => Err(std::io::Error::other(format!("{name}: {e:#}"))),
         }
+    }
+
+    /// Holds sandbox `name`'s gate alone, for a stop, boot or removal of
+    /// its VM: it waits for every command run in it to end (`up`).
+    async fn alone(&self, name: &str) -> tokio::sync::OwnedRwLockWriteGuard<()> {
+        gate(name).write_owned().await
     }
 
     /// A backend that runs another program as `msb`, for tests.
@@ -895,6 +930,16 @@ impl MsbCli {
         self.run_limited(args, None).await
     }
 
+    /// `run_limited` for a command run in a VM (`exec`, `cp`), which ends
+    /// with dined (`tied`): one that was starting when dined died never
+    /// boots a VM that went down meanwhile.
+    async fn run_in(&self, args: &[OsString], timeout: Option<Duration>) -> anyhow::Result<String> {
+        let mut c = self.cmd();
+        c.args(args);
+        crate::tied::tie(&mut c);
+        run_capped(c, "msb", args, timeout, None).await
+    }
+
     async fn run_limited(
         &self,
         args: &[OsString],
@@ -946,6 +991,7 @@ impl MsbCli {
             .strip_suffix('G')
             .and_then(|g| g.parse::<u32>().ok())
             .map_or(1024, |g| g * 1024);
+        let _alone = self.alone(name).await;
         self.run_boot(
             name,
             mib,
@@ -992,6 +1038,7 @@ impl MsbCli {
         let mut a = os(&["restore", "-q", "--allow-missing-resources", "--name", name]);
         a.extend(flags.iter().map(OsString::from));
         a.push(snapshot.into());
+        let _alone = self.alone(name).await;
         self.run_boot(name, memory_mib, &a).await.map(drop)
     }
 
@@ -1032,6 +1079,11 @@ impl MsbCli {
             None => (self.cmd(), None),
         };
         c.args(&a);
+        // A restart stops the VM and boots it again.
+        let _alone = match m.restart {
+            Some(_) => Some(self.alone(name).await),
+            None => None,
+        };
         let ran = run_raw(c, "msb", &a, None, unit).await;
         #[derive(serde::Deserialize)]
         struct Change {
@@ -1147,6 +1199,7 @@ impl MsbCli {
     /// Boots a stopped sandbox of `memory_mib` again.
     pub async fn start(&self, name: &str, memory_mib: u32) -> anyhow::Result<()> {
         let gone = self.gone_secrets(name).await;
+        let _alone = self.alone(name).await;
         let (mut c, unit) = self.boot_cmd(name, memory_mib);
         let a = os(&["start", name]);
         c.envs(gone).args(&a);
@@ -1181,22 +1234,24 @@ impl MsbCli {
     }
 
     pub async fn stop(&self, name: &str) -> anyhow::Result<()> {
+        let _alone = self.alone(name).await;
         self.run(&os(&["stop", "-q", name])).await.map(drop)
     }
 
     pub async fn remove(&self, name: &str) -> anyhow::Result<()> {
+        let _alone = self.alone(name).await;
         self.run(&os(&["rm", "--force", name])).await.map(drop)
     }
 
     pub async fn copy_in(&self, host: &Path, name: &str, guest: &str) -> anyhow::Result<()> {
-        Box::pin(self.up(name, None)).await?;
+        let _up = Box::pin(self.up(name, None)).await?;
         let args = vec![
             "cp".into(),
             "-q".into(),
             host.as_os_str().to_owned(),
             format!("{name}:{guest}").into(),
         ];
-        self.run(&args).await.map(drop)
+        self.run_in(&args, None).await.map(drop)
     }
 
     fn exec_args(&self, name: &str, who: As, cwd: Option<&str>, extra: &[&str]) -> Vec<OsString> {
@@ -1239,10 +1294,10 @@ impl MsbCli {
         argv: &[&str],
         timeout: Option<Duration>,
     ) -> anyhow::Result<String> {
-        Box::pin(self.up(name, timeout)).await?;
+        let _up = Box::pin(self.up(name, timeout)).await?;
         let mut a = self.exec_args(name, who, None, &["--no-tty"]);
         a.extend(os(argv));
-        self.run_limited(&a, timeout).await
+        self.run_in(&a, timeout).await
     }
 
     /// Starts a runtime-owned job that outlives dined.
@@ -1253,10 +1308,10 @@ impl MsbCli {
         cwd: &str,
         argv: &[String],
     ) -> anyhow::Result<String> {
-        Box::pin(self.up(name, None)).await?;
+        let _up = Box::pin(self.up(name, None)).await?;
         let mut a = self.exec_args(name, who, Some(cwd), &["-d"]);
         a.extend(argv.iter().map(OsString::from));
-        Ok(self.run(&a).await?.trim().to_owned())
+        Ok(self.run_in(&a, None).await?.trim().to_owned())
     }
 
     /// `msb metrics --follow`: one JSON line per running sandbox every
@@ -1271,17 +1326,50 @@ impl MsbCli {
     }
 
     /// A byte-faithful pipe to a command in the guest, for attach and tunnels.
+    /// The gate (`up`) is held until msb has started: a stream may last
+    /// for hours, and a stop must not wait for it.
     pub async fn exec_stream(&self, name: &str, who: As, argv: &[&str]) -> std::io::Result<Child> {
-        Box::pin(self.up(name, None)).await?;
+        let _up = Box::pin(self.up(name, None)).await?;
+        self.stream(name, who, argv).await
+    }
+
+    /// Runs a command with `input` on its stdin, holding the gate (`up`)
+    /// until it ends: a file written into the VM, which a stop or removal
+    /// waits for. Before, the gate went at the start, and a removal could
+    /// come while the file was being written.
+    pub async fn exec_input(
+        &self,
+        name: &str,
+        who: As,
+        argv: &[&str],
+        input: &[u8],
+    ) -> anyhow::Result<()> {
+        let _up = Box::pin(self.up(name, None)).await?;
+        feed(self.stream(name, who, argv).await?, name, argv, input).await
+    }
+
+    async fn stream(&self, name: &str, who: As, argv: &[&str]) -> std::io::Result<Child> {
         let mut a = self.exec_args(name, who, None, &["--stream"]);
         a.extend(os(argv));
-        self.cmd()
-            .args(a)
+        let mut c = self.cmd();
+        c.args(a)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
+            .stderr(Stdio::null());
+        crate::tied::tie(&mut c);
+        crate::tied::spawn(c).await
     }
+}
+
+/// Writes `input` to `child`'s stdin and waits for it to succeed.
+async fn feed(mut child: Child, name: &str, argv: &[&str], input: &[u8]) -> anyhow::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let mut stdin = child.stdin.take().expect("piped");
+    stdin.write_all(input).await?;
+    drop(stdin);
+    let status = child.wait().await?;
+    anyhow::ensure!(status.success(), "{} failed in {name}", argv.join(" "));
+    Ok(())
 }
 
 /// Runs a backend command to completion and returns its stdout. `program`
@@ -1347,7 +1435,8 @@ async fn run_raw(
         ended: Err(String::new()),
         output: Output::default(),
     };
-    let mut child = match cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = match crate::tied::spawn(cmd).await {
         Ok(c) => c,
         Err(e) => {
             ran.ended = Err(format!("did not start: {e}"));
@@ -1458,4 +1547,75 @@ async fn resolve_lan_hosts(hosts: &[String]) -> Vec<std::net::IpAddr> {
         }
     }
     crate::policy::lan_addrs(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// msb boots a stopped VM to run a command in it. A command dined
+    /// checked while the VM ran (`MsbCli::up`) and msb ran only after a
+    /// stop must not boot it again: the stop waits for the command. Here
+    /// the stand-in msb holds the command between dined's check and its
+    /// own until the stop had its chance. Before, the stop went ahead and
+    /// the command booted the VM it had just stopped: a stopped sandbox
+    /// ran again on its own (stopped_start, chaos, chrome_profiles).
+    #[tokio::test]
+    async fn a_command_checked_before_a_stop_never_boots_the_vm_after_it() {
+        let dir = std::env::temp_dir().join(format!("dine-msb-gate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("msb");
+        std::fs::write(
+            &bin,
+            r#"#!/bin/sh
+d=$(dirname "$0")
+case "$1" in
+ls) printf '[{"name":"sb","status":"%s"}]' "$(cat "$d/state")" ;;
+exec)
+	touch "$d/exec-started"
+	while [ ! -e "$d/go" ]; do sleep 0.01; done
+	[ "$(cat "$d/state")" = running ] || { touch "$d/booted"; echo running >"$d/state"; } ;;
+stop) echo stopped >"$d/state" ;;
+esac
+"#,
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.join("state"), "running").unwrap();
+        let msb = MsbCli::with_bin(&bin);
+        let exec = tokio::spawn({
+            let msb = msb.clone();
+            async move { msb.exec("sb", As::Root, &["true"]).await }
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !dir.join("exec-started").exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the command never ran"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut stop = tokio::spawn({
+            let msb = msb.clone();
+            async move { msb.stop("sb").await }
+        });
+        // The stop's chance: it ends now, or it waits for the command.
+        let early = tokio::time::timeout(Duration::from_secs(1), &mut stop).await;
+        std::fs::write(dir.join("go"), "").unwrap();
+        exec.await.unwrap().unwrap();
+        match early {
+            Ok(r) => r,
+            Err(_) => stop.await,
+        }
+        .unwrap()
+        .unwrap();
+        assert!(!dir.join("booted").exists(), "the command booted the VM");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("state")).unwrap().trim(),
+            "stopped"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

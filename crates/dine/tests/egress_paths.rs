@@ -55,6 +55,8 @@ const DINED_OWN: &[&str] = &[
     "gcp_setup.rs",
     "github_api.rs",
     "github_app.rs",
+    // An email its owner approved, sent by dined (docs/approvals.md).
+    "gmail.rs",
     "identity.rs",
     "intent.rs",
     "lan.rs",

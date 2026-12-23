@@ -22,7 +22,7 @@ disableKinds = ["taxonomy", "term", "RSS"]
   [[module.mounts]]
     source = "../../docs"
     target = "content/guides"
-    files = ["work-handoff.md", "ios.md", "desktop.md", "macos.md", "previews.md", "schedules.md", "workflows.md", "connectors.md", "cloud.md", "kubernetes.md", "ssh-keys.md", "browser-profiles.md", "second-machine.md", "relay.md", "self-hosting.md", "voice.md", "speech-services.md", "delegation.md", "bare.md", "files.md", "artifacts.md", "notifications.md", "calls.md", "pause.md", "resize.md", "usage.md", "users.md", "databases.md", "credential-plugins.md"]
+    files = ["work-handoff.md", "ios.md", "desktop.md", "macos.md", "previews.md", "schedules.md", "workflows.md", "connectors.md", "cloud.md", "kubernetes.md", "ssh-keys.md", "browser-profiles.md", "second-machine.md", "relay.md", "self-hosting.md", "voice.md", "speech-services.md", "delegation.md", "bare.md", "files.md", "artifacts.md", "notifications.md", "calls.md", "approvals.md", "pause.md", "resize.md", "usage.md", "users.md", "databases.md", "credential-plugins.md"]
   [[module.mounts]]
     source = "../../docs"
     target = "content/architecture"

@@ -23,6 +23,8 @@ mod antigravity_session;
 mod api_guard;
 mod api_guard_sandbox;
 mod app;
+mod approvals;
+mod approvals_daemon;
 mod artifacts;
 mod authz;
 mod avatar;
