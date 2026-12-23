@@ -94,10 +94,11 @@ pub enum Input {
 }
 
 /// An input box on an agent's screen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputBox {
     Empty,
-    Holds,
+    /// Text, its first line shown.
+    Holds(String),
 }
 
 /// Whether Claude Code's UserPromptSubmit hook sees `text` typed in. In
@@ -112,7 +113,9 @@ pub fn claude_hook_sees(text: &str) -> bool {
 /// space before what is typed, a paste of several lines as one line
 /// "[Pasted text #1 +44 lines]"), any further typed lines, then a rule.
 /// Its dialogs (a permission prompt, "Resume this conversation?") put "❯"
-/// before a numbered option, never between two rules. `None`: no box shows.
+/// before a numbered option, never between two rules. With prompts queued
+/// mid-turn an empty box shows the hint "Press up to edit queued
+/// messages". `None`: no box shows.
 pub fn claude_box(screen: &str) -> Option<InputBox> {
     let lines: Vec<&str> = screen.lines().collect();
     let rule = |l: &str| {
@@ -126,9 +129,10 @@ pub fn claude_box(screen: &str) -> Option<InputBox> {
     }
     let first = lines[top]['❯'.len_utf8()..].trim();
     let more = lines[top + 1..bottom].iter().any(|l| !l.trim().is_empty());
-    Some(match first.is_empty() && !more {
+    let hint = first == "Press up to edit queued messages";
+    Some(match (first.is_empty() || hint) && !more {
         true => InputBox::Empty,
-        false => InputBox::Holds,
+        false => InputBox::Holds(first.to_owned()),
     })
 }
 
@@ -1609,9 +1613,18 @@ mod tests {
         ]);
         assert_eq!(claude_box(&idle), Some(InputBox::Empty));
         let typed = idle.replace("❯\n", "❯\u{a0}one line text\n");
-        assert_eq!(claude_box(&typed), Some(InputBox::Holds));
+        assert_eq!(
+            claude_box(&typed),
+            Some(InputBox::Holds("one line text".into()))
+        );
         let pasted = idle.replace("❯\n", "❯\u{a0}[Pasted text #1 +44 lines]\n");
-        assert_eq!(claude_box(&pasted), Some(InputBox::Holds));
+        assert_eq!(
+            claude_box(&pasted),
+            Some(InputBox::Holds("[Pasted text #1 +44 lines]".into()))
+        );
+        // Mid-turn with a prompt queued, an empty box shows a hint.
+        let queued = idle.replace("❯\n", "❯\u{a0}Press up to edit queued messages\n");
+        assert_eq!(claude_box(&queued), Some(InputBox::Empty));
         let lines = screen(&[
             RULE,
             "❯\u{a0}multi",
@@ -1620,7 +1633,7 @@ mod tests {
             RULE,
             "  ⏵⏵ auto mode on (shift+tab to cycle)",
         ]);
-        assert_eq!(claude_box(&lines), Some(InputBox::Holds));
+        assert_eq!(claude_box(&lines), Some(InputBox::Holds("multi".into())));
         // Starting: nothing drawn yet; a dialog in place of the box.
         assert_eq!(claude_box(""), None);
         let dialog = screen(&[

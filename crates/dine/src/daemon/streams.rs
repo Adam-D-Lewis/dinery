@@ -98,6 +98,16 @@ async fn pipe(
     let _ = child.kill().await;
 }
 
+/// Whether `agent`'s own hooks report its status (`StatusMethod::Hooks`).
+fn hooks_report(w: &crate::model::Workspace, agent: &AgentId) -> bool {
+    w.agents
+        .iter()
+        .find(|a| a.index == agent.index)
+        .and_then(|a| a.harness.preset_id())
+        .and_then(crate::presets::find)
+        .is_some_and(|p| p.status == dine_proto::StatusMethod::Hooks)
+}
+
 impl Daemon {
     pub(super) fn running(&self, id: &WorkspaceId) -> Result<crate::model::Workspace, String> {
         match self.get(id) {
@@ -464,6 +474,15 @@ impl Daemon {
                     }
                     TermFrame::Took(t) => {
                         self.on_took(agent, &t);
+                        continue;
+                    }
+                    // A session that keeps proofs takes `HooksOnly`: an
+                    // agent whose hooks report its status works only when
+                    // one says so, never on its output alone.
+                    TermFrame::Proofs => {
+                        if hooks_report(&w, agent) {
+                            stdin.write_all(&TermFrame::HooksOnly.encode()).await?;
+                        }
                         continue;
                     }
                     _ => continue,

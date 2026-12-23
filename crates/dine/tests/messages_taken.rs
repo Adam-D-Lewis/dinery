@@ -146,8 +146,9 @@ async fn taken_once(w: &World, id: &AgentId, n: u64, text: &str) {
         },
     )
     .await;
-    // Long enough for a second typing to show.
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // Long enough for a second typing to show: one is due once the agent
+    // has been idle `RETRY_AFTER_MS` (5 s), as long after the last.
+    tokio::time::sleep(Duration::from_secs(7)).await;
     let e = events(w, id);
     let subs: Vec<_> = of(&e, "submitted")
         .into_iter()
@@ -269,7 +270,7 @@ async fn a_message_taken_while_dined_was_down_is_not_typed_again() {
     .await;
     w.d.crash();
     until("its hook ran", &w, &id, async || {
-        !of(&events(&w, &id), "hooked").is_empty()
+        of(&events(&w, &id), "hooked").len() == 2
     })
     .await;
     w.d.come_back();
@@ -338,4 +339,94 @@ async fn a_command_to_the_program_is_typed_in_once() {
     tokio::time::sleep(Duration::from_secs(8)).await;
     let e = events(&w, &id);
     assert_eq!(of(&e, "command").len(), 1, "{e:#?}");
+}
+
+/// After a start, before any hook of its own, the agent's redraws are no
+/// turn: a command typed in (which no hook reports) is not read on one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_redraw_after_a_start_is_no_turn() {
+    let (w, id) = up().await;
+    w.stop_and_start(&id).await;
+    until("resumed and idle", &w, &id, async || {
+        of(&events(&w, &id), "started").len() == 2
+            && w.d.agent(&id).await.1.status == AgentStatus::Idle
+    })
+    .await;
+    let n = send(&w, &id, "/compact").await;
+    until("typed in", &w, &id, async || {
+        !of(&events(&w, &id), "command").is_empty()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let m = messages(&w, &id).await;
+    let m = m.iter().find(|m| m.id == n).unwrap();
+    assert!(m.read_ms.is_none(), "a redraw read it: {m:?}");
+    assert!(!w.d.log().contains("took its message"), "{}", w.d.log());
+}
+
+/// The paste shows in the input box only after dine stopped waiting for
+/// it, so no Enter went: the text left there is dine's own, cleared before
+/// the message is typed in again, and taken once.
+#[tokio::test(flavor = "multi_thread")]
+async fn text_a_typing_left_in_the_input_box_is_cleared_before_the_next() {
+    let (w, id) = up().await;
+    set(&w, &id, "paste-delay", "5");
+    let text = long();
+    let n = send(&w, &id, &text).await;
+    taken_once(&w, &id, n, &text).await;
+    let e = events(&w, &id);
+    assert_eq!(of(&e, "paste-late").len(), 1, "{e:#?}");
+    assert_eq!(of(&e, "cleared").len(), 1, "{e:#?}");
+}
+
+/// The owner's own draft in the input box is never cleared nor typed
+/// into: the message waits until the box is empty.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_in_the_input_box_is_left_alone() {
+    let (w, id) = up().await;
+    let mut t = w.d.attach(&id).await;
+    t.type_str("half a thought").await;
+    let n = send(&w, &id, "run the tests").await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let e = events(&w, &id);
+    assert!(of(&e, "cleared").is_empty(), "{e:#?}");
+    assert_eq!(submitted(&w, &id, "run the tests"), 0, "{e:#?}");
+    // The owner sends the draft; then the message goes in.
+    t.type_str("\r").await;
+    taken_once(&w, &id, n, "run the tests").await;
+    assert_eq!(submitted(&w, &id, "half a thought"), 1);
+}
+
+/// The agent took the message while dined was down, and its sandbox
+/// stopped before dined came back: the proof, kept in the agent's home,
+/// is told by the next session, and the message is not typed again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_taken_before_a_stop_dined_missed_is_not_typed_again() {
+    let (mut w, id) = up().await;
+    set(&w, &id, "hook-delay", "3");
+    let n = send(&w, &id, "bump the version").await;
+    until("the agent took it", &w, &id, async || {
+        submitted(&w, &id, "bump the version") == 1
+    })
+    .await;
+    w.d.crash();
+    until("its hook ran", &w, &id, async || {
+        of(&events(&w, &id), "hooked").len() == 2
+    })
+    .await;
+    // The VM stops on its own while dined is away.
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-msb.sh");
+    let stopped = std::process::Command::new(script)
+        .env("FAKE_MSB", &w.msb)
+        .args(["stop", "-q", &id.workspace.sandbox_name()])
+        .status()
+        .unwrap();
+    assert!(stopped.success());
+    w.d.come_back();
+    w.d.wait_started(&id).await;
+    until("started again", &w, &id, async || {
+        of(&events(&w, &id), "started").len() == 2
+    })
+    .await;
+    taken_once(&w, &id, n, "bump the version").await;
 }

@@ -39,6 +39,7 @@ impl Drop for Server {
 fn start(run_dir: &Path, id: &str, argv: &[&str]) -> Server {
     let child = Command::new(BIN)
         .env("DINE_RUN", run_dir)
+        .env("HOME", run_dir)
         .args(["session", "run", id, "--"])
         .args(argv)
         .spawn()
@@ -1073,4 +1074,37 @@ fn proofs_outlive_the_sessions_server() {
     let t = took(&frames);
     assert_eq!(t[0].attempts, ["attempt-7"], "{t:?}");
     assert_eq!(t[0].hash, dine_proto::prompt_hash("write the changelog"));
+}
+
+/// An agent whose hooks say when it works (dined says so, `HooksOnly`):
+/// its output alone never says working, so a program started again that
+/// draws itself, or echoes what is typed, takes no turn. Once quiet it is
+/// idle; a hook says working.
+#[test]
+fn with_hooks_only_output_never_says_working() {
+    let dir = tempdir();
+    let script = "sleep 0.5; while :; do read line; echo \"echo $line\"; done";
+    let _s = start(&dir, "h1", &["sh", "-c", script]);
+    let mut w = with_proofs(&dir, "h1", false);
+    let (_, first) = w.until(|_, f| f.contains(&TermFrame::Proofs));
+    w.send(TermFrame::HooksOnly);
+    let mut t = Client::attach(&dir, "h1", true);
+    t.send(TermFrame::Data(b"one\r".to_vec()));
+    let (_, frames) = w.until(|_, f| f.contains(&TermFrame::Status(AgentStatus::Idle)));
+    t.send(TermFrame::Data(b"two\r".to_vec()));
+    std::thread::sleep(Duration::from_millis(600));
+    let (_, more) = w.until(|_, _| true);
+    let seen: Vec<_> = first.iter().chain(&frames).chain(&more).collect();
+    assert!(
+        !seen.contains(&&TermFrame::Status(AgentStatus::Working)),
+        "{seen:?}"
+    );
+    let hook = Command::new(BIN)
+        .env("DINE_RUN", &dir)
+        .env("DINE_SESSION", "h1")
+        .args(["hook", "working"])
+        .status()
+        .unwrap();
+    assert!(hook.success());
+    w.until(|_, f| f.contains(&TermFrame::Status(AgentStatus::Working)));
 }

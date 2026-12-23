@@ -428,6 +428,11 @@ pub struct Attempt {
     /// What a pause ended, told with it (`pause::told_of_ended`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub told: Vec<String>,
+    /// Enter went after it. One without may have left its text in the
+    /// agent's input box (dined stopped mid-typing, or the text never
+    /// showed there).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub entered: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

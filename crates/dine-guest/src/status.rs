@@ -38,10 +38,17 @@ pub struct StatusTracker {
     /// When a turn of an agent without hooks ended waiting for the person.
     waiting_since: Option<Instant>,
     exit: Option<i32>,
+    /// Its hooks say when it works (`hooks_only`).
+    hooks_only: bool,
+    /// Its terminal has been quiet `QUIET` at least once.
+    settled: bool,
 }
 
 impl StatusTracker {
     pub fn on_output(&mut self, now: Instant) {
+        if self.activity.status(now) == Some(AgentStatus::Idle) {
+            self.settled = true;
+        }
         self.activity.on_output(now);
         // Output well after the turn ended: the person typed, or a new
         // turn began. The turn's own closing redraw comes sooner.
@@ -70,6 +77,14 @@ impl StatusTracker {
         }
     }
 
+    /// Its hooks say when it works: until the first one, its output says
+    /// only that it is starting, then, once quiet, idle, never working. A
+    /// program started again draws itself, and echoes what is typed into
+    /// it, before any hook: no turn.
+    pub fn hooks_only(&mut self) {
+        self.hooks_only = true;
+    }
+
     pub fn on_exit(&mut self, code: i32) {
         self.exit = Some(code);
     }
@@ -80,6 +95,13 @@ impl StatusTracker {
         }
         if self.hook.is_none() && self.waiting_since.is_some() {
             return AgentStatus::NeedsInput;
+        }
+        if self.hook.is_none() && self.hooks_only {
+            let quiet = self.settled || self.activity.status(now) == Some(AgentStatus::Idle);
+            return match quiet {
+                true => AgentStatus::Idle,
+                false => AgentStatus::Starting,
+            };
         }
         self.hook
             .or_else(|| self.activity.status(now))

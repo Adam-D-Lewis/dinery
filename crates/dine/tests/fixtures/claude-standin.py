@@ -12,7 +12,9 @@ message delivery depends on, as the real one does it.
   sandbox): UserPromptSubmit with {"prompt": ...} on stdin when a prompt
   is submitted, PreToolUse when it works on its own, Stop when a turn ends;
   none for a command to itself (a line starting with "/" or "!").
-- A prompt submitted while it works waits until the turn ends, then goes.
+- A prompt submitted while it works is queued: its hook runs at once, as
+  2.1.324's does, and its turn comes once the turn under way ends.
+- Esc twice clears what the input box holds.
 
 What a test turns on, as files in ~/standin:
 - `dialog-on-resume`: a resumed conversation shows a select dialog, as
@@ -27,6 +29,8 @@ What a test turns on, as files in ~/standin:
 - `hook-delay`: that many seconds between taking a prompt and its hook.
 - `crash-on-paste`: it exits with code 1 as a paste arrives (once: the
   flag goes with it).
+- `paste-delay`: a paste shows in the input box that many seconds late
+  (once: the flag goes with it), as a busy program draws it.
 
 What it did is ~/standin/events.jsonl, one JSON object per line.
 """
@@ -115,7 +119,16 @@ def draw():
     os.write(1, "".join(out).encode())
 
 
-def submit(text):
+def run_hook(text):
+    log("submitted", text=text)
+    delay = flag("hook-delay")
+    if delay:
+        time.sleep(delay)
+    hooks("UserPromptSubmit", {"prompt": text})
+    log("hooked", text=text)
+
+
+def submit(text, hooked=False):
     global working_until
     # A command to the program runs without the prompt hook, as 2.1.324's
     # slash and shell commands do.
@@ -124,14 +137,10 @@ def submit(text):
         conversation.append("❯ " + text)
         draw()
         return
-    log("submitted", text=text)
-    delay = flag("hook-delay")
-    if delay:
-        time.sleep(delay)
     with open(transcript, "a") as f:
         f.write(json.dumps({"type": "user", "message": text}) + "\n")
-    hooks("UserPromptSubmit", {"prompt": text})
-    log("hooked", text=text)
+    if not hooked:
+        run_hook(text)
     conversation.append("❯ " + text.split("\n")[0])
     conversation.append("● Done.")
     working_until = time.time() + 1.0
@@ -158,6 +167,8 @@ def on_enter():
         return
     text, buf, shown = buf, "", ""
     if working_until is not None:
+        if text.lstrip()[:1] not in ("/", "!"):
+            run_hook(text)
         queue.append(text)
         draw()
     else:
@@ -165,12 +176,20 @@ def on_enter():
 
 
 pasted_turn = False
+late_paste = None
+last_esc = 0.0
 
 
 def on_text(text, paste):
     global buf, shown, pastes, pasted_turn
     if mode != "input":
         log("input-dropped", mode=mode, text=text)
+        return
+    global late_paste
+    if paste and flag("paste-delay") is not None:
+        late_paste = (time.time() + flag("paste-delay"), text)
+        os.remove(os.path.join(ST, "paste-delay"))
+        log("paste-late")
         return
     if paste and flag("crash-on-paste") is not None:
         os.remove(os.path.join(ST, "crash-on-paste"))
@@ -207,6 +226,14 @@ def feed(data):
             buf = shown = ""
             draw()
             data = data[1:]
+        elif data == b"\x1b" or (data[:1] == b"\x1b" and data[1:2] != b"["):
+            global last_esc
+            if time.time() - last_esc < 1.0 and buf:
+                buf = shown = ""
+                log("cleared")
+                draw()
+            last_esc = time.time()
+            data = data[1:]
         elif data[:1] == b"\x1b":
             data = data[1:]
         else:
@@ -242,6 +269,9 @@ try:
     if resumed and turn is not None and mode == "input":
         own_turn(turn)
     while True:
+        if late_paste is not None and time.time() >= late_paste[0]:
+            text, late_paste = late_paste[1], None
+            on_text(text, False)
         if mode == "dialog" and os.path.exists(os.path.join(ST, "answer")):
             os.remove(os.path.join(ST, "answer"))
             log("dialog-answered", by="owner")
@@ -254,7 +284,7 @@ try:
             hooks("Stop", {})
             log("turn-ended")
             if queue:
-                submit(queue.pop(0))
+                submit(queue.pop(0), hooked=True)
             draw()
         r, _, _ = select.select([fd], [], [], 0.05)
         if r:

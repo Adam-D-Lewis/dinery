@@ -86,15 +86,43 @@ pub fn mark_read(inbox: &mut [AgentMessage], turns: &Turns) -> bool {
 /// unread, typed in by an attempt `took` names, with the text it has.
 /// Returns its id.
 pub fn taken(inbox: &mut [AgentMessage], took: &dine_proto::Took, now_ms: u64) -> Option<u64> {
-    let m = inbox.iter_mut().find(|m| {
+    let m = inbox
+        .iter_mut()
+        .find(|m| proves(std::slice::from_ref(&**m), took))?;
+    m.read_ms = Some(now_ms);
+    Some(m.id)
+}
+
+/// Whether `took` reads a message in `inbox` (`taken`), looked at only.
+pub fn proves(inbox: &[AgentMessage], took: &dine_proto::Took) -> bool {
+    inbox.iter().any(|m| {
         m.proof
             && m.read_ms.is_none()
             && m.attempts
                 .iter()
                 .any(|a| a.hash == took.hash && took.attempts.contains(&a.id))
-    })?;
-    m.read_ms = Some(now_ms);
-    Some(m.id)
+    })
+}
+
+/// The first lines of what typings that never got their Enter may have
+/// left in the agent's input box: each unread message's text as typed.
+pub fn left_in_box(inbox: &[AgentMessage]) -> Vec<String> {
+    inbox
+        .iter()
+        .filter(|m| m.read_ms.is_none())
+        .flat_map(|m| {
+            m.attempts.iter().filter(|a| !a.entered).map(|a| {
+                let typed = crate::pause::told_of_ended(&a.told, &m.text);
+                typed
+                    .trim()
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned()
+            })
+        })
+        .collect()
 }
 
 /// Typed in and not taken yet, with tries left (`AgentMessage::proof`).
@@ -103,19 +131,23 @@ fn not_taken(m: &AgentMessage) -> bool {
 }
 
 /// The id of the message to deliver now, if any. First one typed in that
-/// the agent did not take, once it has been ready `RETRY_AFTER_MS`
-/// (`ready_ms`) and as long since that typing. Then one sent to go in at
+/// the agent did not take, once it has been idle `RETRY_AFTER_MS`
+/// (`idle_ms`) and as long since that typing. Then one sent to go in at
 /// once (`now`), when the agent is `ready` or `in_turn`, never into a
 /// program still starting. Else, when the agent is `ready`, the oldest
 /// undelivered whose time has come, once no delivered one waits to be
 /// read: one not taken with tries left holds it for good, any other for
-/// `UNREAD_HOLD_MS`.
+/// `UNREAD_HOLD_MS`. While the agent waits on a question (`asks`), what
+/// goes in next may be its answer: one not taken holds nothing back then,
+/// as its proof may wait on that answer (Claude Code queues a prompt typed
+/// mid-turn, and its turn can stop at a question).
 pub fn next(
     inbox: &[AgentMessage],
     now_ms: u64,
     ready: bool,
     in_turn: bool,
-    ready_ms: u64,
+    idle_ms: u64,
+    asks: bool,
 ) -> Option<u64> {
     let again = inbox.iter().find(|m| {
         not_taken(m)
@@ -123,17 +155,25 @@ pub fn next(
                 .last()
                 .is_some_and(|a| now_ms.saturating_sub(a.at_ms) >= RETRY_AFTER_MS)
     });
-    if let Some(m) = again {
-        return (ready && ready_ms >= RETRY_AFTER_MS).then_some(m.id);
+    if let Some(m) = again
+        && ready
+        && idle_ms >= RETRY_AFTER_MS
+    {
+        return Some(m.id);
     }
     if let Some(m) = inbox.iter().find(|m| m.now && m.delivered_ms.is_none()) {
         return (ready || in_turn).then_some(m.id);
     }
-    if !ready || inbox.iter().any(not_taken) {
+    if !ready {
+        return None;
+    }
+    let holds = |m: &&AgentMessage| !(asks && m.proof);
+    if inbox.iter().filter(holds).any(not_taken) {
         return None;
     }
     let unread = inbox
         .iter()
+        .filter(holds)
         .filter(|m| m.read_ms.is_none())
         .filter_map(|m| m.delivered_ms)
         .max();
@@ -250,22 +290,25 @@ mod tests {
     #[test]
     fn the_oldest_due_goes_first_and_the_next_waits_until_it_is_read() {
         let mut v = inbox(2);
-        assert_eq!(next(&v, 2_000, true, false, 0), Some(1));
+        assert_eq!(next(&v, 2_000, true, false, 0, false), Some(1));
         v[0].delivered_ms = Some(2_000);
         assert_eq!(
-            next(&v, 3_000, true, false, 0),
+            next(&v, 3_000, true, false, 0, false),
             None,
             "waits for the first to be read"
         );
         assert!(mark_read(&mut v, &turn_started(2_500)));
-        assert_eq!(next(&v, 3_000, true, false, 0), Some(2));
+        assert_eq!(next(&v, 3_000, true, false, 0, false), Some(2));
     }
 
     #[test]
     fn an_unread_message_holds_the_next_only_so_long() {
         let mut v = inbox(2);
         v[0].delivered_ms = Some(2_000);
-        assert_eq!(next(&v, 2_000 + UNREAD_HOLD_MS, true, false, 0), Some(2));
+        assert_eq!(
+            next(&v, 2_000 + UNREAD_HOLD_MS, true, false, 0, false),
+            Some(2)
+        );
     }
 
     fn turn_started(at: u64) -> Turns {
@@ -314,10 +357,14 @@ mod tests {
     fn a_message_sent_now_waits_for_a_starting_program_but_not_for_a_turn() {
         let mut v = Vec::new();
         push(&mut v, "now", "dine", 1_000, None, true).unwrap();
-        assert_eq!(next(&v, 2_000, false, false, 0), None, "still starting");
-        assert_eq!(next(&v, 2_000, false, true, 0), Some(1), "mid-turn");
         assert_eq!(
-            next(&v, 2_000, true, false, 0),
+            next(&v, 2_000, false, false, 0, false),
+            None,
+            "still starting"
+        );
+        assert_eq!(next(&v, 2_000, false, true, 0, false), Some(1), "mid-turn");
+        assert_eq!(
+            next(&v, 2_000, true, false, 0, false),
             Some(1),
             "waiting for input"
         );
@@ -345,7 +392,7 @@ mod tests {
         v[0].idle_only = true;
         push(&mut v, "1", "owner", 1_000, None, true).unwrap();
         assert!(ready_for(&v, AgentStatus::NeedsInput, Some(0), 5_000));
-        assert_eq!(next(&v, 5_000, true, false, 0), Some(2));
+        assert_eq!(next(&v, 5_000, true, false, 0, false), Some(2));
         // Without one waiting, waiting for input is ready as before.
         assert!(ready_for(
             &inbox(1),
@@ -359,8 +406,8 @@ mod tests {
     fn a_later_message_waits_for_its_time() {
         let mut v = Vec::new();
         push(&mut v, "later", "dine", 1_000, Some(10_000), false).unwrap();
-        assert_eq!(next(&v, 9_999, true, false, 0), None);
-        assert_eq!(next(&v, 10_000, true, false, 0), Some(1));
+        assert_eq!(next(&v, 9_999, true, false, 0, false), None);
+        assert_eq!(next(&v, 10_000, true, false, 0, false), Some(1));
     }
 
     #[test]
@@ -386,6 +433,7 @@ mod tests {
             hash: dine_proto::prompt_hash(&v[i].text),
             at_ms: at,
             told: vec![],
+            entered: true,
         });
     }
 
@@ -446,31 +494,59 @@ mod tests {
         typed(&mut v, 0, "a1", 2_000);
         let quiet = RETRY_AFTER_MS;
         let at = 2_000 + quiet;
-        assert_eq!(next(&v, at - 1, true, false, quiet), None, "too soon");
-        assert_eq!(next(&v, at, true, false, quiet - 1), None, "not ready long");
-        assert_eq!(next(&v, at, false, true, quiet), None, "at work");
-        assert_eq!(next(&v, at, true, false, quiet), Some(1), "typed again");
+        assert_eq!(
+            next(&v, at - 1, true, false, quiet, false),
+            None,
+            "too soon"
+        );
+        assert_eq!(
+            next(&v, at, true, false, quiet - 1, false),
+            None,
+            "not ready long"
+        );
+        assert_eq!(next(&v, at, false, true, quiet, false), None, "at work");
+        assert_eq!(
+            next(&v, at, true, false, quiet, false),
+            Some(1),
+            "typed again"
+        );
         // Never past its tries, nor once taken; the next one waits behind it
         // until then, longer than an unread message without a proof holds.
         let late = 2_000 + UNREAD_HOLD_MS;
-        assert_eq!(next(&v, late, true, false, quiet), Some(1));
+        assert_eq!(next(&v, late, true, false, quiet, false), Some(1));
         for n in 2..=MAX_ATTEMPTS {
             typed(&mut v, 0, &format!("a{n}"), late);
         }
         assert_eq!(
-            next(&v, late + quiet, true, false, quiet),
+            next(&v, late + quiet, true, false, quiet, false),
             None,
             "gave up, held"
         );
         assert_eq!(
-            next(&v, late + UNREAD_HOLD_MS, true, false, quiet),
+            next(&v, late + UNREAD_HOLD_MS, true, false, quiet, false),
             Some(2),
             "then the next goes"
         );
         let mut v = inbox(2);
         typed(&mut v, 0, "a1", 2_000);
         taken(&mut v, &took("m0", &["a1"]), 2_500);
-        assert_eq!(next(&v, at, true, false, quiet), Some(2));
+        assert_eq!(next(&v, at, true, false, quiet, false), Some(2));
+    }
+
+    /// One not taken never holds back what must go in now: a message sent
+    /// with `now`, or, while the agent waits on a question (its own turn
+    /// asked it with the message queued), the owner's answer.
+    #[test]
+    fn a_message_not_taken_never_holds_back_one_sent_now_or_an_answer() {
+        let mut v = inbox(2);
+        typed(&mut v, 0, "a1", 2_000);
+        push(&mut v, "stop", "owner", 3_000, None, true).unwrap();
+        let at = 2_000 + RETRY_AFTER_MS;
+        assert_eq!(next(&v, at, false, true, 0, false), Some(3), "mid-turn");
+        let mut v = inbox(2);
+        typed(&mut v, 0, "a1", 2_000);
+        assert_eq!(next(&v, at, true, false, 0, true), Some(2), "its answer");
+        assert_eq!(next(&v, at, true, false, 0, false), None, "idle: waits");
     }
 
     /// A message not yet taken is work left: its sandbox is not paused,

@@ -45,6 +45,10 @@ pub enum TermFrame {
     /// attempts typed in before it. Each is told again to every such
     /// watcher that attaches later.
     Took(crate::Took),
+    /// From dined, to a session that said `Proofs`: its agent's hooks say
+    /// when it works, so its output alone never says working (a program
+    /// started again draws itself before any hook, which is no turn).
+    HooksOnly,
 }
 
 const HELLO: u8 = 0;
@@ -64,6 +68,7 @@ const PROOFS: u8 = 13;
 const EXPECT: u8 = 14;
 const SUBMITTED: u8 = 15;
 const TOOK: u8 = 16;
+const HOOKS_ONLY: u8 = 17;
 
 impl TermFrame {
     pub fn encode(&self) -> Vec<u8> {
@@ -87,6 +92,7 @@ impl TermFrame {
             TermFrame::Expect(id) => (EXPECT, id.as_bytes().to_vec()),
             TermFrame::Submitted(hash) => (SUBMITTED, hash.as_bytes().to_vec()),
             TermFrame::Took(t) => (TOOK, serde_json::to_vec(t).expect("serializes")),
+            TermFrame::HooksOnly => (HOOKS_ONLY, Vec::new()),
         };
         debug_assert!(payload.len() <= MAX_FRAME);
         let mut out = Vec::with_capacity(5 + payload.len());
@@ -126,7 +132,7 @@ impl TermDecoder {
         let Some(&kind) = self.buf.first() else {
             return Ok(None);
         };
-        if !matches!(kind, HELLO..=TOOK) {
+        if !matches!(kind, HELLO..=HOOKS_ONLY) {
             return Err(TermError::UnknownType(kind));
         }
         let Some(len) = peek_len(&self.buf[1..])? else {
@@ -171,6 +177,7 @@ impl TermDecoder {
                 String::from_utf8(p.to_vec()).map_err(|_| TermError::Malformed("submitted"))?,
             ),
             TOOK => TermFrame::Took(serde_json::from_slice(p).map_err(FrameError::from)?),
+            HOOKS_ONLY => TermFrame::HooksOnly,
             _ => unreachable!("checked above"),
         };
         self.buf.drain(..5 + len);

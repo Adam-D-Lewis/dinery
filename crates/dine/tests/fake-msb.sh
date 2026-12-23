@@ -36,13 +36,14 @@ end_keeper() {
 	return 0
 }
 # A VM's real session servers (real-sessions) end with it, and what
-# they kept in its /run goes, as a stopped VM's /run does.
+# they kept in its /run goes, as a stopped VM's /run does; what they kept
+# in its home stays.
 end_real() {
 	for p in "$1/fs/run/dine/"*.server; do
 		[ -f "$p" ] || continue
 		kill "$(cat "$p")" 2>/dev/null
 		s=${p%.server}
-		rm -f "$p" "$s.sock" "$s".took*
+		rm -f "$p" "$s.sock" "$s.took"
 	done
 	return 0
 }

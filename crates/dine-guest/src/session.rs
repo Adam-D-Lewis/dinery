@@ -48,7 +48,7 @@ struct Client {
 }
 
 /// The attempts typists made, and what the program submitted after them
-/// (`TermFrame::Took`), kept in `<run_dir>/<id>.took` so a server started
+/// (`TermFrame::Took`), kept in a file (`Proofs::path`) so a server started
 /// again for the same id tells them too.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Proofs {
@@ -62,8 +62,16 @@ const ATTEMPTS: usize = 16;
 const TOOK: usize = 64;
 
 impl Proofs {
+    /// In the agent's home, which outlives the VM's /run when its sandbox
+    /// stops: a prompt taken while dined was away, then the sandbox
+    /// stopped, is still told once it runs again. The run directory when
+    /// there is no home.
     fn path(id: &str) -> PathBuf {
-        crate::run_dir().join(format!("{id}.took"))
+        let dir = std::env::var_os("HOME")
+            .map(|h| PathBuf::from(h).join(".local/state/dine"))
+            .filter(|d| std::fs::create_dir_all(d).is_ok())
+            .unwrap_or_else(crate::run_dir);
+        dir.join(format!("{id}.took"))
     }
 
     fn load(id: &str) -> Proofs {
@@ -514,6 +522,11 @@ fn serve(mut conn: UnixStream, shared: &Arc<Mutex<Shared>>, master: &File, id: &
                     let took = s.proofs.submitted(hash);
                     s.proofs.save(id);
                     s.broadcast(&TermFrame::Took(took).encode(), |c| c.proofs);
+                }
+                Ok(Some(TermFrame::HooksOnly)) if hello.proofs => {
+                    let mut s = shared.lock().unwrap();
+                    s.tracker.hooks_only();
+                    s.publish_status(Instant::now());
                 }
                 Ok(Some(TermFrame::TurnEnd(st))) => {
                     let mut s = shared.lock().unwrap();
