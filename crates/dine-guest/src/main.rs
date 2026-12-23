@@ -18,7 +18,7 @@ const USAGE: &str = "usage:
                                  (the agent's last answer, Markdown, from its own transcript)
   dine-guest hook working|idle|needs_input|claude-notification
   dine-guest hook claude-prompt  (Claude Code's UserPromptSubmit: working, on the prompt it took)
-  dine-guest hook prompt /json/pointer  (a prompt-submit hook: the prompt at that pointer in its stdin)
+  dine-guest hook prompt NAME /json/pointer [/pointer=value]  (a prompt-submit hook: the prompt at that pointer in its stdin)
   dine-guest hook gemini-prompt  (Gemini CLI's BeforeAgent: the prompt as typed, from its logs.json)
   dine-guest hook pi-idle    (Pi's turn ended: done or waiting, from its session file)
   dine-guest hook codex-notify <json>  (Codex's notify program: keeps the turn's last message)
@@ -156,24 +156,37 @@ fn main() -> ExitCode {
         }
         // Claude Code's UserPromptSubmit hook: working, on the prompt in
         // the hook's JSON, which tells dined it took a message.
+        // A prompt-submit hook never fails its agent: run outside a
+        // session (the owner's own run of an agent whose hook dine put in
+        // /etc) it does nothing.
         ["hook", "claude-prompt"] => {
             let input = hook_input();
-            session::submitted(dine_guest::prompt::at(&input, "/prompt").as_deref())
+            let _ = session::submitted(dine_guest::prompt::at(&input, "/prompt").as_deref());
+            Ok(())
         }
         // Gemini CLI's BeforeAgent hook: the prompt as typed (`gemini`).
-        ["hook", "gemini-prompt"] => match dine_guest::gemini::prompt(&hook_input()) {
-            Some(p) => session::prompt_only(&p),
-            None => Ok(()),
-        },
-        // Any agent's prompt-submit hook, extension or plugin: the prompt at
-        // that JSON pointer in what it hands on stdin, which tells dined it
-        // took a message. No status: its other hooks, or its output, say it.
-        ["hook", "prompt", pointer] if pointer.starts_with('/') => {
-            match dine_guest::prompt::at(&hook_input(), pointer) {
-                Some(p) => session::prompt_only(&p),
-                None => Ok(()),
+        ["hook", "gemini-prompt"] => {
+            if let Some(p) = dine_guest::gemini::prompt(&hook_input()) {
+                let _ = session::prompt_only("gemini", &p);
             }
+            Ok(())
         }
+        // Any agent's prompt-submit hook, extension or plugin, named `by`:
+        // the prompt at that JSON pointer in what it hands on stdin, which
+        // tells dined it took a message, when each `/pointer=value` holds.
+        // No status: its other hooks, or its output, say it.
+        ["hook", "prompt", by, pointer, conds @ ..] if pointer.starts_with('/') => {
+            let input = hook_input();
+            if conds.iter().all(|c| dine_guest::prompt::holds(&input, c))
+                && let Some(p) = dine_guest::prompt::at(&input, pointer)
+            {
+                let _ = session::prompt_only(by, &p);
+            }
+            Ok(())
+        }
+        // Any other form (a config from another build): it fails no one,
+        // as an agent may take a failed prompt hook as blocking the prompt.
+        ["hook", "prompt", ..] => Ok(()),
         // Every harness's turn-end hook: done, waiting for the person, or
         // waiting for its own background work, from what it gives on stdin.
         ["hook", "idle"] => session::hook(dine_guest::turn_end::status(&hook_input())),

@@ -450,6 +450,7 @@ mod tests {
             at_ms: at,
             told: vec![],
             entered: true,
+            enter_only: false,
         });
     }
 
@@ -457,6 +458,7 @@ mod tests {
         dine_proto::Took {
             hash: dine_proto::prompt_hash(text),
             attempts: attempts.iter().map(|a| a.to_string()).collect(),
+            by: Some("claude".into()),
         }
     }
 

@@ -236,6 +236,11 @@ pub struct Agent {
     /// Its prompt hook reported a prompt (`presets::Hook::OnceSeen`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prompt_hook_seen: bool,
+    /// The config its program was last started with has the proofs of
+    /// `presets::PROOF_CONFIG`: one started before has none of their hooks
+    /// loaded (an upgrade never starts a program again).
+    #[serde(default)]
+    pub proof_config: u32,
     /// When its program last crashed, in Unix milliseconds, for the
     /// automatic restarts' limit. Cleared by `Recover`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

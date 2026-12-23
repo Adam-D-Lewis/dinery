@@ -434,6 +434,9 @@ pub struct Attempt {
     /// showed there).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub entered: bool,
+    /// Enter alone: its text showed in the input box still.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enter_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4196,6 +4199,20 @@ pub struct Took {
     pub hash: String,
     #[serde(default)]
     pub attempts: Vec<String>,
+    /// Whose report it is (`Submitted::by`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+/// A prompt a hook says the program submitted: its `prompt_hash`, and
+/// which hook says so (`"claude"`, `"codex"`, `"log:aider-chat"`): another
+/// program in the sandbox (an agent run as another's tool) reports under
+/// its own name, so it never stands for this agent's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Submitted {
+    pub hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
 }
 
 /// What dine compares to know an agent submitted the text it typed in:

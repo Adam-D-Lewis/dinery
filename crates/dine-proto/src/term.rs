@@ -33,14 +33,18 @@ pub enum TermFrame {
     /// a hook of an agent whose output alone shows it working.
     TurnEnd(AgentStatus),
     /// To a client that asked (`AttachHello::proofs`), before its first
-    /// status: this session tells which prompts its program submitted.
-    Proofs,
+    /// status: this session tells which prompts its program submitted, and
+    /// at which level (`PROOFS_LEVEL`): what else it understands. A
+    /// session that sent it with no payload is level 0.
+    Proofs(u32),
     /// From a typist, before what it types: its attempt's id. Every prompt
     /// the program submits from then on is told with it (`Took`). Sent only
     /// to a session that said `Proofs`; an older one ends the connection.
     Expect(String),
-    /// From a hook: the program submitted a prompt, its `prompt_hash`.
-    Submitted(String),
+    /// From a hook: the program submitted a prompt. A payload that is a
+    /// bare `prompt_hash` came from a hook of level 0, which names no
+    /// source.
+    Submitted(crate::Submitted),
     /// To watchers that asked: a prompt the program submitted, with the
     /// attempts typed in before it. Each is told again to every such
     /// watcher that attaches later.
@@ -75,6 +79,10 @@ const TOOK: u8 = 16;
 const HOOKS_ONLY: u8 = 17;
 const PROMPT_LOG: u8 = 18;
 
+/// What a session of this build understands besides `Proofs` itself:
+/// 1 adds `HooksOnly`, `PromptLog`, and `Submitted` naming its source.
+pub const PROOFS_LEVEL: u32 = 1;
+
 impl TermFrame {
     pub fn encode(&self) -> Vec<u8> {
         let (kind, payload) = match self {
@@ -93,9 +101,9 @@ impl TermFrame {
             TermFrame::Probe => (PROBE, Vec::new()),
             TermFrame::Probed(p) => (PROBED, serde_json::to_vec(p).expect("serializes")),
             TermFrame::TurnEnd(s) => (TURN_END, serde_json::to_vec(s).expect("serializes")),
-            TermFrame::Proofs => (PROOFS, Vec::new()),
+            TermFrame::Proofs(level) => (PROOFS, level.to_be_bytes().to_vec()),
             TermFrame::Expect(id) => (EXPECT, id.as_bytes().to_vec()),
-            TermFrame::Submitted(hash) => (SUBMITTED, hash.as_bytes().to_vec()),
+            TermFrame::Submitted(s) => (SUBMITTED, serde_json::to_vec(s).expect("serializes")),
             TermFrame::Took(t) => (TOOK, serde_json::to_vec(t).expect("serializes")),
             TermFrame::HooksOnly => (HOOKS_ONLY, Vec::new()),
             TermFrame::PromptLog(kind) => (PROMPT_LOG, kind.as_bytes().to_vec()),
@@ -175,13 +183,21 @@ impl TermDecoder {
             PROBE => TermFrame::Probe,
             PROBED => TermFrame::Probed(serde_json::from_slice(p).map_err(FrameError::from)?),
             TURN_END => TermFrame::TurnEnd(serde_json::from_slice(p).map_err(FrameError::from)?),
-            PROOFS => TermFrame::Proofs,
+            PROOFS => TermFrame::Proofs(match p {
+                [a, b, c, d] => u32::from_be_bytes([*a, *b, *c, *d]),
+                _ => 0,
+            }),
             EXPECT => TermFrame::Expect(
                 String::from_utf8(p.to_vec()).map_err(|_| TermError::Malformed("expect"))?,
             ),
-            SUBMITTED => TermFrame::Submitted(
-                String::from_utf8(p.to_vec()).map_err(|_| TermError::Malformed("submitted"))?,
-            ),
+            SUBMITTED => TermFrame::Submitted(match serde_json::from_slice(p) {
+                Ok(s) => s,
+                Err(_) => crate::Submitted {
+                    hash: String::from_utf8(p.to_vec())
+                        .map_err(|_| TermError::Malformed("submitted"))?,
+                    by: None,
+                },
+            }),
             TOOK => TermFrame::Took(serde_json::from_slice(p).map_err(FrameError::from)?),
             HOOKS_ONLY => TermFrame::HooksOnly,
             PROMPT_LOG => TermFrame::PromptLog(

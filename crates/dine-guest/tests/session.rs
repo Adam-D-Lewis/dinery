@@ -1013,7 +1013,10 @@ fn a_prompt_submitted_after_an_attempt_is_told_with_that_attempt() {
     submit(&dir, "p1", "fix the build");
     let mut typist = with_proofs(&dir, "p1", true);
     let (_, first) = typist.until(|_, f| f.iter().any(|f| matches!(f, TermFrame::Status(_))));
-    assert!(first.contains(&TermFrame::Proofs), "{first:?}");
+    assert!(
+        first.contains(&TermFrame::Proofs(dine_proto::term::PROOFS_LEVEL)),
+        "{first:?}"
+    );
     typist.send(TermFrame::Expect("attempt-1".into()));
     // The typist's frames are read in order: its attempt is in before
     // anything it types, so before the prompt it takes.
@@ -1046,7 +1049,7 @@ fn a_prompt_submitted_after_an_attempt_is_told_with_that_attempt() {
         !frames
             .iter()
             .chain(&more)
-            .any(|f| matches!(f, TermFrame::Took(_) | TermFrame::Proofs)),
+            .any(|f| matches!(f, TermFrame::Took(_) | TermFrame::Proofs(_))),
         "{frames:?}"
     );
 }
@@ -1087,7 +1090,7 @@ fn with_hooks_only_output_never_says_working() {
     let script = "sleep 0.5; while :; do read line; echo \"echo $line\"; done";
     let _s = start(&dir, "h1", &["sh", "-c", script]);
     let mut w = with_proofs(&dir, "h1", false);
-    let (_, first) = w.until(|_, f| f.contains(&TermFrame::Proofs));
+    let (_, first) = w.until(|_, f| f.contains(&TermFrame::Proofs(dine_proto::term::PROOFS_LEVEL)));
     w.send(TermFrame::HooksOnly);
     let mut t = Client::attach(&dir, "h1", true);
     t.send(TermFrame::Data(b"one\r".to_vec()));
@@ -1128,7 +1131,7 @@ fn a_prompt_hook_tells_the_prompt_at_its_pointer_and_no_status() {
     let mut c = Command::new(BIN)
         .env("DINE_RUN", &dir)
         .env("DINE_SESSION", "p3")
-        .args(["hook", "prompt", "/submitted_prompt"])
+        .args(["hook", "prompt", "qwen", "/submitted_prompt"])
         .stdin(std::process::Stdio::piped())
         .spawn()
         .unwrap();
@@ -1139,6 +1142,7 @@ fn a_prompt_hook_tells_the_prompt_at_its_pointer_and_no_status() {
     let t = took(&frames);
     assert_eq!(t[0].hash, dine_proto::prompt_hash("rebase on main"));
     assert_eq!(t[0].attempts, ["attempt-3"]);
+    assert_eq!(t[0].by.as_deref(), Some("qwen"), "whose report it is");
     assert!(
         !frames.contains(&TermFrame::Status(AgentStatus::Working)),
         "{frames:?}"
@@ -1176,7 +1180,7 @@ fn aiders_chat_history_tells_the_prompts_it_takes() {
         std::thread::sleep(Duration::from_millis(20));
     }
     let mut w = with_proofs(&dir, "a1", false);
-    w.until(|_, f| f.contains(&TermFrame::Proofs));
+    w.until(|_, f| f.contains(&TermFrame::Proofs(dine_proto::term::PROOFS_LEVEL)));
     w.send(TermFrame::PromptLog("aider-chat".into()));
     let mut typist = with_proofs(&dir, "a1", true);
     typist.until(|_, f| f.iter().any(|f| matches!(f, TermFrame::Status(_))));
@@ -1198,9 +1202,70 @@ fn aiders_chat_history_tells_the_prompts_it_takes() {
         dine_proto::prompt_hash("rebase on main\nthen push")
     );
     assert_eq!(t[0].attempts, ["attempt-9"]);
+    assert_eq!(t[0].by.as_deref(), Some("log:aider-chat"));
     // aider's answer, then the same prompt again: told again.
     f.write_all(b"\nDone.\n\n#### rebase on main  \n#### then push  \n\nDone.\n")
         .unwrap();
     let (_, frames) = w.until(|_, f| !took(f).is_empty());
     assert_eq!(took(&frames).len(), 1, "{frames:?}");
+}
+
+/// A prompt hook run outside any session (the owner's own run of an agent
+/// whose hook dine put in /etc) does nothing and never fails, so the agent
+/// goes on; one whose condition does not hold tells nothing.
+#[test]
+fn a_prompt_hook_outside_a_session_or_its_condition_tells_nothing_and_succeeds() {
+    let run = |env: &[(&str, &str)], args: &[&str], json: &str| {
+        let mut c = Command::new(BIN);
+        c.env_remove("DINE_SESSION")
+            .args(args)
+            .stdin(std::process::Stdio::piped());
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        let mut c = c.spawn().unwrap();
+        c.stdin.take().unwrap().write_all(json.as_bytes()).unwrap();
+        c.wait().unwrap().success()
+    };
+    let outside = run(
+        &[],
+        &["hook", "prompt", "codex", "/prompt"],
+        r#"{"prompt":"x"}"#,
+    );
+    assert!(outside);
+    // A form it does not know (a config from another build) fails no one:
+    // an agent may take a failed prompt hook as blocking the prompt.
+    assert!(run(
+        &[],
+        &["hook", "prompt", "/prompt"],
+        r#"{"prompt":"x"}"#
+    ));
+    assert!(run(&[], &["hook", "prompt"], ""));
+    assert!(run(&[], &["hook", "claude-prompt"], r#"{"prompt":"x"}"#));
+    let dir = tempdir();
+    let _s = start(&dir, "p4", &["sh", "-c", "sleep 30"]);
+    let mut w = with_proofs(&dir, "p4", false);
+    w.until(|_, f| f.iter().any(|f| matches!(f, TermFrame::Status(_))));
+    let env = [("DINE_RUN", dir.to_str().unwrap()), ("DINE_SESSION", "p4")];
+    let args = [
+        "hook",
+        "prompt",
+        "antigravity",
+        "/lastUserInput",
+        "/invocationNum=0",
+    ];
+    assert!(run(
+        &env,
+        &args,
+        r#"{"lastUserInput":"later call","invocationNum":1}"#
+    ));
+    assert!(run(
+        &env,
+        &args,
+        r#"{"lastUserInput":"first call","invocationNum":0}"#
+    ));
+    let (_, frames) = w.until(|_, f| !took(f).is_empty());
+    let t = took(&frames);
+    assert_eq!(t.len(), 1, "{t:?}");
+    assert_eq!(t[0].hash, dine_proto::prompt_hash("first call"));
 }

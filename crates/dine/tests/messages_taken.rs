@@ -430,3 +430,69 @@ async fn a_message_taken_before_a_stop_dined_missed_is_not_typed_again() {
     .await;
     taken_once(&w, &id, n, "bump the version").await;
 }
+
+/// Another program run in the agent's session (here an agent used as its
+/// tool, whose own hook reports under its own name) never stands for the
+/// agent: its report of the same text reads nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_report_from_another_program_in_the_session_reads_nothing() {
+    let (w, id) = up().await;
+    set(&w, &id, "dialog-on-resume", "");
+    w.stop_and_start(&id).await;
+    let n = send(&w, &id, "tidy the imports").await;
+    until("resumed behind its dialog", &w, &id, async || {
+        of(&events(&w, &id), "started").len() == 2
+            && w.d.agent(&id).await.1.status == AgentStatus::Idle
+    })
+    .await;
+    let mut hook = std::process::Command::new(common::guest_bin())
+        .env("DINE_RUN", w.guest(&id).join("run/dine"))
+        .env("DINE_SESSION", id.to_string())
+        .args(["hook", "prompt", "codex", "/prompt"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    hook.stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"prompt":"tidy the imports"}"#)
+        .unwrap();
+    assert!(hook.wait().unwrap().success());
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let m = messages(&w, &id).await;
+    assert!(
+        m[0].read_ms.is_none(),
+        "another program's report read it: {m:?}"
+    );
+    set(&w, &id, "answer", "");
+    taken_once(&w, &id, n, "tidy the imports").await;
+}
+
+/// An agent whose program was started by an earlier build (an upgrade
+/// never starts it again) has none of the proof hooks loaded: its message
+/// keeps the turn rule and is typed in once, never again for a proof that
+/// cannot come.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_started_by_an_earlier_build_keeps_the_turn_rule() {
+    let (mut w, id) = up().await;
+    w.d.crash_and_restart_with(|v| {
+        for a in v["agents"].as_array_mut().unwrap() {
+            a["proof_config"] = 0.into();
+        }
+    });
+    w.d.wait_started(&id).await;
+    let n = send(&w, &id, "bump the version").await;
+    until("read by its turn", &w, &id, async || {
+        messages(&w, &id)
+            .await
+            .iter()
+            .any(|m| m.id == n && m.read_ms.is_some())
+    })
+    .await;
+    let m = messages(&w, &id).await;
+    let m = m.iter().find(|m| m.id == n).unwrap();
+    assert!(!m.proof && m.attempts.len() == 1, "{m:?}");
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    assert_eq!(submitted(&w, &id, "bump the version"), 1);
+}

@@ -483,7 +483,7 @@ impl Daemon {
                     // one says so, never on its output alone.
                     // And `PromptLog`: an agent with no prompt hook whose
                     // own file of the prompts it takes is its proof.
-                    TermFrame::Proofs => {
+                    TermFrame::Proofs(level) if level >= dine_proto::term::PROOFS_LEVEL => {
                         let p = preset_of(&w, agent);
                         if p.is_some_and(|p| p.status == dine_proto::StatusMethod::Hooks) {
                             stdin.write_all(&TermFrame::HooksOnly.encode()).await?;

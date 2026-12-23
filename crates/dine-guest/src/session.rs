@@ -108,10 +108,11 @@ impl Proofs {
         }
     }
 
-    fn submitted(&mut self, hash: String) -> dine_proto::Took {
+    fn submitted(&mut self, s: dine_proto::Submitted) -> dine_proto::Took {
         let t = dine_proto::Took {
-            hash,
+            hash: s.hash,
             attempts: self.attempts.iter().cloned().collect(),
+            by: s.by,
         };
         self.took.push_back(t.clone());
         while self.took.len() > TOOK {
@@ -433,7 +434,7 @@ fn serve(mut conn: UnixStream, shared: &Arc<Mutex<Shared>>, master: &File, id: &
         // A client that asked hears that proofs are kept before its first
         // status, and a watcher every prompt kept.
         if hello.proofs {
-            first.push(TermFrame::Proofs.encode());
+            first.push(TermFrame::Proofs(dine_proto::term::PROOFS_LEVEL).encode());
             if !hello.interactive {
                 first.extend(
                     s.proofs
@@ -520,9 +521,11 @@ fn serve(mut conn: UnixStream, shared: &Arc<Mutex<Shared>>, master: &File, id: &
                     s.proofs.expect(attempt);
                     s.proofs.save(id);
                 }
-                Ok(Some(TermFrame::Submitted(hash))) if valid_hash(&hash) => {
+                Ok(Some(TermFrame::Submitted(sub)))
+                    if valid_hash(&sub.hash) && sub.by.as_deref().is_none_or(|b| b.len() <= 64) =>
+                {
                     let mut s = shared.lock().unwrap();
-                    let took = s.proofs.submitted(hash);
+                    let took = s.proofs.submitted(sub);
                     s.proofs.save(id);
                     s.broadcast(&TermFrame::Took(took).encode(), |c| c.proofs);
                 }
@@ -564,13 +567,20 @@ fn watch_prompt_log(shared: &Arc<Mutex<Shared>>, id: &str, kind: &str) {
     if std::mem::replace(&mut shared.lock().unwrap().prompt_log, true) {
         return;
     }
-    let (shared, id) = (shared.clone(), id.to_owned());
+    let (shared, id, by) = (shared.clone(), id.to_owned(), format!("log:{kind}"));
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(Duration::from_millis(300));
+            // Its program is gone: nothing more to read.
+            if shared.lock().unwrap().exit.is_some() {
+                return;
+            }
             for prompt in log.poll() {
                 let mut s = shared.lock().unwrap();
-                let took = s.proofs.submitted(dine_proto::prompt_hash(&prompt));
+                let took = s.proofs.submitted(dine_proto::Submitted {
+                    hash: dine_proto::prompt_hash(&prompt),
+                    by: Some(by.clone()),
+                });
                 s.proofs.save(&id);
                 s.broadcast(&TermFrame::Took(took).encode(), |c| c.proofs);
             }
@@ -692,15 +702,22 @@ pub fn submitted(prompt: Option<&str>) -> io::Result<()> {
     match prompt {
         // Working first: a server from an older dine-guest ends the
         // connection at a frame it does not know.
-        Some(p) => tell(&[working, TermFrame::Submitted(dine_proto::prompt_hash(p))]),
+        Some(p) => tell(&[working, said("claude", p)]),
         None => tell(&[working]),
     }
 }
 
 /// A prompt-submit hook of an agent whose status comes otherwise: only
-/// that it submitted `prompt`.
-pub fn prompt_only(prompt: &str) -> io::Result<()> {
-    tell(&[TermFrame::Submitted(dine_proto::prompt_hash(prompt))])
+/// that it (`by`) submitted `prompt`.
+pub fn prompt_only(by: &str, prompt: &str) -> io::Result<()> {
+    tell(&[said(by, prompt)])
+}
+
+fn said(by: &str, prompt: &str) -> TermFrame {
+    TermFrame::Submitted(dine_proto::Submitted {
+        hash: dine_proto::prompt_hash(prompt),
+        by: Some(by.to_owned()),
+    })
 }
 
 /// Tells the session the hook runs in each of `frames`, as a hook client.

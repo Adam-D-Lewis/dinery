@@ -56,6 +56,21 @@ impl Preset {
         !matches!(self.proof, Proof::Prompt { queued: false, .. })
     }
 
+    /// The name its proof is reported under (`dine_proto::Submitted::by`):
+    /// its id, given to its hook, or its file of prompts.
+    pub fn reporter(&self) -> String {
+        match self.prompt_log() {
+            Some(kind) => format!("log:{kind}"),
+            None => self.id.to_owned(),
+        }
+    }
+
+    /// Whether its file of prompts skips a prompt the same as the one
+    /// before (Amp's history does).
+    pub fn log_skips_repeats(&self) -> bool {
+        self.prompt_log() == Some("amp-history")
+    }
+
     /// The kind of file it records each prompt it takes in, read by its
     /// session as its proof (`TermFrame::PromptLog`).
     pub fn prompt_log(&self) -> Option<&'static str> {
@@ -117,6 +132,12 @@ pub enum Proof {
     Turn,
 }
 
+/// The proofs a program started with this build's files has. A program
+/// started with an earlier build's (an upgrade never starts it again) has
+/// none of their hooks loaded: its messages keep the turn rule until it
+/// next starts.
+pub const PROOF_CONFIG: u32 = 1;
+
 /// Where an agent's proof of a submitted prompt comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hook {
@@ -170,7 +191,12 @@ pub enum Input {
     /// box before a message is typed in, and the message in that box before
     /// Enter. A program resuming a conversation can show a dialog instead,
     /// which would drop the paste and take Enter as its answer.
-    Box(fn(&str) -> Option<InputBox>),
+    Box {
+        read: fn(&str) -> Option<InputBox>,
+        /// The keys that clear what the box holds, each pressed in turn;
+        /// none known: text there that a typing of dine's left waits too.
+        clear: &'static [&'static [u8]],
+    },
 }
 
 /// An input box on an agent's screen.
@@ -193,6 +219,24 @@ pub fn hook_sees(text: &str) -> bool {
 /// aider records every prompt it takes, its own commands too.
 fn sees_all(_: &str) -> bool {
     true
+}
+
+/// Cursor CLI's input box, as 2026.11.22-e9042b2 draws it: the last line
+/// starting with "→", its text after it (a paste of several lines folded
+/// as "[Pasted text #1 +45 lines]"), "Plan, search, build anything" or
+/// "Add a follow-up" when empty. `None`: no box shows (it still starts).
+pub fn cursor_box(screen: &str) -> Option<InputBox> {
+    let lines: Vec<&str> = screen.lines().collect();
+    let from = lines.len().saturating_sub(15);
+    let line = lines[from..]
+        .iter()
+        .rev()
+        .find(|l| l.trim_start().starts_with('→'))?;
+    let first = line.trim_start()['→'.len_utf8()..].trim();
+    Some(match first {
+        "" | "Plan, search, build anything" | "Add a follow-up" => InputBox::Empty,
+        _ => InputBox::Holds(first.to_owned()),
+    })
 }
 
 /// Claude Code's input box, as 2.1.324 draws it at the bottom of its screen:
@@ -719,15 +763,25 @@ const CODEX_SCRIPT: &str = r#"if [ -n "$CODEX_CHATGPT_OAUTH_TOKEN" ]; then
 fi
 exec codex "$@""#;
 
-/// Codex's UserPromptSubmit hook tells the prompt it took (`Proof`). In
-/// /etc, which Codex 0.169.0 reads as managed config: its hooks need no
-/// review, so no "Hooks need review" dialog takes the first message.
-/// dined rewrites it on every boot. dine's `-c` override on the command
-/// line keeps Codex out of its shared background daemon, so the hook runs
-/// in the agent's own session.
-const CODEX_MANAGED: &str = r#"[[hooks.UserPromptSubmit]]
-hooks = [{ type = "command", command = "/usr/local/bin/dine-guest hook prompt /prompt" }]
-"#;
+/// Codex's managed config, in /etc, which Codex 0.169.0 reads as managed
+/// and dined rewrites on every boot. Each part keeps a dialog away that
+/// took the first message typed in (checked live): its UserPromptSubmit
+/// hook, which tells the prompt it took (`Proof`), needs no review there
+/// ("Hooks need review"); no update check ("Update available", whose
+/// Enter runs an install); the sandbox's folders trusted ("Trust this
+/// folder?"). dine's `-c` override on the command line keeps Codex out of
+/// its shared background daemon, so the hook runs in the agent's own
+/// session.
+fn codex_managed(s: &Sandbox) -> String {
+    let mut out = String::from("check_for_update_on_startup = false\n\n");
+    out += "[[hooks.UserPromptSubmit]]\n";
+    out += "hooks = [{ type = \"command\", command = \"/usr/local/bin/dine-guest hook prompt codex /prompt\" }]\n";
+    for w in &s.workspaces {
+        let key = w.replace('\\', "\\\\").replace('"', "\\\"");
+        out += &format!("\n[projects.\"{key}\"]\ntrust_level = \"trusted\"\n");
+    }
+    out
+}
 
 /// opencode's plugin: its `chat.message` hook tells the prompt it took,
 /// the text parts it was typed as (`Proof`).
@@ -742,7 +796,7 @@ export const Dine = async () => ({
       .map((p) => p.text)
       .join("\n")
     try {
-      spawnSync("/usr/local/bin/dine-guest", ["hook", "prompt", "/prompt"], {
+      spawnSync("/usr/local/bin/dine-guest", ["hook", "prompt", "opencode", "/prompt"], {
         input: JSON.stringify({ prompt }),
         stdio: ["pipe", "ignore", "ignore"],
         timeout: 5000,
@@ -882,13 +936,13 @@ const ANTIGRAVITY_ONBOARDING: &str = r#"{"consumerOnboardingComplete":true,"ente
 
 /// Antigravity has no prompt-submit hook: a model call means working.
 const ANTIGRAVITY_HOOKS: &str = r#"{"dine": {
-  "PreInvocation": [{"type": "command", "command": "/usr/local/bin/dine-guest hook working", "timeout": 10}, {"type": "command", "command": "/usr/local/bin/dine-guest hook prompt /lastUserInput", "timeout": 10}],
+  "PreInvocation": [{"type": "command", "command": "/usr/local/bin/dine-guest hook working", "timeout": 10}, {"type": "command", "command": "/usr/local/bin/dine-guest hook prompt antigravity /lastUserInput /invocationNum=0", "timeout": 10}],
   "Stop": [{"type": "command", "command": "/usr/local/bin/dine-guest hook idle", "timeout": 10}]
 }}
 "#;
 
 const CURSOR_HOOKS: &str = r#"{"version": 1, "hooks": {
-  "beforeSubmitPrompt": [{"command": "/usr/local/bin/dine-guest hook working"}, {"command": "/usr/local/bin/dine-guest hook prompt /prompt"}],
+  "beforeSubmitPrompt": [{"command": "/usr/local/bin/dine-guest hook working"}, {"command": "/usr/local/bin/dine-guest hook prompt cursor /prompt"}],
   "stop": [{"command": "/usr/local/bin/dine-guest hook idle"}]
 }}
 "#;
@@ -902,7 +956,7 @@ const COPILOT_MCP: &str = r#"{"mcpServers":{"playwright":{"command":"playwright-
 /// Copilot's `notification` hook fires both on completion and on
 /// permission prompts, so it cannot tell idle from needs input: unused.
 const COPILOT_HOOKS: &str = r#"{"version": 1, "hooks": {
-  "userPromptSubmitted": [{"type": "command", "bash": "/usr/local/bin/dine-guest hook working"}, {"type": "command", "bash": "/usr/local/bin/dine-guest hook prompt /prompt"}],
+  "userPromptSubmitted": [{"type": "command", "bash": "/usr/local/bin/dine-guest hook working"}, {"type": "command", "bash": "/usr/local/bin/dine-guest hook prompt copilot /prompt"}],
   "agentStop": [{"type": "command", "bash": "/usr/local/bin/dine-guest hook idle"}]
 }}
 "#;
@@ -913,9 +967,9 @@ const QWEN_SETTINGS: &str = r#"{
   "telemetry": {"enabled": false},
   "mcpServers": {"playwright": {"command": "playwright-mcp", "args": ["--cdp-endpoint", "http://127.0.0.1:9222"], "trust": true}},
   "hooks": {
-    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "/usr/local/bin/dine-guest hook working"}, {"type": "command", "command": "/usr/local/bin/dine-guest hook prompt /submitted_prompt"}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "/usr/local/bin/dine-guest hook working"}, {"type": "command", "command": "/usr/local/bin/dine-guest hook prompt qwen /submitted_prompt"}]}],
     "Stop": [{"hooks": [{"type": "command", "command": "/usr/local/bin/dine-guest hook idle"}]}],
-    "Notification": [{"matcher": "permission_prompt|idle_prompt", "hooks": [{"type": "command", "command": "/usr/local/bin/dine-guest hook needs_input"}]}]
+    "Notification": [{"matcher": "permission_prompt", "hooks": [{"type": "command", "command": "/usr/local/bin/dine-guest hook needs_input"}]}]
   }
 }
 "#;
@@ -926,7 +980,7 @@ command = "/usr/local/bin/dine-guest hook working"
 
 [[hooks]]
 event = "UserPromptSubmit"
-command = "/usr/local/bin/dine-guest hook prompt /prompt"
+command = "/usr/local/bin/dine-guest hook prompt kimi /prompt"
 
 [[hooks]]
 event = "Stop"
@@ -975,7 +1029,10 @@ pub const PRESETS: &[Preset] = &[
             queued: true,
             hook: Hook::Always,
         },
-        input: Input::Box(claude_box),
+        input: Input::Box {
+            read: claude_box,
+            clear: &[b"\x1b", b"\x1b"],
+        },
         paste: Paste::Whole,
         answer: Some(AnswerSource::Claude),
         files: &[
@@ -1059,7 +1116,7 @@ pub const PRESETS: &[Preset] = &[
             File {
                 place: Place::Etc,
                 path: "/etc/codex/config.toml",
-                contents: Contents::Text(CODEX_MANAGED),
+                contents: Contents::ForSandbox(codex_managed),
                 replace: true,
             },
         ],
@@ -1403,7 +1460,12 @@ pub const PRESETS: &[Preset] = &[
             queued: true,
             hook: Hook::OnceSeen,
         },
-        input: Input::Status,
+        // A turn that failed puts its prompt back in the box, where a
+        // paste would join it: typed only into an empty box.
+        input: Input::Box {
+            read: cursor_box,
+            clear: &[],
+        },
         paste: Paste::Whole,
         answer: None,
         files: &[
@@ -1431,7 +1493,9 @@ pub const PRESETS: &[Preset] = &[
         vendor: "Amp",
         launch: &["amp"],
         prompt: Prompt::Unsupported,
-        resume: Resume::Argv(&["amp", "threads", "continue", "--last"]),
+        // `threads continue --last` exits at once when this folder has no
+        // thread of Amp's yet: then a new one.
+        resume: Resume::Argv(&["sh", "-c", "amp threads continue --last || exec amp"]),
         install: Install::OnDemand {
             package: Package {
                 version: "0.0.1794772833-g217332",
@@ -2029,5 +2093,58 @@ mod proof_tests {
                 .all(|p| p.chars().count() <= 900)
         );
         assert_eq!(preset("claude").paste.split(&text), vec![text.clone()]);
+    }
+}
+
+#[cfg(test)]
+mod codex_tests {
+    use super::*;
+
+    /// Each of the sandbox's folders is trusted by its own table, its path
+    /// quoted as TOML wants, so Codex asks nothing on a start.
+    #[test]
+    fn codex_trusts_each_folder_of_the_sandbox() {
+        let s = Sandbox {
+            envs: vec![],
+            workspaces: vec!["/workspace".into(), "/workspace/my \"odd\" repo".into()],
+        };
+        let c = codex_managed(&s);
+        assert!(
+            c.starts_with("check_for_update_on_startup = false\n"),
+            "{c}"
+        );
+        assert!(
+            c.contains("[projects.\"/workspace\"]\ntrust_level = \"trusted\""),
+            "{c}"
+        );
+        assert!(
+            c.contains(r#"[projects."/workspace/my \"odd\" repo"]"#),
+            "{c}"
+        );
+        assert!(c.contains("hook prompt codex /prompt"), "{c}");
+    }
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::*;
+
+    /// Cursor CLI's screens as its session gave them (2026.11.22-e9042b2).
+    #[test]
+    fn cursors_input_box_is_read_from_its_screen() {
+        let tail = "\n\n\n  GPT-5                                                         Run Everything\n  /workspace/widget · master";
+        let ready = format!("  Cursor Agent\n\n\n  → Plan, search, build anything{tail}");
+        assert_eq!(cursor_box(&ready), Some(InputBox::Empty));
+        let follow = format!("  ⬢ Working\n\n  → Add a follow-up{tail}");
+        assert_eq!(cursor_box(&follow), Some(InputBox::Empty));
+        // A failed turn puts its prompt back: a paste would join it.
+        let back = format!("\n\n  → please say hi in one line{tail}\n\n  Error: Server error");
+        assert_eq!(
+            cursor_box(&back),
+            Some(InputBox::Holds("please say hi in one line".into()))
+        );
+        let pasted = format!("  → [Pasted text #1 +45 lines]{tail}");
+        assert!(matches!(cursor_box(&pasted), Some(InputBox::Holds(_))));
+        assert_eq!(cursor_box("  Loading..."), None);
     }
 }

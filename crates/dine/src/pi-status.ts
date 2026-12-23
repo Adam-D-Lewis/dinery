@@ -27,7 +27,7 @@ export default function (pi: any) {
   pi.on("message_start", (event: any) => {
     if (event?.message?.role !== "user") return;
     try {
-      spawnSync("/usr/local/bin/dine-guest", ["hook", "prompt", "/content"], {
+      spawnSync("/usr/local/bin/dine-guest", ["hook", "prompt", "pi", "/content"], {
         input: JSON.stringify({ content: event.message.content }),
         stdio: ["pipe", "ignore", "ignore"],
         timeout: 5000,

@@ -509,6 +509,7 @@ impl Daemon {
             inbox,
             ended_by_pause: Vec::new(),
             prompt_hook_seen: false,
+            proof_config: 0,
             turns: Default::default(),
         };
         let unprepared = projects_names(&projects);
@@ -920,6 +921,12 @@ impl Daemon {
         self.forget_pid(&w.agent_id(a));
         msb.exec_detached(&w.id.sandbox_name(), As::Agent, &a.cwd, &argv)
             .await?;
+        // Started with this build's files, so its proof hooks are loaded.
+        self.update(&w.id, |w| {
+            if let Some(b) = w.agents.iter_mut().find(|b| b.index == a.index) {
+                b.proof_config = crate::presets::PROOF_CONFIG;
+            }
+        });
         Ok(())
     }
 
@@ -1775,6 +1782,7 @@ impl Daemon {
             inbox: Vec::new(),
             ended_by_pause: Vec::new(),
             prompt_hook_seen: false,
+            proof_config: 0,
             turns: Default::default(),
         };
         let agent_id = w.agent_id(&agent);

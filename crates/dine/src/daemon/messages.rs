@@ -199,7 +199,13 @@ impl Daemon {
                 // message may answer: no box to look for, and no prompt
                 // hook to tell that it took it.
                 let how = How {
-                    proof: !asks && preset.is_some_and(|p| p.proves(&text, a.prompt_hook_seen)),
+                    proof: !asks
+                        && a.proof_config >= crate::presets::PROOF_CONFIG
+                        && preset.is_some_and(|p| {
+                            p.proves(&text, a.prompt_hook_seen)
+                                && !log_shared(&w, a, p)
+                                && !(p.log_skips_repeats() && repeats(&inbox, m))
+                        }),
                     input: preset.map(|p| p.input).filter(|_| !asks),
                     left: left_in_box(&inbox),
                     paste: preset.map_or(Paste::Whole, |p| p.paste),
@@ -207,6 +213,7 @@ impl Daemon {
                         .attempts
                         .iter()
                         .any(|t| t.hash == dine_proto::prompt_hash(&text)),
+                    enter_only_last: m.attempts.last().is_some_and(|t| t.enter_only),
                 };
                 let (d, w) = (self.clone(), w.clone());
                 tokio::spawn(async move {
@@ -232,7 +239,7 @@ impl Daemon {
         let attempt = attempt_id();
         // Kept before the first key goes in: a dined that dies while it
         // types knows, once back, that this was typed and how to prove it.
-        let begin = |proofs: bool| {
+        let begin = |proofs: bool, enter_only: bool| {
             let proof = proofs && how.proof;
             self.update(&agent.workspace, |w| {
                 let Some(b) = w.agents.iter_mut().find(|b| b.index == agent.index) else {
@@ -248,6 +255,7 @@ impl Daemon {
                         at_ms: at,
                         told: told.clone(),
                         entered: false,
+                        enter_only,
                     });
                     if proof && m.attempts.len() >= MAX_ATTEMPTS {
                         tracing::warn!(
@@ -303,6 +311,24 @@ impl Daemon {
         // keeps is no session's, and the record is written only for one
         // that reads a message, never for each of a flood.
         if took.attempts.len() > TOOK_ATTEMPTS {
+            return;
+        }
+        // Only this agent's own hook stands for it: another program run in
+        // its session (an agent as its tool) reports under its own name.
+        let ours = self
+            .workspaces
+            .lock()
+            .unwrap()
+            .get(&agent.workspace)
+            .is_some_and(|w| {
+                w.agents
+                    .iter()
+                    .find(|b| b.index == agent.index)
+                    .and_then(|b| b.harness.preset_id())
+                    .and_then(crate::presets::find)
+                    .is_some_and(|p| took.by.as_deref() == Some(p.reporter().as_str()))
+            });
+        if !ours {
             return;
         }
         self.note_prompt_hook(agent);
@@ -379,7 +405,7 @@ impl Daemon {
         agent: &AgentId,
         text: &str,
         how: &How,
-        begin: impl FnOnce(bool) -> Option<String>,
+        begin: impl FnOnce(bool, bool) -> Option<String>,
     ) -> anyhow::Result<Typed> {
         let mut child = self
             .msb_for(w)?
@@ -412,6 +438,8 @@ struct How {
     paste: Paste,
     /// Typed in before, and not taken.
     again: bool,
+    /// Its last typing was Enter alone.
+    enter_only_last: bool,
 }
 
 /// What came of one typing.
@@ -439,6 +467,30 @@ fn note_delivered(d: &Daemon, agent: &AgentId, id: u64, at: u64, attempt: &str) 
             }
         }
     });
+}
+
+/// Whether another agent of `a`'s sandbox, of the same program in the same
+/// folder, writes the same file of prompts `a`'s proof is read from: its
+/// prompt could stand for `a`'s.
+fn log_shared(
+    w: &crate::model::Workspace,
+    a: &crate::model::Agent,
+    p: &crate::presets::Preset,
+) -> bool {
+    p.prompt_log().is_some()
+        && w.agents
+            .iter()
+            .any(|b| b.index != a.index && !b.stopped && b.harness == a.harness && b.cwd == a.cwd)
+}
+
+/// Whether `m` has the text of the message typed in before it: an agent
+/// whose file of prompts skips a repeat (Amp) records no proof of it.
+fn repeats(inbox: &[AgentMessage], m: &AgentMessage) -> bool {
+    inbox
+        .iter()
+        .filter(|o| o.id < m.id && o.delivered_ms.is_some())
+        .max_by_key(|o| o.delivered_ms)
+        .is_some_and(|o| dine_proto::prompt_hash(&o.text) == dine_proto::prompt_hash(&m.text))
 }
 
 /// Whether the first line an input box shows is what a typing without its
@@ -487,7 +539,7 @@ impl<W: tokio::io::AsyncWrite + Unpin> Typist<W> {
                 while let Ok(Some(f)) = dec.next_frame() {
                     let keep = matches!(
                         f,
-                        TermFrame::Proofs | TermFrame::Status(_) | TermFrame::Screen(_)
+                        TermFrame::Proofs(_) | TermFrame::Status(_) | TermFrame::Screen(_)
                     );
                     if keep && tx.send(f).await.is_err() {
                         return;
@@ -542,7 +594,7 @@ impl<W: tokio::io::AsyncWrite + Unpin> Typist<W> {
         mut self,
         text: &str,
         how: &How,
-        begin: impl FnOnce(bool) -> Option<String>,
+        begin: impl FnOnce(bool, bool) -> Option<String>,
     ) -> anyhow::Result<Typed> {
         let hello = AttachHello {
             interactive: true,
@@ -553,29 +605,33 @@ impl<W: tokio::io::AsyncWrite + Unpin> Typist<W> {
         };
         self.send(&[TermFrame::Hello(hello)]).await?;
         // A session that keeps proofs says so before its first status.
+        // Of a level that has everything dined relies on (`PROOFS_LEVEL`):
+        // one of an earlier build keeps the turn rule.
         let mut proofs = false;
         self.answer(|f| match f {
-            TermFrame::Proofs => {
-                proofs = true;
+            TermFrame::Proofs(level) => {
+                proofs = level >= dine_proto::term::PROOFS_LEVEL;
                 None
             }
             TermFrame::Status(_) => Some(()),
             _ => None,
         })
         .await?;
-        let read = match how.input {
-            Some(Input::Box(read)) if proofs => Some(read),
-            _ => None,
+        let (read, clear) = match how.input {
+            Some(Input::Box { read, clear }) if proofs => (Some(read), clear),
+            _ => (None, &[][..]),
         };
         if let Some(read) = read {
             match self.input_box(read).await? {
                 Some(InputBox::Empty) => {}
                 // What an earlier typing left there, which never got its
-                // Enter: cleared (Esc twice clears Claude Code's box),
-                // then typed afresh. Anyone else's draft is left alone.
-                Some(InputBox::Holds(first)) if ours(&first, &how.left) => {
-                    for _ in 0..2 {
-                        self.send(&[TermFrame::Data(b"\x1b".to_vec())]).await?;
+                // Enter: cleared with the keys that clear the agent's box
+                // (Esc twice in Claude Code), then typed afresh. Anyone
+                // else's draft is left alone, as is all text in a box dine
+                // knows no keys to clear.
+                Some(InputBox::Holds(first)) if !clear.is_empty() && ours(&first, &how.left) => {
+                    for key in clear {
+                        self.send(&[TermFrame::Data(key.to_vec())]).await?;
                         tokio::time::sleep(Duration::from_millis(300)).await;
                     }
                     if self.input_box(read).await? != Some(InputBox::Empty) {
@@ -583,21 +639,25 @@ impl<W: tokio::io::AsyncWrite + Unpin> Typist<W> {
                     }
                 }
                 Some(InputBox::Holds(_)) => {
-                    return Ok(Typed::NotReady("its input box holds a draft"));
+                    return Ok(Typed::NotReady("its input box holds text"));
                 }
                 None => return Ok(Typed::NotReady("its screen shows no input box")),
             }
-        }
-        let attempt = begin(proofs);
-        if let Some(a) = attempt {
-            self.send(&[TermFrame::Expect(a)]).await?;
         }
         let text: String = text.chars().filter(|c| *c != '\x1b').collect();
         // Typed in before, by an agent whose box dine cannot read: if the
         // text still shows at the bottom of its screen, the paste went in
         // and only its Enter was lost (one typed while it still started):
-        // Enter alone, or the text would be in its box twice.
-        let waiting = read.is_none() && how.again && shows_typed(&self.screen().await?, &text);
+        // Enter alone, or the text would be in its box twice. Never twice
+        // in a row: the text shown may be one from before.
+        let waiting = read.is_none()
+            && how.again
+            && !how.enter_only_last
+            && shows_typed(&self.screen().await?, &text);
+        let attempt = begin(proofs, waiting);
+        if let Some(a) = attempt {
+            self.send(&[TermFrame::Expect(a)]).await?;
+        }
         if !waiting {
             for part in how.paste.split(&text) {
                 let paste = format!("\x1b[200~{part}\x1b[201~");
