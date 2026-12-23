@@ -325,6 +325,7 @@ Credential values never leave the machine and never enter a sandbox; sandboxes g
 | `gcp_connect_status` | `id` | `cloud_connect_state {state, message?, steps, cleanup, credential?}` | shared | |
 | `token_connect` | `provider`, `scope`, `token`, `label?`, `tags?` | `connected` | edit | `dine connect PROVIDER` |
 | `connection_rename` | `credential`, `label?` | `ok` | edit | |
+| `github_limits` | `credential`, `repositories?`, `workflows?`, `copy?` | `connected` (mints a token with the limits, revokes the old one; `copy` makes a second connection) | edit | `dine connect github limit` |
 
 ### 5.8 Profile and people
 

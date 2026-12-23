@@ -27,6 +27,19 @@ pub struct Refresh {
     /// refreshed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github_installation: Option<u64>,
+    /// A GitHub App installation's tokens reach only these of its
+    /// repositories (names, without the owner); none: all of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub github_repositories: Vec<String>,
+    /// A GitHub App installation's tokens may change workflow files. Off
+    /// unless the owner turns it on: a pushed workflow runs with the
+    /// repository's Actions secrets (docs/connectors.md#github).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub github_workflows: bool,
+    /// A second connection on a GitHub App installation, made from another
+    /// with other limits: installing the app again never lands on it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub github_copy: bool,
     /// When the access token was last renewed, Unix seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renewed: Option<u64>,

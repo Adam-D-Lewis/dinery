@@ -183,6 +183,7 @@ pub const SIGNED_OPS: &[&str] = &[
     "aws_template_set",
     "token_connect",
     "connection_rename",
+    "github_limits",
     // The profile, people, defaults, schedules and workflows.
     "profile_update",
     "net_default_set",

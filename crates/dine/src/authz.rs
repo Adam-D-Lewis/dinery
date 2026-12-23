@@ -583,6 +583,7 @@ pub fn authorize(p: &Principal, r: &Request, now: u64) -> bool {
             | GcpConnectStatus { .. }
             | AwsTemplateSet { .. }
             | ConnectionRename { .. }
+            | GithubLimits { .. }
             // Dropped files go only where a terminal could already type them.
             | FileUpload { .. }
             | FilePlace { .. }

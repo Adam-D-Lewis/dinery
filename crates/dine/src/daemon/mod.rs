@@ -1817,6 +1817,15 @@ impl Daemon {
                 self.token_connect(&provider, &scope, &token, label.as_deref(), &tags, p)
                     .await?
             }
+            Request::GithubLimits {
+                credential,
+                repositories,
+                workflows,
+                copy,
+            } => {
+                self.github_limits(&credential, &repositories, workflows, copy, p)
+                    .await?
+            }
             Request::ConnectionRename { credential, label } => {
                 self.connection_rename(&credential, label, p)?
             }

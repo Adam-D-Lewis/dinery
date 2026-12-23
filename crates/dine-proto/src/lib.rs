@@ -2518,6 +2518,24 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         tags: Vec<String>,
     },
+    /// Limits what the tokens of GitHub App connection `credential` may
+    /// do: only `repositories` of its installation (names, or owner/name
+    /// with the installation's account; none: all of them), and change
+    /// workflow files only with `workflows`. dined mints a token with the
+    /// new limits first, so limits GitHub refuses change nothing, then
+    /// revokes the old token. `copy` (a name) leaves the connection as it
+    /// is and makes a second one on the same installation with these
+    /// limits, to grant only the sandboxes that need them. Replies
+    /// `Connected`.
+    GithubLimits {
+        credential: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        repositories: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        workflows: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        copy: Option<String>,
+    },
     /// Names a connection (a credential id) as its person likes; `None`
     /// goes back to the provider's words. Its id does not change. Replies `Ok`.
     ConnectionRename {

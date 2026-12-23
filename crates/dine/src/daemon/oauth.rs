@@ -102,7 +102,13 @@ impl Daemon {
                 }
                 Err(e) => {
                     let refused = matches!(e, RefreshError::Refused(_));
+                    let github_app = o.github_installation.is_some();
                     let why = match (&e, &c.connection) {
+                        // The app's key mints its tokens: the reason says
+                        // what to do (install again, or change the limits).
+                        (RefreshError::Refused(why), Some(_)) if github_app => {
+                            format!("GitHub refused a new token: {why}")
+                        }
                         (RefreshError::Refused(why), Some(conn)) => format!(
                             "{} refused the refresh token ({why}); reconnect it in Settings > Connectors",
                             provider_name(&conn.provider)
@@ -148,6 +154,9 @@ impl Daemon {
     /// live sandbox the current one: once after it boots, and after every
     /// refresh. A sandbox that cannot take it now is tried again next time.
     pub(super) async fn oauth_loop(self: Arc<Self>) {
+        // What each sandbox was last given, as a fingerprint of the value:
+        // a token minted again within the same second (new limits) is
+        // another token, though it expires when the last one did.
         let mut delivered: std::collections::HashMap<(WorkspaceId, String), u64> =
             Default::default();
         let mut changes = self.subscribe();
@@ -215,13 +224,14 @@ impl Daemon {
                 for c in &granted {
                     let Some(o) = &c.oauth else { continue };
                     let key = (w.id.clone(), c.name.clone());
-                    if delivered.get(&key) == Some(&o.expires) {
+                    let given = fingerprint(&c.value, o.expires);
+                    if delivered.get(&key) == Some(&given) {
                         continue;
                     }
                     match self.rotate(w, c).await {
                         Ok(how) => {
                             tracing::info!("{} has {}'s new access token, {how}", w.id, c.name);
-                            delivered.insert(key, o.expires);
+                            delivered.insert(key, given);
                         }
                         Err(e) => tracing::warn!(
                             "giving {} the new access token of {}: {e:#}",
@@ -275,6 +285,15 @@ impl Daemon {
         .await?;
         Ok("through msb, for connections opened from now on")
     }
+}
+
+/// Tells one value given to a sandbox from the next, never kept anywhere
+/// but in memory.
+fn fingerprint(value: &str, expires: u64) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (value, expires).hash(&mut h);
+    h.finish()
 }
 
 fn provider_name(id: &str) -> &str {

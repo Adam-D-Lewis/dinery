@@ -15,17 +15,20 @@ const REDIRECT: &str = "https://dine.example.com/connectors/callback";
 const KEY: &str = include_str!("fixtures/github-app-test-key.pem");
 
 /// A stand-in for api.github.com: the manifest conversion, one
-/// installation (42, of account `octo-org`) and its access tokens. Every
-/// request's first line is recorded.
+/// installation (42, of account `octo-org`), its access tokens and their
+/// revocation. Every request is recorded whole.
 async fn fake_github() -> (String, Arc<Mutex<Vec<String>>>) {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", l.local_addr().unwrap());
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
     let log = seen.clone();
+    // Each token minted is another, as GitHub's are.
+    let minted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     tokio::spawn(async move {
         loop {
             let (mut s, _) = l.accept().await.unwrap();
             let log = log.clone();
+            let minted = minted.clone();
             tokio::spawn(async move {
                 let mut req = Vec::new();
                 let mut buf = vec![0u8; 8192];
@@ -49,7 +52,7 @@ async fn fake_github() -> (String, Arc<Mutex<Vec<String>>>) {
                 }
                 let text = String::from_utf8_lossy(&req).to_string();
                 let line = text.lines().next().unwrap_or_default().to_owned();
-                log.lock().unwrap().push(line.clone());
+                log.lock().unwrap().push(text.clone());
                 let (status, body) = if line
                     .starts_with("POST /app-manifests/the-code/conversions ")
                 {
@@ -82,8 +85,13 @@ async fn fake_github() -> (String, Arc<Mutex<Vec<String>>>) {
                 } else if line.starts_with("POST /app/installations/42/access_tokens ") {
                     (
                         201,
-                        r#"{"token":"ghs_minted_by_the_control_plane","expires_at":"2099-01-01T00:00:00Z"}"#.to_owned(),
+                        format!(
+                            r#"{{"token":"ghs_minted_by_the_control_plane_{}","expires_at":"2099-01-01T00:00:00Z"}}"#,
+                            minted.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                        ),
                     )
+                } else if line.starts_with("DELETE /installation/token ") {
+                    (204, String::new())
                 } else {
                     (404, r#"{"message":"Not Found"}"#.to_owned())
                 };
@@ -237,7 +245,11 @@ async fn the_owner_creates_the_app_once_installs_it_and_its_token_is_minted_on_t
         .into_iter()
         .find(|c| c.name == info.name)
         .unwrap();
-    assert_eq!(stored.value, "ghs_minted_by_the_control_plane");
+    assert!(
+        stored.value.starts_with("ghs_minted_by_the_control_plane"),
+        "{}",
+        stored.value
+    );
     let key = data_encoding::BASE64
         .decode(stored.oauth.as_ref().unwrap().client_secret.as_bytes())
         .unwrap();
@@ -291,4 +303,274 @@ async fn a_manifest_code_for_a_state_dine_did_not_start_is_refused() {
         seen.lock().unwrap().is_empty(),
         "nothing was sent to GitHub"
     );
+}
+
+/// The fleet's app made and installed on `octo-org`: its connection's id.
+async fn installed(w: &World) -> String {
+    let state = match w
+        .d
+        .request(Request::GithubAppBegin {
+            redirect_uri: REDIRECT.into(),
+            org: None,
+        })
+        .await
+    {
+        Response::GithubAppForm { action, .. } => query(&action, "state").unwrap(),
+        other => panic!("{other:?}\n{}", w.d.log()),
+    };
+    match w
+        .d
+        .request(Request::ConnectFinish {
+            state,
+            code: Some("the-code".into()),
+            error: None,
+        })
+        .await
+    {
+        Response::ConnectStart { .. } => {}
+        other => panic!("{other:?}\n{}", w.d.log()),
+    }
+    match w
+        .d
+        .request(Request::GithubInstalled {
+            installation_id: 42,
+        })
+        .await
+    {
+        Response::Connected { credential } => credential.name,
+        other => panic!("{other:?}\n{}", w.d.log()),
+    }
+}
+
+/// The body of the last token GitHub was asked for.
+fn last_token_request(seen: &Arc<Mutex<Vec<String>>>) -> serde_json::Value {
+    let all = seen.lock().unwrap().clone();
+    let req = all
+        .iter()
+        .rev()
+        .find(|r| r.starts_with("POST /app/installations/42/access_tokens "))
+        .expect("a token was minted");
+    serde_json::from_str(req.split_once("\r\n\r\n").unwrap().1).unwrap()
+}
+
+fn stored(w: &World, name: &str) -> dine::vault::Credential {
+    vault_of(&w.d.home)
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.name == name)
+        .unwrap_or_else(|| panic!("no credential {name}"))
+}
+
+/// How many tokens were revoked.
+fn revoked(seen: &Arc<Mutex<Vec<String>>>) -> usize {
+    seen.lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.starts_with("DELETE /installation/token "))
+        .count()
+}
+
+#[tokio::test]
+async fn the_owner_limits_a_connection_to_repositories_and_allows_workflow_edits_on_a_copy() {
+    let (api, seen) = fake_github().await;
+    let w = World::start_with(vec![("DINE_GITHUB_API".into(), api)]);
+    let name = installed(&w).await;
+    // Out of the box: every repository of the installation, and no
+    // workflow files.
+    let first = last_token_request(&seen);
+    assert!(first.get("repositories").is_none(), "{first}");
+    assert!(first["permissions"].get("workflows").is_none(), "{first}");
+
+    // 1. Only one repository: a new token is minted with that limit at
+    //    once, and the old one, which reached them all, is revoked.
+    let info = match w
+        .d
+        .request(Request::GithubLimits {
+            credential: name.clone(),
+            repositories: vec!["octo-org/dinery".into()],
+            workflows: false,
+            copy: None,
+        })
+        .await
+    {
+        Response::Connected { credential } => credential,
+        other => panic!("{other:?}\n{}", w.d.log()),
+    };
+    assert_eq!(info.name, name, "the same connection, changed in place");
+    let access = &info.connection.as_ref().unwrap().access;
+    assert!(access.contains("dinery"), "{access}");
+    assert!(access.contains("Cannot change workflow files"), "{access}");
+    let body = last_token_request(&seen);
+    assert_eq!(body["repositories"], serde_json::json!(["dinery"]));
+    assert!(body["permissions"].get("workflows").is_none(), "{body}");
+    assert_eq!(revoked(&seen), 1, "the old token was revoked");
+    let o = stored(&w, &name).oauth.unwrap();
+    assert_eq!(o.github_repositories, vec!["dinery".to_owned()]);
+    assert!(!o.github_workflows);
+
+    // 2. A repository of another account is no repository of this
+    //    installation: refused before GitHub is asked.
+    let asked = seen.lock().unwrap().len();
+    match w
+        .d
+        .request(Request::GithubLimits {
+            credential: name.clone(),
+            repositories: vec!["someone-else/dinery".into()],
+            workflows: false,
+            copy: None,
+        })
+        .await
+    {
+        Response::Error { message } => assert!(message.contains("octo-org"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(seen.lock().unwrap().len(), asked, "GitHub was not asked");
+
+    // 3. Workflow edits on a second connection of the same installation,
+    //    for the sandboxes that need them; the first keeps its limits and
+    //    its token.
+    let copy = match w
+        .d
+        .request(Request::GithubLimits {
+            credential: name.clone(),
+            repositories: vec![],
+            workflows: true,
+            copy: Some("Workflows".into()),
+        })
+        .await
+    {
+        Response::Connected { credential } => credential,
+        other => panic!("{other:?}\n{}", w.d.log()),
+    };
+    assert_ne!(copy.name, name);
+    assert_eq!(
+        copy.connection.as_ref().unwrap().named.as_deref(),
+        Some("Workflows")
+    );
+    let body = last_token_request(&seen);
+    assert_eq!(body["permissions"]["workflows"], "write", "{body}");
+    assert!(body.get("repositories").is_none(), "{body}");
+    assert!(stored(&w, &copy.name).oauth.unwrap().github_workflows);
+    let o = stored(&w, &name).oauth.unwrap();
+    assert_eq!(o.github_repositories, vec!["dinery".to_owned()]);
+    assert!(!o.github_workflows);
+    assert_eq!(revoked(&seen), 1, "a copy revokes nothing");
+
+    // 4. Installing the app again keeps the connection's limits.
+    match w
+        .d
+        .request(Request::GithubInstalled {
+            installation_id: 42,
+        })
+        .await
+    {
+        Response::Connected { .. } => {}
+        other => panic!("{other:?}\n{}", w.d.log()),
+    }
+    let o = stored(&w, &name).oauth.unwrap();
+    assert_eq!(o.github_repositories, vec!["dinery".to_owned()]);
+    assert_eq!(
+        last_token_request(&seen)["repositories"],
+        serde_json::json!(["dinery"])
+    );
+
+    // 5. Removing a connection revokes its token at once.
+    let before = revoked(&seen);
+    match w
+        .d
+        .request(Request::CredRemove { name: name.clone() })
+        .await
+    {
+        Response::Ok => {}
+        other => panic!("{other:?}\n{}", w.d.log()),
+    }
+    assert_eq!(revoked(&seen), before + 1, "its token was revoked");
+
+    // 6. Installing again then makes a connection of its own: never the
+    //    copy, which keeps its workflow edits for the sandboxes given it.
+    let again = match w
+        .d
+        .request(Request::GithubInstalled {
+            installation_id: 42,
+        })
+        .await
+    {
+        Response::Connected { credential } => credential.name,
+        other => panic!("{other:?}\n{}", w.d.log()),
+    };
+    assert_ne!(again, copy.name);
+    assert!(stored(&w, &copy.name).oauth.unwrap().github_workflows);
+    let o = stored(&w, &again).oauth.unwrap();
+    assert!(
+        !o.github_workflows && o.github_repositories.is_empty(),
+        "{o:?}"
+    );
+}
+
+/// Whether the sandbox's msb was handed `value` for a secret.
+fn handed(w: &World, value: &str) -> bool {
+    use sha2::Digest;
+    let sha = data_encoding::HEXLOWER.encode(&sha2::Sha256::digest(value.as_bytes()));
+    w.events()
+        .iter()
+        .any(|l| l.starts_with("secret-value ") && l.ends_with(&sha[..16]))
+}
+
+/// A running sandbox granted a connection gets the token minted with new
+/// limits at once, even one that expires when the last one did, and never
+/// keeps the revoked one.
+#[tokio::test]
+async fn a_running_sandbox_gets_the_token_minted_with_new_limits() {
+    let (api, _seen) = fake_github().await;
+    let w = World::start_with(vec![
+        ("DINE_GITHUB_API".into(), api),
+        ("DINE_OAUTH_EVERY_MS".into(), "200".into()),
+    ]);
+    let name = installed(&w).await;
+    let first = stored(&w, &name).value;
+    let id =
+        w.d.new_agent(&["--agent", common::SHELL, "--cred", &name, "hello"]);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let (ws, _) = w.d.agent(&id).await;
+        if ws.state == dine_proto::SandboxState::Running && handed(&w, &first) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{ws:?}\n{}",
+            w.d.log()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    match w
+        .d
+        .request(Request::GithubLimits {
+            credential: name.clone(),
+            repositories: vec!["dinery".into()],
+            workflows: false,
+            copy: None,
+        })
+        .await
+    {
+        Response::Connected { .. } => {}
+        other => panic!("{other:?}\n{}", w.d.log()),
+    }
+    let second = stored(&w, &name).value;
+    assert_ne!(second, first);
+    assert_eq!(
+        stored(&w, &name).oauth.unwrap().expires,
+        4_070_908_800,
+        "the stand-in's tokens all expire at once"
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !handed(&w, &second) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the sandbox kept the revoked token\n{}",
+            w.d.log()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 }
