@@ -378,7 +378,9 @@ impl Daemon {
                 c.value = gh::NO_TOKEN.into();
                 let o = c.oauth.as_mut().expect("a GitHub App connection");
                 match was.within(&most) {
-                    Some(l) if l.same(&was) && same_key(o, &key) && !o.refused => continue,
+                    Some(l) if l.same(&was) && github_limit::same_key(o, &key) && !o.refused => {
+                        continue;
+                    }
                     None if o.refused && part.value == gh::NO_TOKEN => continue,
                     Some(l) => {
                         *o = part_refresh(&key, &l, source);
@@ -403,6 +405,35 @@ impl Daemon {
         }
         self.oauth_wake.notify_one();
         Ok(())
+    }
+
+    /// Part `c` reaches more than its connection allows now (`why`): it
+    /// keeps no token from here on, and the one it held is revoked. Called
+    /// with the refresh lock held, as `refresh_oauth` does.
+    pub(super) async fn github_part_outgrown(
+        &self,
+        c: &Credential,
+        why: &str,
+    ) -> anyhow::Result<()> {
+        {
+            let _turn = self.connecting.lock().unwrap();
+            let Some(mut now) = self.vault.list()?.into_iter().find(|s| s.name == c.name) else {
+                return Ok(());
+            };
+            // Given up before: nothing to do, and nothing to wake for.
+            if now.value == gh::NO_TOKEN && now.oauth.as_ref().is_some_and(|o| o.refused) {
+                return Ok(());
+            }
+            now.value = gh::NO_TOKEN.into();
+            if let Some(o) = now.oauth.as_mut() {
+                o.expires = 0;
+                o.refused = true;
+                o.error = Some(why.to_owned());
+            }
+            self.vault.add(now)?;
+        }
+        self.oauth_wake.notify_one();
+        self.revoke_connection(c).await
     }
 
     /// What a new sandbox that `p` asks for gets in place of GitHub
@@ -586,10 +617,8 @@ impl Daemon {
         // One made before, which its connection still allows.
         let usable = |list: &[Credential]| {
             let c = made(list)?;
-            let from = list.iter().find(|s| s.name == part.from)?;
-            let (o, key) = (c.oauth.as_ref()?, from.oauth.as_ref()?);
-            (same_key(o, key) && !o.refused && github_limit::outgrown(list, &c).is_none())
-                .then_some(c)
+            let refused = c.oauth.as_ref()?.refused;
+            (!refused && github_limit::outgrown(list, &c).is_none()).then_some(c)
         };
         let lasts = |c: &Credential| c.oauth.as_ref().is_some_and(|o| !o.due(now()));
         // Ready: it waits for no other being made.
@@ -737,14 +766,6 @@ fn kept_by_hand(c: &Credential) -> bool {
         || c.label.is_some()
         || !c.tags.is_empty()
         || c.connection.as_ref().is_some_and(|k| k.label.is_some())
-}
-
-/// Whether both mint with the same key for the same installation.
-fn same_key(a: &Refresh, b: &Refresh) -> bool {
-    a.github_installation == b.github_installation
-        && a.client_id == b.client_id
-        && a.client_secret == b.client_secret
-        && a.token_url == b.token_url
 }
 
 /// The refresh credential of a part of connection `source`, whose own is

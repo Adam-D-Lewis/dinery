@@ -488,3 +488,15 @@ fn by_default_an_account_gives_one_connection_and_rather_not_the_one_set_apart()
     let p = defaults(&mine, &["acme/web"], &["gh-acme"], None).unwrap();
     assert_eq!(p.parts[0].from, "gh-acme-ci");
 }
+
+/// A part is minted only with its connection's own key, for the same
+/// installation: one connected again elsewhere leaves its parts behind.
+#[test]
+fn a_part_of_a_connection_connected_again_elsewhere_is_outgrown() {
+    let whole = app("whole", "acme");
+    let part = part_cred("p", "acme", "whole", &["web"]);
+    assert_eq!(outgrown(&[whole.clone(), part.clone()], &part), None);
+    let moved = with(whole, |o| o.github_installation = Some(7));
+    let why = outgrown(&[moved, part.clone()], &part).unwrap();
+    assert!(why.contains("whole"), "{why}");
+}

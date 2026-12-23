@@ -73,11 +73,17 @@ impl Daemon {
     /// Refreshes every OAuth credential among `names` (all, for `None`)
     /// whose access token expires soon. Returns those refreshed.
     pub(super) async fn refresh_oauth(&self, names: Option<&[String]>) -> Vec<String> {
+        // A part of a GitHub connection that reaches more than the
+        // connection does now is due at once, however long its token lasts.
         let due = |vault: &[Credential]| -> Vec<Credential> {
             vault
                 .iter()
                 .filter(|c| names.is_none_or(|n| n.contains(&c.name)))
-                .filter(|c| c.oauth.as_ref().is_some_and(|o| o.due(now())))
+                .filter(|c| {
+                    c.oauth.as_ref().is_some_and(|o| o.due(now()))
+                        || (c.value != crate::github_app::NO_TOKEN
+                            && crate::github_limit::outgrown(vault, c).is_some())
+                })
                 .cloned()
                 .collect()
         };
@@ -94,13 +100,11 @@ impl Daemon {
         for c in due(&vault) {
             let Some(o) = &c.oauth else { continue };
             // Whoever asks, and whatever was meant when they did: a part of
-            // a GitHub connection is minted only within its limits now.
+            // a GitHub connection is minted only within its limits now, and
+            // the token it holds, which may reach more, is given up.
             if let Some(why) = crate::github_limit::outgrown(&vault, &c) {
-                if let Err(e) = self
-                    .vault
-                    .set_refresh_error(&c.name, &o.refresh_token, &why, true)
-                {
-                    tracing::error!("recording why {} did not refresh: {e}", c.name);
+                if let Err(e) = self.github_part_outgrown(&c, &why).await {
+                    tracing::error!("giving up {}'s token: {e:#}", c.name);
                 }
                 continue;
             }

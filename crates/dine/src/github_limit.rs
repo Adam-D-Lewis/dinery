@@ -156,14 +156,22 @@ pub fn parts_of<'a>(vault: &'a [Credential], name: &str) -> Vec<&'a Credential> 
 }
 
 /// Why `c`, a part of a connection of `vault`, may not be minted: it would
-/// reach more than that connection does now. None for one that may, and for
-/// what is no part.
+/// reach more than that connection does now, or mint with a key or for an
+/// installation the connection no longer has. None for one that may, and
+/// for what is no part.
 pub fn outgrown(vault: &[Credential], c: &Credential) -> Option<String> {
     let from = part_of(c)?;
     let name = crate::scope::untagged(from);
     let Some(source) = vault.iter().find(|s| s.name == from && is_app(s)) else {
         return Some(format!("{name}, which it is a part of, was removed"));
     };
+    if let (Some(o), Some(key)) = (&c.oauth, &source.oauth)
+        && !same_key(o, key)
+    {
+        return Some(format!(
+            "{name}, which it is a part of, was connected again"
+        ));
+    }
     let l = limits(c);
     let fits = l.within(&limits(source)).is_some_and(|w| w.same(&l));
     (!fits).then(|| {
@@ -172,6 +180,14 @@ pub fn outgrown(vault: &[Credential], c: &Credential) -> Option<String> {
             l.describe_repos(account(c))
         )
     })
+}
+
+/// Whether both mint with the same key for the same installation.
+pub fn same_key(a: &Refresh, b: &Refresh) -> bool {
+    a.github_installation == b.github_installation
+        && a.client_id == b.client_id
+        && a.client_secret == b.client_secret
+        && a.token_url == b.token_url
 }
 
 /// "acme/web · Read-only", for a part of `account`'s connection.

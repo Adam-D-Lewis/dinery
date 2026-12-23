@@ -275,6 +275,40 @@ async fn parts_never_outlive_the_limits_of_their_connection() {
     assert!(!o.refused, "within the limits again: {o:?}");
 }
 
+/// The connection's limits change without its parts following at once (a
+/// dined stopped between the two, or the connection stored again by hand):
+/// a part that now reaches more loses its token right away, not when it
+/// would have expired.
+#[tokio::test]
+async fn a_part_its_connection_no_longer_allows_loses_its_token_at_once() {
+    let (api, seen) = fake_github().await;
+    let w = World::start_with(env(api));
+    let whole = installed(&w.d).await;
+    let (a, _) = start(&w.d, new(&["octo-org/api"], Some(&[&whole]), None)).await;
+    wait_running(&w.d, &a).await;
+    let part = granted(&w.d, &a).await.remove(0);
+    let vault = vault_of(&w.d.home);
+    let get = |name: &str| vault.list().unwrap().into_iter().find(|c| c.name == name);
+    let old = get(&part).unwrap().value;
+
+    let mut c = get(&whole).unwrap();
+    c.oauth.as_mut().unwrap().github_repositories = vec!["web".into()];
+    vault.add(c).unwrap();
+
+    until("the part's token is given up", &w.d, || {
+        get(&part).is_some_and(|c| c.value == dine::github_app::NO_TOKEN)
+    })
+    .await;
+    let o = get(&part).unwrap().oauth.unwrap();
+    assert!(o.refused, "{o:?}");
+    until("the wider token is revoked", &w.d, || {
+        seen.lock().unwrap().iter().any(|r| {
+            r.starts_with("DELETE /installation/token ") && r.contains(&format!("Bearer {old}\r\n"))
+        })
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn a_connection_goes_with_its_parts_and_not_while_an_agent_holds_one() {
     let (api, seen) = fake_github().await;
