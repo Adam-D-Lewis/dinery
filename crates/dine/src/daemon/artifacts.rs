@@ -32,7 +32,12 @@ impl Daemon {
     fn published(&self, artifact: Artifact) -> Response {
         tracing::info!("{} published document {}", artifact.workspace, artifact.id);
         let url = format!("{}/artifacts/{}", self.link_base(), artifact.id);
-        Response::ArtifactPublished { artifact, url }
+        let removed_links = self.artifacts.removed_links(&artifact);
+        Response::ArtifactPublished {
+            artifact,
+            url,
+            removed_links,
+        }
     }
 
     /// Keeps a document an older `dine` sent whole.

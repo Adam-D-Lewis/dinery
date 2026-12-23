@@ -3413,6 +3413,10 @@ pub enum Response {
     ArtifactPublished {
         artifact: artifacts::Artifact,
         url: String,
+        /// The addresses of its links the sanitiser removes (an HTML
+        /// document's), each shown as plain text: said so the agent can fix them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        removed_links: Vec<String>,
     },
     Checkpoints {
         checkpoints: Vec<CheckpointInfo>,

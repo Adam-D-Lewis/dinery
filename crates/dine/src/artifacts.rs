@@ -622,6 +622,17 @@ impl Store {
         wrote
     }
 
+    /// The addresses of HTML document `a`'s links that the sanitiser
+    /// removes (`removed_links`): said when it is published.
+    pub fn removed_links(&self, a: &Artifact) -> Vec<String> {
+        if a.format != Format::Html {
+            return vec![];
+        }
+        std::fs::read_to_string(self.path(&a.id, "body"))
+            .map(|html| removed_links(&html))
+            .unwrap_or_default()
+    }
+
     /// Up to `CHUNK` bytes from `offset` of an image: one of document
     /// `id`'s files, or (no `path`) an image document itself. A Markdown or
     /// HTML document is answered like a missing one, before its body is
@@ -866,44 +877,19 @@ pub const FILE_MARK: &str = "https://dine-file.invalid/";
 /// and styles limited to how text is set. An SVG is only ever an image,
 /// which runs no script.
 pub fn sanitize_html(html: &str, files: &[File]) -> String {
-    fn drop_relative(_: &str) -> Option<std::borrow::Cow<'_, str>> {
-        None
-    }
     let files: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
-    let mut b = ammonia::Builder::default();
-    b.rm_tags(["area", "map"])
-        .add_tags(["tfoot"])
-        .add_clean_content_tags([
-            "title", "noscript", "template", "iframe", "object", "svg", "math", "textarea",
-            "select", "head",
-        ])
-        .url_schemes(["http", "https", "mailto", "data"].into())
+    let mut b = policy();
+    b.url_schemes(["http", "https", "mailto", "data"].into())
         // A relative address reaches the filter below, which keeps only an
         // image's that names one of `files`; any other is dropped after it.
         .url_relative(ammonia::UrlRelative::Custom(Box::new(drop_relative)))
-        .link_rel(Some("noopener noreferrer"))
-        .set_tag_attribute_value("a", "target", "_blank")
-        .add_generic_attributes(["style"])
-        .filter_style_properties(
-            [
-                "text-align",
-                "font-weight",
-                "font-style",
-                "text-decoration",
-                "vertical-align",
-                "white-space",
-            ]
-            .into(),
-        )
         .attribute_filter(move |element, attribute, value| {
             let v = value.trim_start().to_ascii_lowercase();
             if v.starts_with(FILE_MARK) {
                 return None;
             }
             let keep = match (element, attribute) {
-                ("a", "href") => ["https:", "http:", "mailto:"]
-                    .iter()
-                    .any(|s| v.starts_with(s)),
+                ("a", "href") => link_kept(value),
                 ("img", "src") => {
                     if let Ref::File(path) = local_ref(value)
                         && files.contains(&path)
@@ -917,6 +903,84 @@ pub fn sanitize_html(html: &str, files: &[File]) -> String {
             keep.then(|| value.into())
         });
     b.clean(html).to_string()
+}
+
+fn drop_relative(_: &str) -> Option<std::borrow::Cow<'_, str>> {
+    None
+}
+
+/// What `sanitize_html` keeps of every document: the tags, the attributes
+/// and the styles, before the addresses are filtered.
+fn policy<'a>() -> ammonia::Builder<'a> {
+    let mut b = ammonia::Builder::default();
+    b.rm_tags(["area", "map"])
+        .add_tags(["tfoot"])
+        .add_clean_content_tags([
+            "title", "noscript", "template", "iframe", "object", "svg", "math", "textarea",
+            "select", "head",
+        ])
+        .link_rel(Some("noopener noreferrer"))
+        .set_tag_attribute_value("a", "target", "_blank")
+        .add_generic_attributes(["style"])
+        .filter_style_properties(
+            [
+                "text-align",
+                "font-weight",
+                "font-style",
+                "text-decoration",
+                "vertical-align",
+                "white-space",
+            ]
+            .into(),
+        );
+    b
+}
+
+/// Whether a link to `href` keeps its address: only a web or mail address
+/// does, never one that runs script, holds a document (`data:`) or names
+/// a file beside the document.
+fn link_kept(href: &str) -> bool {
+    let v = href.trim_start().to_ascii_lowercase();
+    !v.starts_with(FILE_MARK)
+        && ["https:", "http:", "mailto:"]
+            .iter()
+            .any(|s| v.starts_with(s))
+}
+
+/// The longest address `removed_links` names whole.
+const SHOWN_ADDRESS: usize = 60;
+
+/// The addresses of `html`'s links that `sanitize_html` removes, each once,
+/// in the document's order, cut short past `SHOWN_ADDRESS` characters: the
+/// link's text then shows as plain text. The same tags are read as there,
+/// but every address reaches the filter, whatever its scheme.
+pub fn removed_links(html: &str) -> Vec<String> {
+    let lower = html.to_ascii_lowercase();
+    let schemes: std::collections::HashSet<&str> = lower
+        .split(|c: char| !(c.is_ascii_alphanumeric() || "+.-:".contains(c)))
+        .filter_map(|w| w.split_once(':').map(|(s, _)| s))
+        .filter(|s| s.starts_with(|c: char| c.is_ascii_alphabetic()))
+        .collect();
+    let found = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let noted = found.clone();
+    let mut b = policy();
+    b.url_schemes(schemes)
+        .url_relative(ammonia::UrlRelative::PassThrough)
+        .attribute_filter(move |element, attribute, value| {
+            if (element, attribute) == ("a", "href") && !link_kept(value) {
+                let mut shown: String = value.trim().chars().take(SHOWN_ADDRESS).collect();
+                if value.trim().chars().count() > SHOWN_ADDRESS {
+                    shown.push_str("...");
+                }
+                let mut found = noted.lock().unwrap();
+                if !found.contains(&shown) {
+                    found.push(shown);
+                }
+            }
+            Some(value.into())
+        });
+    let _ = b.clean(html);
+    std::mem::take(&mut *found.lock().unwrap())
 }
 
 /// A file's path as the path of an address: every byte but letters,

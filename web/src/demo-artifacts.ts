@@ -29,7 +29,7 @@ ALTER TABLE invoices ADD COLUMN currency text NOT NULL DEFAULT 'GBP';
 > Production is not touched until you approve.
 `;
 
-const PAGE = `<h1>Weekly dependency audit</h1><p style="text-align:center">3 packages need an update.</p><table><thead><tr><th>Package</th><th>From</th><th>To</th></tr></thead><tbody><tr><td>left-pad</td><td>1.2.0</td><td>1.3.0</td></tr><tr><td>tiny-glob</td><td>0.2.8</td><td>0.2.9</td></tr></tbody></table><p>See <a href="https://example.com/audit" target="_blank" rel="noopener noreferrer">the full audit</a>.</p>`;
+const PAGE = `<h1>Weekly dependency audit</h1><p style="text-align:center">3 packages need an update.</p><table><thead><tr><th>Package</th><th>From</th><th>To</th></tr></thead><tbody><tr><td>left-pad</td><td>1.2.0</td><td>1.3.0</td></tr><tr><td>tiny-glob</td><td>0.2.8</td><td>0.2.9</td></tr></tbody></table><p>See <a href="https://example.com/audit" target="_blank" rel="noopener noreferrer">the full audit</a>, or <a target="_blank" rel="noopener noreferrer">download the raw report</a>.</p>`;
 
 /** The scanned document's pages: SVGs of about 300 KB each (a page and its number, then padding). */
 const PAGES = 16;

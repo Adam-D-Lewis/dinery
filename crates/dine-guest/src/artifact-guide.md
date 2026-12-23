@@ -33,5 +33,6 @@ dine artifact list                                    # what this sandbox publis
 
   `box` for your own components, `ext` for outside systems, `chan` for channels and queues, `good` for the outcome you want, `store` for storage, `old` for what is going away, `refused` for what is blocked. A diagram that does not parse shows its source and the error.
 - HTML is shown inside the app with a strict sanitiser: no scripts, event handlers, iframes, objects, forms, inline `<svg>` markup, `<style>` blocks, classes or ids, and only text styles (`text-align`, `font-weight`, `font-style`, `text-decoration`) survive in `style`. Put SVG in an image file and reference it instead. Anything that needs JavaScript (interactive charts, apps) will not work: draw it as a Mermaid diagram in Markdown, or as an image.
+- Links keep their address only when it is `http`, `https` or `mailto`; a `data:` or relative link (a file beside the page) loses it and shows as plain text. `dine artifact publish` lists each one it removed on stderr: link to a web address instead, or publish the file itself.
 - Publishing again makes a new document; at most 100 per sandbox.
 - If the user also asked to be told, send the link with `dine notify` (see the dine-notify skill).

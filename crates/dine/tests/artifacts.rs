@@ -288,6 +288,34 @@ fn links_never_run_script_and_open_in_a_new_tab_without_a_handle_on_the_app() {
     );
 }
 
+/// What publishing says of an HTML document's links the sanitiser takes
+/// the address from, so its agent can fix them: each such address, in the
+/// document's order, cut short when long. A link it keeps, an anchor with
+/// no address and a Markdown document say nothing.
+#[test]
+fn a_link_whose_address_is_removed_is_named_when_published() {
+    let s = store();
+    let pdf = format!("data:application/pdf;base64,{}", "JVBERi0xLjQK".repeat(40));
+    let html = format!(
+        "<p><a href=\"{pdf}\">Download the original PDF</a> <a href=\"https://example.com/x\">ok</a> <a name=top>top</a> <a href=\"javascript:alert(1)\">j</a> <a href=\"report.pdf\">r</a> <a href=\"mailto:alice@example.com\">m</a> <a href=\"report.pdf\">again</a></p>"
+    );
+    let a = s
+        .publish(&bobs_sandbox(), file("p.html", &html), 1)
+        .unwrap();
+    assert_eq!(
+        s.removed_links(&a),
+        vec![
+            format!("{}...", &pdf[..60]),
+            "javascript:alert(1)".to_owned(),
+            "report.pdf".to_owned(),
+        ]
+    );
+    let md = s
+        .publish(&bobs_sandbox(), file("r.md", "[x](data:text/html,x)"), 1)
+        .unwrap();
+    assert!(s.removed_links(&md).is_empty());
+}
+
 #[test]
 fn only_images_over_https_or_inline_are_fetched_and_nothing_else_is_loaded() {
     let h = shown(concat!(

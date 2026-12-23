@@ -490,6 +490,7 @@ fn artifact_publish_sends_the_file_and_prints_its_page_and_list_shows_them() {
             Response::ArtifactPublished {
                 artifact: a.clone(),
                 url: "https://dine.example.com/artifacts/0123456789abcdef".into(),
+                removed_links: vec![],
             },
             Response::Artifacts { artifacts: vec![a] },
         ],
@@ -540,6 +541,48 @@ fn artifact_publish_sends_the_file_and_prints_its_page_and_list_shows_them() {
     );
 }
 
+/// A link whose address publishing removed is named, so the agent can fix
+/// it; the page's address is still the only thing on stdout.
+#[test]
+fn artifact_publish_names_each_link_that_lost_its_address() {
+    let dir = tmpdir("artifact-links");
+    let doc = dir.join("r.html");
+    std::fs::write(&doc, "<a href=\"report.pdf\">PDF</a>").unwrap();
+    let mut a = published("0123456789abcdef", "R");
+    a.format = dine_proto::artifacts::Format::Html;
+    let _server = fake_dined(
+        &dir,
+        vec![
+            Response::ArtifactUpload {
+                upload: "u1".into(),
+            },
+            Response::Ok,
+            Response::ArtifactPublished {
+                artifact: a,
+                url: "https://dine.example.com/artifacts/0123456789abcdef".into(),
+                removed_links: vec![
+                    "report.pdf".into(),
+                    "data:application/pdf;base64,JVBE...".into(),
+                ],
+            },
+        ],
+    );
+    let out = dine(&dir, &["artifact", "publish", doc.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout).trim(),
+        "https://dine.example.com/artifacts/0123456789abcdef"
+    );
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("2 links lost their address")
+            && err.contains("  report.pdf\n")
+            && err.contains("  data:application/pdf;base64,JVBE...\n")
+            && err.contains("plain text"),
+        "{err}"
+    );
+}
+
 #[test]
 fn artifact_publish_sends_a_file_larger_than_a_frame_in_pieces_in_order() {
     use dine_proto::artifacts::CHUNK;
@@ -559,6 +602,7 @@ fn artifact_publish_sends_a_file_larger_than_a_frame_in_pieces_in_order() {
             Response::ArtifactPublished {
                 artifact: published("0123456789abcdef", "big"),
                 url: "https://dine.example.com/artifacts/0123456789abcdef".into(),
+                removed_links: vec![],
             },
         ],
     );
@@ -876,6 +920,7 @@ fn artifact_publish_brings_the_images_a_document_refers_to_beside_it() {
             Response::ArtifactPublished {
                 artifact: published("0123456789abcdef", "R"),
                 url: "https://dine.example.com/artifacts/0123456789abcdef".into(),
+                removed_links: vec![],
             },
         ],
     );

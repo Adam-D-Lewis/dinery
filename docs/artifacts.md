@@ -47,6 +47,7 @@ The app shows documents inside its own page, so nothing in one may run:
 
 - Markdown is shown with raw HTML turned off.
 - HTML is cleaned on the machine: scripts, styles, forms, frames and event handlers are removed; text, headings, lists, tables, code, links and images stay. Colours and sizes are dropped so a page cannot cover the app.
+- A link keeps its address only when it is `http`, `https` or `mailto`. `dine artifact publish` names every other address it removed (a `data:` file, `javascript:`, a file beside the page), so the agent can fix it, and the link's text shows as plain text.
 - Images, diagrams included, are only ever shown as images, which run nothing.
 
 Pages that need JavaScript (interactive charts, apps) are out of scope: render a chart to a PNG, use a Mermaid diagram, or publish Markdown. A [bare agent](bare.md)'s documents are labelled "Untrusted output".

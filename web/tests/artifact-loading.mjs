@@ -3,6 +3,7 @@
 // lost once (&imgflaky=5). Each image must show as it arrives with a placeholder until then, never as a broken
 // image; one that fails must not take the others with it and must say so; Download .html must wait for the images
 // and keep all 16, or say which are missing and keep nothing.
+// Then a link whose address dined removed (the audit page's "download the raw report") reads as plain text.
 // Usage: node artifact-loading.mjs <base-url> [screenshot-dir]
 // CHROMIUM=/path/to/chromium uses that browser instead of Playwright's own.
 import { chromium } from "playwright";
@@ -113,6 +114,19 @@ async function until(p, done, ms) {
 	const { p, ctx } = await open("&imgflaky=5");
 	const l = await until(p, (l) => l.shown === PAGES, 15_000);
 	check(l.shown === PAGES && l.failed.length === 0 && l.broken === 0, `one lost once: it is tried again and all ${PAGES} show (${JSON.stringify(l)})`);
+	await ctx.close();
+}
+
+// A link with its address removed reads as the text around it, a kept one as a link.
+{
+	const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+	const p = await ctx.newPage();
+	await p.goto(`${base}/artifacts/1b2c3d4e5f607182?demo=agents`);
+	const gone = p.locator(".artifact-body a", { hasText: "download the raw report" });
+	await gone.waitFor();
+	const style = (l) => l.evaluate((e) => ({ color: getComputedStyle(e).color, line: getComputedStyle(e).textDecorationLine }));
+	const [dead, live, text] = [await style(gone), await style(p.locator(".artifact-body a", { hasText: "the full audit" })), await style(p.locator(".artifact-body p", { hasText: "download the raw report" }))];
+	check(dead.color === text.color && dead.line === "none" && live.color !== text.color, `a link without its address reads as plain text (${JSON.stringify({ dead, live, text })})`);
 	await ctx.close();
 }
 
