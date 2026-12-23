@@ -17,7 +17,7 @@
 # "S<tab>name<tab>options<tab>hosts", and per variable, "E<tab>key<tab>value".
 #
 # A VM's host folders are vms/<name>/mounts, one "-v" guest side per line
-# (/mnt/data or /mnt/data:ro). As in msb 0.7.15, a snapshot of its disk
+# (/mnt/data, or /mnt/data:ro,uid=1001,gid=1001 with options). As in msb 0.7.15, a snapshot of its disk
 # records their guest paths (snapshot-mounts/<group>:<member>), and a
 # restore from it refuses unless each one is mounted again, or the restore
 # passes --allow-missing-resources.
@@ -159,7 +159,7 @@ snapshot)
 		fi
 		mkdir -p "$D/snapshots" "$D/snapshot-mounts" &&
 			cp -a "$D/vms/$sandbox/fs" "$D/snapshots/$group:$member" || exit 1
-		sed 's/:ro$//' "$D/vms/$sandbox/mounts" >"$D/snapshot-mounts/$group:$member" 2>/dev/null
+		sed 's/:.*//' "$D/vms/$sandbox/mounts" >"$D/snapshot-mounts/$group:$member" 2>/dev/null
 		;;
 	rm) rm -rf "${D:?}/snapshots/$2" "$D/snapshot-mounts/$2" ;;
 	# The base is always there (it is built elsewhere); any other
@@ -181,7 +181,7 @@ restore)
 	if [ -f "$D/snapshot-mounts/$1" ] && [ $missing_ok = no ]; then
 		missing=
 		for g in $(cat "$D/snapshot-mounts/$1"); do
-			printf '%s' "$mounts" | sed 's/:ro$//' | grep -qxF "$g" || missing="${missing:+$missing, }mount $g"
+			printf '%s' "$mounts" | sed 's/:.*//' | grep -qxF "$g" || missing="${missing:+$missing, }mount $g"
 		done
 		if [ -n "$missing" ]; then
 			echo "error: invalid config: restore requires destination bindings for: $missing; provide a destination mount for each path or explicitly allow missing resources" >&2

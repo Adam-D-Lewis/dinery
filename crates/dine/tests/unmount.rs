@@ -39,6 +39,9 @@ fn folder(prefix: &str) -> (TempDir, String) {
     (d, real)
 }
 
+/// `/mnt/share` writable, as the agent's user (1001) owns it in the sandbox.
+const SHARE: &str = "/mnt/share:uid=1001,gid=1001";
+
 /// The folders the sandbox's VM runs with, as their `-v` guest side.
 fn mounts(w: &World, id: &AgentId) -> Vec<String> {
     let f = w.guest(id).parent().unwrap().join("mounts");
@@ -89,7 +92,7 @@ async fn unmount_restarts_without_the_folder_and_the_agent_resumes() {
     let (_docs, docs) = folder("dine-docs");
     dine(&w, &["mount", &ws(&id), &share, "/mnt/share"]);
     dine(&w, &["mount", &ws(&id), &docs, "/mnt/docs", "--ro"]);
-    assert_eq!(mounts(&w, &id), ["/mnt/share", "/mnt/docs:ro"]);
+    assert_eq!(mounts(&w, &id), [SHARE, "/mnt/docs:ro,uid=1001,gid=1001"]);
 
     // Its agent is in the middle of a turn when the folder goes.
     let status = w.guest(&id).join(format!("run/sessions/{id}.status"));
@@ -102,7 +105,7 @@ async fn unmount_restarts_without_the_folder_and_the_agent_resumes() {
     let before = resumes(&w);
     let said = dine(&w, &["unmount", &ws(&id), "/mnt/share"]);
     assert!(said.contains("agents resumed"), "{said}");
-    assert_eq!(mounts(&w, &id), ["/mnt/docs:ro"]);
+    assert_eq!(mounts(&w, &id), ["/mnt/docs:ro,uid=1001,gid=1001"]);
     resumed_after(&w, &id, before).await;
 
     // The last folder, a read-only one.
@@ -129,7 +132,7 @@ async fn a_folder_stays_through_other_restarts_and_goes_when_unmounted_while_sto
     ] {
         let before = resumes(&w);
         dine(&w, change);
-        assert_eq!(mounts(&w, &id), ["/mnt/share"], "after {change:?}");
+        assert_eq!(mounts(&w, &id), [SHARE], "after {change:?}");
         resumed_after(&w, &id, before).await;
     }
 
