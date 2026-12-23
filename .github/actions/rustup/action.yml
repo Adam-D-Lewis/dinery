@@ -1,5 +1,5 @@
 name: rustup
-description: Build tools, a checksummed rustup and the toolchain rust-toolchain.toml names, restored from the Actions cache when it holds that toolchain
+description: Build tools, a checksummed rustup for the runner's architecture (x86_64 or arm64 Linux) and the toolchain rust-toolchain.toml names, restored from the Actions cache when it holds that toolchain
 inputs:
   cache:
     description: "'false': download the toolchain, never restore or save it (release.yml: a cache a tag's own run saved is not trusted)"
@@ -13,7 +13,12 @@ runs:
         set -euo pipefail
         channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
         [ -n "$channel" ]
-        echo "name=$channel-x86_64-unknown-linux-gnu" >> "$GITHUB_OUTPUT"
+        case "$RUNNER_ARCH" in
+          X64) arch=x86_64 ;;
+          ARM64) arch=aarch64 ;;
+          *) echo "::error::rustup: no rustup-init pinned for runner architecture '$RUNNER_ARCH'"; exit 1 ;;
+        esac
+        echo "name=$channel-$arch-unknown-linux-gnu" >> "$GITHUB_OUTPUT"
     # The toolchain with its components and targets (about 15 s to
     # download and unpack), keyed on the file that names them.
     - id: cache
@@ -28,9 +33,15 @@ runs:
     - shell: bash
       env:
         RUSTUP_VERSION: 1.29.3
-        RUSTUP_SHA256: b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
       run: |
         set -euo pipefail
+        # rustup-init for the runner's architecture. Each sha256 is the one
+        # static.rust-lang.org publishes beside that file
+        # (.../rustup/archive/<version>/<triple>/rustup-init.sha256).
+        case "$RUNNER_ARCH" in
+          X64) arch=x86_64 sha256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55 ;;
+          ARM64) arch=aarch64 sha256=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282 ;;
+        esac
         # GitHub's runner image has these; apt-get (8 s) only on a bare VM.
         missing=
         for c in cc make pkg-config curl clang; do command -v "$c" >/dev/null || missing=1; done
@@ -39,8 +50,8 @@ runs:
           sudo apt-get -o DPkg::Lock::Timeout=600 install -y -q build-essential pkg-config curl clang
         fi
         if ! command -v rustup >/dev/null; then
-          curl -sSfL -o /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
-          echo "${RUSTUP_SHA256}  /tmp/rustup-init" | sha256sum -c -
+          curl -sSfL -o /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/${arch}-unknown-linux-gnu/rustup-init"
+          echo "${sha256}  /tmp/rustup-init" | sha256sum -c -
           chmod +x /tmp/rustup-init
           /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain none
         fi

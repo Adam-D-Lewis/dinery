@@ -241,7 +241,7 @@ If a job fails for a reason outside the code, re-run the failed jobs from the ru
 
 - A newer push to the same branch or pull request cancels the run it supersedes (`concurrency`), so a slow runner never builds up a queue; on `main` the newest commit is the one published.
 - `changes` decides which suites a change needs, with a few API calls: a change under `web/` alone skips the Rust suite, a docs-only change skips both. Changes to `crates/dine-proto`, `crates/dine-web`, `Cargo.lock`, the toolchain or the workflows run both.
-- Linux jobs run on GitHub's hosted `ubuntu-24.04` runner and Mac jobs on `macos-15` (ci's `macos-check` on the Intel `macos-26-intel`, which checks both Mac targets), in this repository and in a fork, so a fork's CI runs with nothing to set up. A fork publishes nothing until it runs `scripts/release-key.sh` for itself.
+- Linux jobs run on GitHub's hosted `ubuntu-24.04` runner (ci's `arm-linux` on `ubuntu-24.04-arm`) and Mac jobs (`macos.yml`, `ios.yml`, `release.yml`, never `ci.yml`) on `macos-15`, in this repository and in a fork, so a fork's CI runs with nothing to set up. A fork publishes nothing until it runs `scripts/release-key.sh` for itself.
 - The `LINUX_RUNNER` repository variable, when set, names the runner label the Linux jobs of `ci`, `chaos`, `pages` and `release` use instead (for example a larger GitHub-hosted runner). `e2e-fresh` and `quickstart` always use a fresh `ubuntu-24.04`. Do not point it at a self-hosted runner while the repository is public: pull requests from forks would run their code on it.
 - Every job has a timeout. npm's download cache and the Cargo caches are kept between runs.
 

@@ -236,37 +236,36 @@ jobs:
           deps-key: ${{ steps.cache.outputs.deps-key }}
           ws-key: ${{ steps.cache.outputs.ws-key }}
 
-  # dine compiles for Macs, Apple silicon and Intel. Nothing else in ci builds it for macOS,
-  # and Linux-only code once reached a release that way (v0.2.0's Mac build failed on
-  # rustix socket flags macOS lacks). A check, not a build: third-party crates come
-  # from the cache (cargo-deps), dine itself is checked every run.
-  macos-check:
+  # dine builds for arm64 (aarch64) Linux and runs there, on GitHub's hosted arm64 Ubuntu
+  # runner. Third-party crates come from the cache (cargo-deps), dine itself is built every
+  # run. No macOS runner here: GitHub cancelled most macos-15 jobs (17 of 24 on 2026-12-23)
+  # after 15 minutes without a runner, which failed main.
+  arm-linux:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    # Intel, not the arm64 macos-15: on 2026-12-23 GitHub cancelled 17 of 24 main runs'
-    # macos-15 jobs after 15 minutes without a runner ("not acquired by Runner of type
-    # hosted"; arm64 capacity constraints). Xcode's toolchain compiles C for either
-    # architecture, so this runner checks the aarch64-apple-darwin target as well as its own.
-    runs-on: macos-26-intel
-    # A cold cache compiles every third-party crate for both targets.
+    runs-on: ubuntu-24.04-arm
+    # A cold cache compiles every third-party crate.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/rustup-macos
-        with:
-          targets: aarch64-apple-darwin
+      - uses: ./.github/actions/rustup
       - id: deps
         uses: ./.github/actions/cargo-deps
         with:
-          name: macos-check
-      - name: Check
-        run: cargo check --locked -p dine --target aarch64-apple-darwin --target x86_64-apple-darwin
+          name: arm-linux
+      - name: Build and run
+        run: |
+          set -euo pipefail
+          cargo build --locked -p dine
+          file target/debug/dine
+          file target/debug/dine | grep -q 'ARM aarch64'
+          target/debug/dine --version
       - if: ${{ !cancelled() }}
         uses: ./.github/actions/cargo-deps
         with:
-          name: macos-check
+          name: arm-linux
           save: "true"
           hit: ${{ steps.deps.outputs.cache-hit }}
 
@@ -528,7 +527,7 @@ jobs:
           scripts/e2e-fresh/store-unpack.test.sh
 
   rust:
-    needs: [changes, fmt, clippy, macos-check, test-build, test-build-bins, test-build-it, test-build-it-deps, test, guest, desktop, scripts]
+    needs: [changes, fmt, clippy, arm-linux, test-build, test-build-bins, test-build-it, test-build-it-deps, test, guest, desktop, scripts]
     if: always() && needs.changes.outputs.rust == 'true'
     runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 15

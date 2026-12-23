@@ -1,5 +1,5 @@
 name: rustup-macos
-description: A checksummed rustup for the macOS runner's architecture (Apple silicon or Intel) and the toolchain rust-toolchain.toml names, restored from the Actions cache when it holds that toolchain
+description: A checksummed rustup on an Apple-silicon macOS runner and the toolchain rust-toolchain.toml names, restored from the Actions cache when it holds that toolchain
 inputs:
   targets:
     description: Extra rustup targets, space separated
@@ -14,19 +14,12 @@ runs:
       shell: bash
       env:
         RUSTUP_VERSION: 1.29.3
+        RUSTUP_SHA256: 63752a1919a3a4793173ec70f8f212621a7ce38ba6a246095984482f4de20f9f
       run: |
         set -euo pipefail
-        # rustup-init for the runner's own architecture. Each sha256 is the one
-        # static.rust-lang.org publishes beside that file
-        # (.../rustup/archive/<version>/<triple>/rustup-init.sha256).
-        case "$RUNNER_ARCH" in
-          ARM64) arch=aarch64 sha256=63752a1919a3a4793173ec70f8f212621a7ce38ba6a246095984482f4de20f9f ;;
-          X64) arch=x86_64 sha256=bc107f1fb0228de7fa32413c89c1b305cea9cd256e94b01150cd054128145429 ;;
-          *) echo "::error::rustup-macos: no rustup-init pinned for runner architecture '$RUNNER_ARCH'"; exit 1 ;;
-        esac
         if ! command -v rustup >/dev/null; then
-          curl -sSfL -o "$RUNNER_TEMP/rustup-init" "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/${arch}-apple-darwin/rustup-init"
-          echo "${sha256}  $RUNNER_TEMP/rustup-init" | shasum -a 256 -c -
+          curl -sSfL -o "$RUNNER_TEMP/rustup-init" "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/aarch64-apple-darwin/rustup-init"
+          echo "${RUSTUP_SHA256}  $RUNNER_TEMP/rustup-init" | shasum -a 256 -c -
           chmod +x "$RUNNER_TEMP/rustup-init"
           "$RUNNER_TEMP/rustup-init" -y --no-modify-path --profile minimal --default-toolchain none
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
@@ -35,7 +28,7 @@ runs:
         channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
         [ -n "$channel" ]
         echo "home=$(rustup show home)" >> "$GITHUB_OUTPUT"
-        echo "name=$channel-$arch-apple-darwin" >> "$GITHUB_OUTPUT"
+        echo "name=$channel-aarch64-apple-darwin" >> "$GITHUB_OUTPUT"
     # The toolchain with its components and targets, keyed on the file that
     # names them and the extra targets, instead of a download every run.
     - if: inputs.cache == 'true'
