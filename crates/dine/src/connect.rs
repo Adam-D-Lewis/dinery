@@ -658,21 +658,25 @@ pub fn place(existing: &[Credential], mut new: Credential, prefix: &str) -> Cred
     if let Some(c) = same {
         return carry(c, new);
     }
-    let taken = |n: &str| existing.iter().any(|c| c.name == n);
-    if taken(&new.name) {
-        let base = new.name.clone();
-        for n in 2.. {
-            let tail = format!("-{n}");
-            let mut head = base.clone();
-            head.truncate(40 - tail.len());
-            let name = format!("{}{tail}", head.trim_end_matches('-'));
-            if !taken(&name) {
-                new.name = name;
-                break;
-            }
-        }
+    if existing.iter().any(|c| c.name == new.name) {
+        new.name = numbered(existing, &new.name);
     }
     new
+}
+
+/// `base` numbered from 2 (`base-2`, `base-3`, ...), the first no
+/// credential among `existing` has, within the vault's 40 characters.
+pub fn numbered(existing: &[Credential], base: &str) -> String {
+    let taken = |n: &str| existing.iter().any(|c| c.name == n);
+    (2..)
+        .map(|n| {
+            let tail = format!("-{n}");
+            let mut head = base.to_owned();
+            head.truncate(40 - tail.len());
+            format!("{}{tail}", head.trim_end_matches('-'))
+        })
+        .find(|n| !taken(n))
+        .expect("a free name")
 }
 
 fn credential(
@@ -706,9 +710,8 @@ fn credential(
             expires: fresh.expires,
             error: None,
             refused: false,
-            github_installation: None,
             renewed: Some(crate::daemon::now()),
-            resource: None,
+            ..Default::default()
         }),
         ..Default::default()
     }

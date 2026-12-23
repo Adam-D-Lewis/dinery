@@ -98,6 +98,7 @@ fn probe(id: &str) -> Option<dine_proto::health::Probe> {
         cols: 0,
         rows: 0,
         activity: false,
+        proofs: false,
     };
     sock.write_all(&TermFrame::Hello(hello).encode()).ok()?;
     sock.write_all(&TermFrame::Probe.encode()).ok()?;

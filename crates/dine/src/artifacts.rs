@@ -312,10 +312,11 @@ impl Store {
         let body = self.part_path(up, 0);
         let media = match u.format {
             Format::Image => Some(check_image(&body, &u.file)?),
+            Format::Pdf => Some(check_pdf(&body, &u.file)?),
             Format::Markdown | Format::Html => None,
         };
         let head = match u.format {
-            Format::Image => String::new(),
+            Format::Image | Format::Pdf => String::new(),
             Format::Markdown | Format::Html => check_text(&body)?,
         };
         for (i, f) in u.files.iter().enumerate() {
@@ -413,8 +414,10 @@ impl Store {
         id: &str,
     ) -> Result<(Artifact, String), String> {
         let a = self.seen(p, users, id)?;
-        if a.format == Format::Image {
-            return Err("this document is an image, which this version of the app cannot show; reload the page".into());
+        match a.format {
+            Format::Image => return Err("this document is an image, which this version of the app cannot show; reload the page".into()),
+            Format::Pdf => return Err("this document is a PDF, which this version of the app cannot show; reload the page".into()),
+            Format::Markdown | Format::Html => {}
         }
         if a.size > MAX_WHOLE as u64 {
             return Err(
@@ -426,7 +429,7 @@ impl Store {
             // Rendered by the app with raw HTML off (web/src/markdown.ts).
             Format::Markdown => body,
             Format::Html => sanitize_html(&body, &a.files),
-            Format::Image => unreachable!("refused above"),
+            Format::Image | Format::Pdf => unreachable!("refused above"),
         };
         Ok((a, body))
     }
@@ -454,7 +457,10 @@ impl Store {
                 let media = Some(a.files[i].media.clone());
                 (self.file_path(id, i), "file".to_owned(), media)
             }
-            (None, Format::Image) => (self.path(id, "body"), "body".to_owned(), a.media.clone()),
+            // A PDF is sent as it was published: the app only saves it.
+            (None, Format::Image | Format::Pdf) => {
+                (self.path(id, "body"), "body".to_owned(), a.media.clone())
+            }
             (None, Format::Markdown) => (self.path(id, "body"), "body".to_owned(), None),
             (None, Format::Html) => {
                 let (path, version) = self.sanitised(&a, offset, version)?;
@@ -622,6 +628,17 @@ impl Store {
         wrote
     }
 
+    /// The addresses of HTML document `a`'s links that the sanitiser
+    /// removes (`removed_links`): said when it is published.
+    pub fn removed_links(&self, a: &Artifact) -> Vec<String> {
+        if a.format != Format::Html {
+            return vec![];
+        }
+        std::fs::read_to_string(self.path(&a.id, "body"))
+            .map(|html| removed_links(&html))
+            .unwrap_or_default()
+    }
+
     /// Up to `CHUNK` bytes from `offset` of an image: one of document
     /// `id`'s files, or (no `path`) an image document itself. A Markdown or
     /// HTML document is answered like a missing one, before its body is
@@ -645,8 +662,8 @@ impl Store {
 /// The files a document says it brings: images, each named once by a clean
 /// path inside its folder (`local_ref`). An image brings none.
 fn files_of(format: Format, decl: &[FileDecl]) -> Result<Vec<File>, String> {
-    if format == Format::Image && !decl.is_empty() {
-        return Err("an image is published on its own, with no files".into());
+    if matches!(format, Format::Image | Format::Pdf) && !decl.is_empty() {
+        return Err("an image or a PDF is published on its own, with no files".into());
     }
     if decl.len() > MAX_FILES {
         return Err(format!("a document brings at most {MAX_FILES} images"));
@@ -690,6 +707,19 @@ fn check_image(path: &Path, name: &str) -> Result<&'static str, String> {
     match looks_like(media, &head) {
         true => Ok(media),
         false => Err(format!("{name} is not the {media} its name says it is")),
+    }
+}
+
+/// `application/pdf` when the file `name`, kept at `path`, starts as a PDF does.
+fn check_pdf(path: &Path, name: &str) -> Result<&'static str, String> {
+    const MEDIA: &str = "application/pdf";
+    let mut head = Vec::with_capacity(8);
+    std::fs::File::open(path)
+        .and_then(|f| f.take(8).read_to_end(&mut head))
+        .map_err(keeping)?;
+    match looks_like(MEDIA, &head) {
+        true => Ok(MEDIA),
+        false => Err(format!("{name} is not the PDF its name says it is")),
     }
 }
 
@@ -771,9 +801,10 @@ fn format_of(file: &str) -> Result<Format, String> {
     match ext.as_deref() {
         Some("md" | "markdown" | "txt") => Ok(Format::Markdown),
         Some("html" | "htm") => Ok(Format::Html),
+        Some("pdf") => Ok(Format::Pdf),
         _ if image_media(file).is_some() => Ok(Format::Image),
         _ => Err(format!(
-            "{file} is not Markdown (.md), HTML (.html) or an image (.png, .jpg, .gif, .webp, .svg); publish one of those"
+            "{file} is not Markdown (.md), HTML (.html), a PDF (.pdf) or an image (.png, .jpg, .gif, .webp, .svg); publish one of those"
         )),
     }
 }
@@ -805,7 +836,7 @@ fn clean_title(t: &str) -> String {
 /// or first `<h1>`.
 fn title_in(format: Format, content: &str) -> Option<String> {
     let t = match format {
-        Format::Image => return None,
+        Format::Image | Format::Pdf => return None,
         Format::Markdown => content.lines().find_map(|l| {
             let h = l.trim_start_matches('#');
             (h.len() < l.len() && l.len() - h.len() <= 6 && h.starts_with(' '))
@@ -866,44 +897,19 @@ pub const FILE_MARK: &str = "https://dine-file.invalid/";
 /// and styles limited to how text is set. An SVG is only ever an image,
 /// which runs no script.
 pub fn sanitize_html(html: &str, files: &[File]) -> String {
-    fn drop_relative(_: &str) -> Option<std::borrow::Cow<'_, str>> {
-        None
-    }
     let files: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
-    let mut b = ammonia::Builder::default();
-    b.rm_tags(["area", "map"])
-        .add_tags(["tfoot"])
-        .add_clean_content_tags([
-            "title", "noscript", "template", "iframe", "object", "svg", "math", "textarea",
-            "select", "head",
-        ])
-        .url_schemes(["http", "https", "mailto", "data"].into())
+    let mut b = policy();
+    b.url_schemes(["http", "https", "mailto", "data"].into())
         // A relative address reaches the filter below, which keeps only an
         // image's that names one of `files`; any other is dropped after it.
         .url_relative(ammonia::UrlRelative::Custom(Box::new(drop_relative)))
-        .link_rel(Some("noopener noreferrer"))
-        .set_tag_attribute_value("a", "target", "_blank")
-        .add_generic_attributes(["style"])
-        .filter_style_properties(
-            [
-                "text-align",
-                "font-weight",
-                "font-style",
-                "text-decoration",
-                "vertical-align",
-                "white-space",
-            ]
-            .into(),
-        )
         .attribute_filter(move |element, attribute, value| {
             let v = value.trim_start().to_ascii_lowercase();
             if v.starts_with(FILE_MARK) {
                 return None;
             }
             let keep = match (element, attribute) {
-                ("a", "href") => ["https:", "http:", "mailto:"]
-                    .iter()
-                    .any(|s| v.starts_with(s)),
+                ("a", "href") => link_kept(value),
                 ("img", "src") => {
                     if let Ref::File(path) = local_ref(value)
                         && files.contains(&path)
@@ -917,6 +923,84 @@ pub fn sanitize_html(html: &str, files: &[File]) -> String {
             keep.then(|| value.into())
         });
     b.clean(html).to_string()
+}
+
+fn drop_relative(_: &str) -> Option<std::borrow::Cow<'_, str>> {
+    None
+}
+
+/// What `sanitize_html` keeps of every document: the tags, the attributes
+/// and the styles, before the addresses are filtered.
+fn policy<'a>() -> ammonia::Builder<'a> {
+    let mut b = ammonia::Builder::default();
+    b.rm_tags(["area", "map"])
+        .add_tags(["tfoot"])
+        .add_clean_content_tags([
+            "title", "noscript", "template", "iframe", "object", "svg", "math", "textarea",
+            "select", "head",
+        ])
+        .link_rel(Some("noopener noreferrer"))
+        .set_tag_attribute_value("a", "target", "_blank")
+        .add_generic_attributes(["style"])
+        .filter_style_properties(
+            [
+                "text-align",
+                "font-weight",
+                "font-style",
+                "text-decoration",
+                "vertical-align",
+                "white-space",
+            ]
+            .into(),
+        );
+    b
+}
+
+/// Whether a link to `href` keeps its address: only a web or mail address
+/// does, never one that runs script, holds a document (`data:`) or names
+/// a file beside the document.
+fn link_kept(href: &str) -> bool {
+    let v = href.trim_start().to_ascii_lowercase();
+    !v.starts_with(FILE_MARK)
+        && ["https:", "http:", "mailto:"]
+            .iter()
+            .any(|s| v.starts_with(s))
+}
+
+/// The longest address `removed_links` names whole.
+const SHOWN_ADDRESS: usize = 60;
+
+/// The addresses of `html`'s links that `sanitize_html` removes, each once,
+/// in the document's order, cut short past `SHOWN_ADDRESS` characters: the
+/// link's text then shows as plain text. The same tags are read as there,
+/// but every address reaches the filter, whatever its scheme.
+pub fn removed_links(html: &str) -> Vec<String> {
+    let lower = html.to_ascii_lowercase();
+    let schemes: std::collections::HashSet<&str> = lower
+        .split(|c: char| !(c.is_ascii_alphanumeric() || "+.-:".contains(c)))
+        .filter_map(|w| w.split_once(':').map(|(s, _)| s))
+        .filter(|s| s.starts_with(|c: char| c.is_ascii_alphabetic()))
+        .collect();
+    let found = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let noted = found.clone();
+    let mut b = policy();
+    b.url_schemes(schemes)
+        .url_relative(ammonia::UrlRelative::PassThrough)
+        .attribute_filter(move |element, attribute, value| {
+            if (element, attribute) == ("a", "href") && !link_kept(value) {
+                let mut shown: String = value.trim().chars().take(SHOWN_ADDRESS).collect();
+                if value.trim().chars().count() > SHOWN_ADDRESS {
+                    shown.push_str("...");
+                }
+                let mut found = noted.lock().unwrap();
+                if !found.contains(&shown) {
+                    found.push(shown);
+                }
+            }
+            Some(value.into())
+        });
+    let _ = b.clean(html);
+    std::mem::take(&mut *found.lock().unwrap())
 }
 
 /// A file's path as the path of an address: every byte but letters,

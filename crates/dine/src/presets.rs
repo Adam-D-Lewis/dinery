@@ -21,6 +21,10 @@ pub struct Preset {
     /// The `CREDENTIALS` preset it signs in with.
     pub credential: Option<&'static str>,
     pub status: StatusMethod,
+    /// How dine knows it took a message dine typed in.
+    pub proof: Proof,
+    /// What shows it takes typed input.
+    pub input: Input,
     /// Where its final answer is read from. `None`: it keeps no record dine
     /// reads, so a scheduled run keeps the end of its terminal instead.
     pub answer: Option<AnswerSource>,
@@ -59,6 +63,77 @@ pub enum Prompt {
     Last,
     /// No verified way to start it with a prompt: it starts without one.
     Unsupported,
+}
+
+/// How dine knows an agent took a message it typed in.
+#[derive(Debug, Clone, Copy)]
+pub enum Proof {
+    /// Its prompt-submit hook hands dine-guest the prompt it took, which
+    /// the session tells dined (`dine_proto::Took`): a message is read
+    /// only once the agent submitted its text after it was typed in, and
+    /// typed in again until then (`messages::next`). `seen` says whether
+    /// the hook sees a text at all: a command to the program itself never
+    /// reaches it, so such a message has the `Turn` sign, typed in once.
+    Prompt { seen: fn(&str) -> bool },
+    /// No hook of it gets the prompt: a turn starting after the typing, or
+    /// one under way ending, is the strongest sign there is
+    /// (`messages::mark_read`), and a message is typed in once.
+    Turn,
+}
+
+/// What shows an agent takes typed input.
+#[derive(Debug, Clone, Copy)]
+pub enum Input {
+    /// Its status: idle, or waiting for its person.
+    Status,
+    /// Its status, and its screen, by this reading of it: its empty input
+    /// box before a message is typed in, and the message in that box before
+    /// Enter. A program resuming a conversation can show a dialog instead,
+    /// which would drop the paste and take Enter as its answer.
+    Box(fn(&str) -> Option<InputBox>),
+}
+
+/// An input box on an agent's screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputBox {
+    Empty,
+    /// Text, its first line shown.
+    Holds(String),
+}
+
+/// Whether Claude Code's UserPromptSubmit hook sees `text` typed in. In
+/// 2.1.324 a slash command (`/compact`, `/cost`) and a shell command
+/// (`!ls`) run without it.
+pub fn claude_hook_sees(text: &str) -> bool {
+    !matches!(text.trim_start().chars().next(), Some('/' | '!'))
+}
+
+/// Claude Code's input box, as 2.1.324 draws it at the bottom of its screen:
+/// a rule, a line that starts with "❯" (alone when empty, "❯" and a no-break
+/// space before what is typed, a paste of several lines as one line
+/// "[Pasted text #1 +44 lines]"), any further typed lines, then a rule.
+/// Its dialogs (a permission prompt, "Resume this conversation?") put "❯"
+/// before a numbered option, never between two rules. With prompts queued
+/// mid-turn an empty box shows the hint "Press up to edit queued
+/// messages". `None`: no box shows.
+pub fn claude_box(screen: &str) -> Option<InputBox> {
+    let lines: Vec<&str> = screen.lines().collect();
+    let rule = |l: &str| {
+        let t = l.trim();
+        t.chars().count() >= 20 && t.chars().all(|c| c == '─')
+    };
+    let bottom = lines.iter().rposition(|l| rule(l))?;
+    let top = lines[..bottom].iter().rposition(|l| l.starts_with('❯'))?;
+    if top == 0 || !rule(lines[top - 1]) || lines[top + 1..bottom].iter().any(|l| rule(l)) {
+        return None;
+    }
+    let first = lines[top]['❯'.len_utf8()..].trim();
+    let more = lines[top + 1..bottom].iter().any(|l| !l.trim().is_empty());
+    let hint = first == "Press up to edit queued messages";
+    Some(match (first.is_empty() || hint) && !more {
+        true => InputBox::Empty,
+        false => InputBox::Holds(first.to_owned()),
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -482,7 +557,9 @@ fi
 if [ $# -gt 0 ]; then exec claude --permission-mode auto --session-id "$id" -- "$@"; fi
 exec claude --permission-mode auto --session-id "$id""#;
 
-/// Claude Code hooks report status to the session through dine-guest.
+/// Claude Code hooks report status to the session through dine-guest, and
+/// UserPromptSubmit the prompt it took (`Proof::Prompt`); an older
+/// dine-guest without `claude-prompt` still reports working.
 /// Managed settings live in /etc, so the agent user cannot remove them.
 /// The image pins Claude Code, so it never updates itself.
 /// The bypass-permissions warning is already accepted: the sandbox is
@@ -508,7 +585,7 @@ const CLAUDE_MANAGED_SETTINGS: &str = r#"{
   "permissions": {"additionalDirectories": ["/"], "allow": ["Read(//**)", "Edit(//**)"]},
   "env": {"DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1"},
   "hooks": {
-    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "dine-guest hook working"}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "dine-guest hook claude-prompt || dine-guest hook working"}]}],
     "PreToolUse": [{"hooks": [{"type": "command", "command": "dine-guest hook working"}]}],
     "Notification": [{"hooks": [{"type": "command", "command": "dine-guest hook claude-notification"}]}],
     "Stop": [{"hooks": [{"type": "command", "command": "dine-guest hook idle"}]}]
@@ -756,6 +833,10 @@ pub const PRESETS: &[Preset] = &[
         },
         credential: Some("claude"),
         status: StatusMethod::Hooks,
+        proof: Proof::Prompt {
+            seen: claude_hook_sees,
+        },
+        input: Input::Box(claude_box),
         answer: Some(AnswerSource::Claude),
         files: &[
             File {
@@ -820,6 +901,8 @@ pub const PRESETS: &[Preset] = &[
         },
         credential: Some("openai"),
         status: StatusMethod::Activity,
+        proof: Proof::Turn,
+        input: Input::Status,
         answer: Some(AnswerSource::Codex),
         files: &[File {
             place: Place::Home,
@@ -855,6 +938,8 @@ pub const PRESETS: &[Preset] = &[
         },
         credential: Some("anthropic"),
         status: StatusMethod::Hooks,
+        proof: Proof::Turn,
+        input: Input::Status,
         answer: Some(AnswerSource::Pi),
         files: PI_FILES,
         browser: true,
@@ -888,6 +973,8 @@ pub const PRESETS: &[Preset] = &[
         },
         credential: Some("gemini"),
         status: StatusMethod::Hooks,
+        proof: Proof::Turn,
+        input: Input::Status,
         answer: None,
         files: &[File {
             place: Place::Home,
@@ -930,6 +1017,8 @@ pub const PRESETS: &[Preset] = &[
         },
         credential: Some("anthropic"),
         status: StatusMethod::Activity,
+        proof: Proof::Turn,
+        input: Input::Status,
         answer: None,
         files: &[File {
             place: Place::Home,
@@ -976,6 +1065,8 @@ pub const PRESETS: &[Preset] = &[
         },
         credential: Some("anthropic"),
         status: StatusMethod::Activity,
+        proof: Proof::Turn,
+        input: Input::Status,
         answer: None,
         files: &[],
         browser: false,
@@ -1022,6 +1113,8 @@ pub const PRESETS: &[Preset] = &[
         },
         credential: Some("gemini"),
         status: StatusMethod::Hooks,
+        proof: Proof::Turn,
+        input: Input::Status,
         answer: None,
         files: &[
             File {
@@ -1099,6 +1192,8 @@ pub const PRESETS: &[Preset] = &[
         },
         credential: Some("cursor"),
         status: StatusMethod::Hooks,
+        proof: Proof::Turn,
+        input: Input::Status,
         answer: None,
         files: &[
             File {
@@ -1143,6 +1238,8 @@ pub const PRESETS: &[Preset] = &[
         },
         credential: Some("amp"),
         status: StatusMethod::Activity,
+        proof: Proof::Turn,
+        input: Input::Status,
         answer: None,
         files: &[File {
             place: Place::Home,
@@ -1188,6 +1285,8 @@ pub const PRESETS: &[Preset] = &[
         },
         credential: Some("copilot"),
         status: StatusMethod::Hooks,
+        proof: Proof::Turn,
+        input: Input::Status,
         answer: None,
         files: &[
             File {
@@ -1231,6 +1330,8 @@ pub const PRESETS: &[Preset] = &[
         },
         credential: None,
         status: StatusMethod::Hooks,
+        proof: Proof::Turn,
+        input: Input::Status,
         answer: None,
         files: &[File {
             place: Place::Home,
@@ -1282,6 +1383,8 @@ pub const PRESETS: &[Preset] = &[
         },
         credential: None,
         status: StatusMethod::Hooks,
+        proof: Proof::Turn,
+        input: Input::Status,
         answer: None,
         files: &[
             File {
@@ -1512,4 +1615,83 @@ pub fn infos() -> Vec<PresetInfo> {
         not_ready: None,
     });
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The ends of Claude Code 2.1.324's screens, as its session's screen
+    /// gave them (`dine-guest session screen`), in a sandbox.
+    const RULE: &str =
+        "────────────────────────────────────────────────────────────────────────────────";
+
+    fn screen(lines: &[&str]) -> String {
+        lines.join("\n")
+    }
+
+    #[test]
+    fn claude_codes_prompt_hook_never_sees_its_own_commands() {
+        assert!(claude_hook_sees("fix the build\nthen push"));
+        assert!(claude_hook_sees("#remember this"));
+        for command in ["/compact", "  /cost", "!echo hi"] {
+            assert!(!claude_hook_sees(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn claude_codes_input_box_is_read_from_its_screen() {
+        let idle = screen(&[
+            "● Done.",
+            "                                                              ● high · /effort",
+            RULE,
+            "❯",
+            RULE,
+            "  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents",
+        ]);
+        assert_eq!(claude_box(&idle), Some(InputBox::Empty));
+        let typed = idle.replace("❯\n", "❯\u{a0}one line text\n");
+        assert_eq!(
+            claude_box(&typed),
+            Some(InputBox::Holds("one line text".into()))
+        );
+        let pasted = idle.replace("❯\n", "❯\u{a0}[Pasted text #1 +44 lines]\n");
+        assert_eq!(
+            claude_box(&pasted),
+            Some(InputBox::Holds("[Pasted text #1 +44 lines]".into()))
+        );
+        // Mid-turn with a prompt queued, an empty box shows a hint.
+        let queued = idle.replace("❯\n", "❯\u{a0}Press up to edit queued messages\n");
+        assert_eq!(claude_box(&queued), Some(InputBox::Empty));
+        let lines = screen(&[
+            RULE,
+            "❯\u{a0}multi",
+            "  line",
+            "  text",
+            RULE,
+            "  ⏵⏵ auto mode on (shift+tab to cycle)",
+        ]);
+        assert_eq!(claude_box(&lines), Some(InputBox::Holds("multi".into())));
+        // Starting: nothing drawn yet; a dialog in place of the box.
+        assert_eq!(claude_box(""), None);
+        let dialog = screen(&[
+            "● Done.",
+            RULE,
+            " Resume this conversation?",
+            " This conversation has been inactive for 1 day and is 180k tokens long.",
+            " ❯ 1. Resume",
+            "   2. Start a new conversation",
+        ]);
+        assert_eq!(claude_box(&dialog), None);
+        let permission = screen(&[
+            RULE,
+            " Bash command",
+            "   sleep 600",
+            " Do you want to proceed?",
+            "❯ 1. Yes",
+            "  2. No",
+            RULE,
+        ]);
+        assert_eq!(claude_box(&permission), None);
+    }
 }

@@ -726,7 +726,8 @@ impl Instance {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
-        conf.apply(&mut cmd, vec![(theirs, SOCKET_FD)]);
+        conf.apply(&mut cmd, vec![(theirs, SOCKET_FD)])
+            .map_err(|e| format!("no socket for the plug-in: {e}"))?;
         // The child's end lives on in the Command's closure, which the
         // spawner drops: the plug-in's exit then closes the socket.
         let mut child = crate::confine::spawn(cmd)
@@ -1391,6 +1392,10 @@ impl Ctl {
             });
             let (n, flags, fds) = match r {
                 Ok(Ok(v)) => v,
+                // How the kernel says the plug-in closed its socket with a
+                // message from dined still unread (it was killed or crashed
+                // while busy): as much an end as end of file is.
+                Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionReset => return Ok(None),
                 Ok(Err(e)) => return Err(e.to_string()),
                 Err(_would_block) => continue,
             };
@@ -1413,6 +1418,31 @@ impl Ctl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A plug-in that ends with a message from dined still unread (killed
+    /// while busy) closed its socket, though the kernel tells dined so as
+    /// a reset, not an end of file. Before, dined took that reset for a
+    /// broken protocol, and a plug-in it reported so is never started again.
+    #[tokio::test]
+    async fn a_plugin_that_ends_with_a_message_unread_closed_its_socket() {
+        let (ours, theirs) = rustix::net::socketpair(
+            rustix::net::AddressFamily::UNIX,
+            rustix::net::SocketType::SEQPACKET,
+            SOCK_CLOEXEC,
+            None,
+        )
+        .unwrap();
+        rustix::io::ioctl_fionbio(&ours, true).unwrap();
+        let ctl = Ctl::new(ours).unwrap();
+        let hello = ToPlugin::Hello {
+            versions: vec![1],
+            capabilities: Vec::new(),
+        };
+        ctl.send(&hello, None).await.unwrap();
+        drop(theirs);
+        let r = ctl.recv().await;
+        assert!(matches!(r, Ok(None)), "{r:?}");
+    }
 
     fn g(credential: &str, port: Option<u16>) -> Grant {
         Grant {

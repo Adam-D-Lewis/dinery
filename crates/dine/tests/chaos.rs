@@ -784,3 +784,82 @@ async fn a_network_rule_changed_across_a_dined_crash() {
     status_truthful(&mut sc, &w, &id).await;
     no_403(&mut sc, &w, &id, true);
 }
+
+/// What dined shows is already saved, so a client never learns of a change
+/// that a dined killed a moment later forgets. The test holds a save of
+/// the sandbox's file mid-write (the temporary file `fsutil::write_private`
+/// writes is made a pipe whose buffer is full) and asks dined meanwhile.
+/// Before, a change was shown first and written after: a sandbox shown
+/// paused for memory came back running after dined was killed in between.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn dined_shows_a_change_only_once_it_is_saved() {
+    let (mut w, id) = up(Vec::new()).await;
+    let ws = id.workspace.clone();
+    let tmp = w.d.home.join(format!("data/workspaces/.{ws}.json.tmp"));
+    let held = full_pipe(&tmp);
+    let stop = w.d.request(Request::Stop {
+        workspace: ws.clone(),
+    });
+    let saving = async {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !opened_by(w.d.pid(), &tmp) {
+            assert!(Instant::now() < deadline, "never saved\n{}", w.d.log());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::select! {
+        r = stop => panic!("stopped with its save held: {r:?}"),
+        () = saving => {}
+    }
+    let shown = w.d.agent(&id).await.0.state;
+    let saved: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(w.d.home.join(format!("data/workspaces/{ws}.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(shown).unwrap(),
+        saved["state"],
+        "shown before it was saved"
+    );
+    w.d.crash_and_restart_after(|_| std::fs::remove_file(&tmp).unwrap());
+    drop(held);
+    w.wait_running(&id).await;
+}
+
+/// A pipe at `path` that nobody reads, its buffer full: a write to it
+/// waits for as long as the returned end stays open.
+#[cfg(target_os = "linux")]
+fn full_pipe(path: &std::path::Path) -> std::fs::File {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let ok = std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    // Read and write: opening it waits for no other end.
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .unwrap();
+    loop {
+        match f.write(&[0]) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return f,
+            Err(e) => panic!("{e}"),
+        }
+    }
+}
+
+/// Whether process `pid` has `path` open.
+#[cfg(target_os = "linux")]
+fn opened_by(pid: u32, path: &std::path::Path) -> bool {
+    std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|p| p == path))
+}

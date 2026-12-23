@@ -135,7 +135,7 @@ const githubInstallation = (account: string): CredInfo => {
 		hosts: ["api.github.com", "github.com"],
 		added: now - 9 * 86400,
 		oauth: { scopes: [], expires: now + 38 * 60, renewed: now - 12 * 60 },
-		connection: { provider: "github", account, label: `GitHub · ${account}`, access: "The repositories the app is installed on: code, pull requests, issues", scopes: [], capabilities: [], needs_reconnect: false },
+		connection: { provider: "github", account, label: `GitHub · ${account}`, access: "The repositories the app is installed on: code, pull requests, issues. Cannot change workflow files.", scopes: [], capabilities: [], needs_reconnect: false },
 	};
 };
 const demoGithubApp = { slug: "dine-example", name: "dine example", owner: "alice", html_url: "https://github.com/apps/dine-example", install_url: "https://github.com/apps/dine-example/installations/new" };

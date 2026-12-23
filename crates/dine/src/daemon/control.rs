@@ -986,6 +986,7 @@ pub(super) fn for_control_plane(r: &Request) -> bool {
             | AwsTemplateSet { .. }
             | TokenConnect { .. }
             | ConnectionRename { .. }
+            | GithubLimits { .. }
             | ProfileGet
             | ProfileUpdate { .. }
             | ProfileBlob { .. }

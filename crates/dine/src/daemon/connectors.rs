@@ -629,7 +629,11 @@ impl Daemon {
         Ok(Response::Ok)
     }
 
-    fn visible_connection(&self, name: &str, p: &Principal) -> anyhow::Result<Credential> {
+    pub(super) fn visible_connection(
+        &self,
+        name: &str,
+        p: &Principal,
+    ) -> anyhow::Result<Credential> {
         let missing = || anyhow::anyhow!("no connection named {name}");
         if !self.scope_of(p).sees(name) {
             return Err(missing());
@@ -648,6 +652,18 @@ impl Daemon {
         let (Some(conn), Some(o)) = (&c.connection, &c.oauth) else {
             return Ok(());
         };
+        // A GitHub App connection has no refresh token: its token, which
+        // would work for up to an hour more, is revoked. GitHub not
+        // answering keeps nothing: the app's key, not the token, makes more.
+        if o.github_installation.is_some() {
+            if let Err(e) = crate::github_app::revoke(&self.oauth_http, &c.value).await {
+                tracing::warn!(
+                    "revoking {}'s token: {e:#}; it expires within the hour",
+                    c.name
+                );
+            }
+            return Ok(());
+        }
         // OpenAI's sign-in server, a stand-in's in tests.
         if conn.provider == "chatgpt" {
             return crate::codex::revoke(&self.oauth_http, &o.client_id, &o.refresh_token)
@@ -712,10 +728,7 @@ pub(super) fn connection_info(c: &Credential) -> Option<ConnectionInfo> {
             expires: conn.expires,
         });
     }
-    if c.oauth
-        .as_ref()
-        .is_some_and(|o| o.github_installation.is_some())
-    {
+    if let Some(o) = c.oauth.as_ref().filter(|o| o.github_installation.is_some()) {
         return Some(ConnectionInfo {
             provider: "github".into(),
             account: conn.account.clone(),
@@ -724,11 +737,11 @@ pub(super) fn connection_info(c: &Credential) -> Option<ConnectionInfo> {
                 None => format!("GitHub · {}", conn.account),
             },
             named: conn.label.clone(),
-            access: crate::github_app::ACCESS.into(),
+            access: crate::github_app::access(o),
             avatar: conn.avatar.clone(),
             scopes: Vec::new(),
             capabilities: Vec::new(),
-            needs_reconnect: c.oauth.as_ref().is_some_and(|o| o.refused),
+            needs_reconnect: o.refused,
             accounts: Vec::new(),
             zones: Vec::new(),
             expires: None,

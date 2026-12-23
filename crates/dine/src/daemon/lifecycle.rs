@@ -557,13 +557,16 @@ impl Daemon {
             // Checked and counted under one lock, so two new sandboxes never
             // both take the last room.
             let disk = self.machine_disk();
+            // Its slot before the lock on every workspace, as `update` takes them.
+            let slot = self.saves.fresh_slot(&id);
+            let mut written = slot.lock().unwrap();
             let mut all = self.workspaces.lock().unwrap();
             // A Sprite takes neither from this machine.
             if w.place.is_here() {
                 self.admit(&all, &id, w.policy.memory_mib)?;
                 self.admit_disk(disk.as_ref(), &all)?;
             }
-            self.persist_new(&w)?;
+            self.save_as(&mut written, &w, self.saves.number())?;
             all.insert(id.clone(), w);
         }
         self.changed();
@@ -626,14 +629,7 @@ impl Daemon {
                     }
                 })
                 .ok_or_else(|| anyhow::anyhow!("no workspace {id}"))?;
-            msb.create_from_base(
-                &name,
-                &w.policy,
-                self.credential_hosts(&w)?,
-                &self.machine_settings().lan_hosts,
-                self.net_audit(&w)?,
-            )
-            .await?;
+            self.create_vm(&msb, &w).await?;
             // Its address at the egress proxy is in the record now: every
             // msb call from here on carries what msb needs for it.
             let w = self.require(id)?;
@@ -648,14 +644,7 @@ impl Daemon {
                 tracing::error!("{id}: made again without the network audit: {e:#}");
                 msb.remove(&name).await?;
                 let w = self.require(id)?;
-                msb.create_from_base(
-                    &name,
-                    &w.policy,
-                    self.credential_hosts(&w)?,
-                    &self.machine_settings().lan_hosts,
-                    self.net_audit(&w)?,
-                )
-                .await?;
+                self.create_vm(&msb, &w).await?;
                 let w = self.require(id)?;
                 let msb = self.msb_for(&w)?;
                 self.boot(&msb, &w, Fresh::New).await?;
@@ -1031,22 +1020,13 @@ impl Daemon {
     /// it. The check and the mark happen under one lock, so two sandboxes
     /// starting at once never both take the last room.
     fn admit_boot(&self, id: &WorkspaceId, detail: &str) -> anyhow::Result<()> {
-        let mut all = self.workspaces.lock().unwrap();
-        let memory = all.get(id).map(|w| w.policy.memory_mib);
-        let Some(memory) = memory else {
-            anyhow::bail!("no workspace {id}");
-        };
-        self.admit(&all, id, memory)?;
-        self.unadmitted.lock().unwrap().remove(id);
-        let w = all.get_mut(id).expect("checked above");
-        w.state = SandboxState::Restarting;
-        w.detail = Some(detail.to_owned());
-        if let Err(e) = self.persist(w, self.saves.number()) {
-            tracing::error!("saving {id}: {e}");
-        }
-        drop(all);
-        self.changed();
-        Ok(())
+        self.update_checked(id, |all, w| {
+            self.admit(all, id, w.policy.memory_mib)?;
+            self.unadmitted.lock().unwrap().remove(id);
+            w.state = SandboxState::Restarting;
+            w.detail = Some(detail.to_owned());
+            Ok(())
+        })
     }
 
     /// Takes over a sandbox whose VM kept running while dined was gone. Its

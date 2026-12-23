@@ -26,6 +26,7 @@ import { isJumpKey, mayTakeFocus } from "./terminal-focus";
 import { attachTouchScroll } from "./touch-scroll";
 import { attachTermTouch, type SelBox, type TermTouch } from "./term-touch-view";
 import { linkTarget } from "./term-links";
+import { goTo } from "./link";
 import { desktop } from "./shell";
 import { claiming, SharedSize, type Grid } from "./shared-size";
 import { act, LifecycleItems, openShell, ShellItem, shellBlocker, StartButton } from "./lifecycle-menu";
@@ -324,12 +325,13 @@ export function TerminalView({ dine, row, onBack, onSettings, onBrowser, onChang
 	/** Where a touch selection sits, for its Copy toolbar. */
 	const [selBox, setSelBox] = useState<SelBox | null>(null);
 	const touchSel = useRef<TermTouch | null>(null);
-	/** Opens a link from the terminal: the sandbox's own server (localhost) as its preview, any other web address in the
-	 * browser (Safari, from the iPhone app). */
+	/** Opens a link from the terminal: a published document's page in the app, the sandbox's own server (localhost) as
+	 * its preview, any other web address in the browser (Safari, from the iPhone app). */
 	const openLink = useRef((_url: string) => {});
 	openLink.current = (url: string) => {
-		const to = linkTarget(url);
+		const to = linkTarget(url, location.origin);
 		if (!to) return;
+		if (to.kind === "artifact") return goTo({ name: "artifact", id: to.id });
 		if (to.kind === "preview") return openPortPage(dine, row, to.port, (why) => toast(why, "bad"));
 		if (desktop) return void desktop.openExternal(to.url).catch(() => toast(`Could not open ${to.url}`, "bad"));
 		if (!window.open(to.url, "_blank", "noopener,noreferrer")) toast("The browser blocked the new tab. Allow pop-ups for this app.", "bad");

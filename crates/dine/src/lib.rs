@@ -79,6 +79,7 @@ pub mod oci;
 pub mod oidc_issuer;
 pub mod open;
 pub mod orchestrate;
+pub mod own_image;
 pub mod paired;
 pub mod pairing;
 pub mod paths;

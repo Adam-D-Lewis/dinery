@@ -155,3 +155,44 @@ async fn the_cloud_clis_are_baked_and_need_no_pager() {
     let az = t.run("az version 2>&1").await;
     assert!(az.contains("2.93.0"), "{az}");
 }
+
+/// A setup script's tool is in every new sandbox but a bare one, and a
+/// failing script leaves new sandboxes on the image that worked
+/// (docs/setup-script.md).
+#[tokio::test]
+#[ignore = "boots real sandboxes: run scripts/e2e.sh"]
+async fn a_setup_scripts_tool_is_in_new_sandboxes_but_not_bare_ones() {
+    let d = Dine::start();
+    let dir = common::TempDir::new("dine-e2e-setup");
+    let set = |script: &str| {
+        let f = dir.join("setup.sh");
+        std::fs::write(&f, script).unwrap();
+        d.run(
+            &["machine", "set", "--setup-script", f.to_str().unwrap()],
+            "",
+        )
+    };
+    let good = set(
+        "printf '#!/bin/sh\\necho from-the-setup-script\\n' > /usr/local/bin/hello-setup\nchmod 755 /usr/local/bin/hello-setup\n",
+    );
+    assert!(good.status.success(), "{good:?}\n{}", d.log());
+    let bad = set("echo 'E: Unable to locate package nosuch' >&2\nexit 100\n");
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("Unable to locate package nosuch"));
+
+    let agent = d.new_agent(&["--agent", SHELL]);
+    d.wait_started(&agent).await;
+    let mut t = d.attach(&agent).await;
+    t.until("ready").await;
+    assert!(t.run("hello-setup").await.contains("from-the-setup-script"));
+    drop(t);
+    let bare = d.new_agent(&["--agent", SHELL, "--bare"]);
+    d.wait_started(&bare).await;
+    let mut t = d.attach(&bare).await;
+    t.until("ready").await;
+    assert!(
+        t.run("command -v hello-setup || echo none")
+            .await
+            .contains("none")
+    );
+}

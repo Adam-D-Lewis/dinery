@@ -407,6 +407,32 @@ pub struct AgentMessage {
     /// into a permission prompt or question (docs/design/orchestrator.md).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub idle_only: bool,
+    /// Read only once its agent's session tells that the program submitted
+    /// it (`Took`), and typed in again until then: its agent's prompt hook
+    /// reports what it took. Otherwise read once a turn starts after it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub proof: bool,
+    /// Each time it was typed in, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attempts: Vec<Attempt>,
+}
+
+/// One typing of a message into its agent's terminal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attempt {
+    /// Told to the session before the typing (`term::TermFrame::Expect`).
+    pub id: String,
+    /// `prompt_hash` of the text typed in.
+    pub hash: String,
+    pub at_ms: u64,
+    /// What a pause ended, told with it (`pause::told_of_ended`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub told: Vec<String>,
+    /// Enter went after it. One without may have left its text in the
+    /// agent's input box (dined stopped mid-typing, or the text never
+    /// showed there).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub entered: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1437,6 +1463,18 @@ pub enum Request {
     /// from then on; answered with the settings as kept.
     MachineSettingsSet {
         settings: MachineSettings,
+    },
+    /// This machine's setup script and its image (`SetupScript`). The
+    /// owner at the machine only.
+    SetupScriptGet,
+    /// Sets (or with `None` removes) the script dine runs as root in a copy
+    /// of the base image to make this machine's own image, which new
+    /// sandboxes start from once it is built. Answered at once with
+    /// `SetupScript`; the image builds in the background. The owner at the
+    /// machine only: it runs as root in every new sandbox's image.
+    SetupScriptSet {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        script: Option<String>,
     },
     /// How this machine updates itself, and how its last updates went.
     UpdateStatus,
@@ -2535,6 +2573,24 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         tags: Vec<String>,
     },
+    /// Limits what the tokens of GitHub App connection `credential` may
+    /// do: only `repositories` of its installation (names, or owner/name
+    /// with the installation's account; none: all of them), and change
+    /// workflow files only with `workflows`. dined mints a token with the
+    /// new limits first, so limits GitHub refuses change nothing, then
+    /// revokes the old token. `copy` (a name) leaves the connection as it
+    /// is and makes a second one on the same installation with these
+    /// limits, to grant only the sandboxes that need them. Replies
+    /// `Connected`.
+    GithubLimits {
+        credential: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        repositories: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        workflows: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        copy: Option<String>,
+    },
     /// Names a connection (a credential id) as its person likes; `None`
     /// goes back to the provider's words. Its id does not change. Replies `Ok`.
     ConnectionRename {
@@ -2915,6 +2971,48 @@ pub struct MachineSettings {
     pub networks: Vec<MachineNetwork>,
 }
 
+/// A machine's setup script and the image it makes (`Request::SetupScriptSet`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupScript {
+    /// The SHA-256 of the script set, hex; `None` when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// The image new sandboxes start from: this machine's own (a snapshot
+    /// name), or `None` for the plain base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// The base snapshot that image was built on: an older base than this
+    /// build's while the image for the new one builds, or after it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_base: Option<String>,
+    /// The image the script set makes, built or not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wanted: Option<String>,
+    /// That image is being built now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub building: bool,
+    /// The last build that failed, when it is of the image wanted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<SetupFailure>,
+}
+
+impl SetupScript {
+    /// The image wanted is the one new sandboxes start from.
+    pub fn current(&self) -> bool {
+        self.wanted.is_some() && self.wanted == self.image
+    }
+}
+
+/// A build of the setup script's image that failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupFailure {
+    pub image: String,
+    pub at_ms: u64,
+    /// Why, and the end of what the script printed (control characters
+    /// removed).
+    pub output: String,
+}
+
 /// How a machine is joined to one of its private networks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -3053,6 +3151,9 @@ pub enum Response {
     },
     MachineSettings {
         settings: MachineSettings,
+    },
+    SetupScript {
+        status: SetupScript,
     },
     Update {
         status: Box<update::UpdateStatus>,
@@ -3430,6 +3531,10 @@ pub enum Response {
     ArtifactPublished {
         artifact: artifacts::Artifact,
         url: String,
+        /// The addresses of its links the sanitiser removes (an HTML
+        /// document's), each shown as plain text: said so the agent can fix them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        removed_links: Vec<String>,
     },
     Checkpoints {
         checkpoints: Vec<CheckpointInfo>,
@@ -4010,6 +4115,37 @@ pub struct AttachHello {
     /// A watcher that also wants `Activity` frames.
     #[serde(default)]
     pub activity: bool,
+    /// Wants to hear which prompts the program submitted: `Proofs` first,
+    /// then, as a watcher, each `Took` (`term::TermFrame`).
+    #[serde(default)]
+    pub proofs: bool,
+}
+
+/// A prompt an agent's program submitted, as its session tells it: its
+/// `prompt_hash`, and the ids of the attempts typed in before it (the last
+/// few). A message dine typed in is taken when one names its attempt and
+/// has its hash; a prompt from before the attempt never does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Took {
+    pub hash: String,
+    #[serde(default)]
+    pub attempts: Vec<String>,
+}
+
+/// What dine compares to know an agent submitted the text it typed in:
+/// SHA-256 of the text without whitespace or control characters, in hex.
+/// Agents hand their hooks the prompt trimmed, with their own line ends,
+/// tabs turned into spaces and control characters dropped; the words stay.
+pub fn prompt_hash(text: &str) -> String {
+    use sha2::Digest;
+    let kept: String = text
+        .chars()
+        .filter(|c| !c.is_whitespace() && !c.is_control())
+        .collect();
+    sha2::Sha256::digest(kept.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// A DNS name with at least two labels, optionally `*.` in front.

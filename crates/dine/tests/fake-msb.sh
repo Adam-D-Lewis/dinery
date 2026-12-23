@@ -16,6 +16,12 @@
 # starts or `modify --restart` restarts it. One line per secret,
 # "S<tab>name<tab>options<tab>hosts", and per variable, "E<tab>key<tab>value".
 #
+# A VM's host folders are vms/<name>/mounts, one "-v" guest side per line
+# (/mnt/data or /mnt/data:ro). As in msb 0.7.15, a snapshot of its disk
+# records their guest paths (snapshot-mounts/<group>:<member>), and a
+# restore from it refuses unless each one is mounted again, or the restore
+# passes --allow-missing-resources.
+#
 # What a running VM swaps each placeholder for is vms/<name>/values, one
 # "name<tab>value" per secret, as msb's proxy holds them: read from msb's
 # environment when the VM boots, and for a running VM changed only by a live
@@ -27,6 +33,18 @@ event() { echo "$*" >>"$D/events"; }
 # A VM's processes end with it: its services keeper too.
 end_keeper() {
 	[ -f "$1/fs/run/dine/services.pid" ] && kill "$(cat "$1/fs/run/dine/services.pid")" 2>/dev/null
+	return 0
+}
+# A VM's real session servers (real-sessions) end with it, and what
+# they kept in its /run goes, as a stopped VM's /run does; what they kept
+# in its home stays.
+end_real() {
+	for p in "$1/fs/run/dine/"*.server; do
+		[ -f "$p" ] || continue
+		kill "$(cat "$p")" 2>/dev/null
+		s=${p%.server}
+		rm -f "$p" "$s.sock" "$s.took"
+	done
 	return 0
 }
 # One byte, and one terminal frame of a type and a short text payload.
@@ -125,24 +143,50 @@ snapshot)
 			esac
 			shift
 		done
-		mkdir -p "$D/snapshots" && rm -rf "$D/snapshots/$group:$member" &&
+		# As msb: never over a snapshot of the same name.
+		if [ -d "$D/snapshots/$group:$member" ]; then
+			echo "error: snapshot $group:$member already exists" >&2
+			exit 1
+		fi
+		mkdir -p "$D/snapshots" "$D/snapshot-mounts" &&
 			cp -a "$D/vms/$sandbox/fs" "$D/snapshots/$group:$member" || exit 1
+		sed 's/:ro$//' "$D/vms/$sandbox/mounts" >"$D/snapshot-mounts/$group:$member" 2>/dev/null
 		;;
-	rm) rm -rf "${D:?}/snapshots/$2" ;;
+	rm) rm -rf "${D:?}/snapshots/$2" "$D/snapshot-mounts/$2" ;;
+	# The base is always there (it is built elsewhere); any other
+	# snapshot once made here.
+	inspect) case $2 in dine-base:*) ;; *) [ -d "$D/snapshots/$2" ] || exit 1 ;; esac ;;
 	esac
 	;;
 restore)
-	name=
+	name= mounts= missing_ok=no
 	while [ $# -gt 1 ]; do
-		[ "$1" = --name ] && name=$2
+		case $1 in
+		--name) name=$2 ;;
+		-v) mounts="$mounts${2#*:}
+" ;;
+		--allow-missing-resources) missing_ok=yes ;;
+		esac
 		shift
 	done
+	if [ -f "$D/snapshot-mounts/$1" ] && [ $missing_ok = no ]; then
+		missing=
+		for g in $(cat "$D/snapshot-mounts/$1"); do
+			printf '%s' "$mounts" | sed 's/:ro$//' | grep -qxF "$g" || missing="${missing:+$missing, }mount $g"
+		done
+		if [ -n "$missing" ]; then
+			echo "error: invalid config: restore requires destination bindings for: $missing; provide a destination mount for each path or explicitly allow missing resources" >&2
+			exit 1
+		fi
+	fi
 	# $1 is the snapshot: a disk snapshotted here, or the base (empty).
 	if [ -d "$D/snapshots/$1" ]; then
 		mkdir -p "$D/vms/$name" && cp -a "$D/snapshots/$1" "$D/vms/$name/fs" || exit 1
 		rm -f "$D/vms/$name/fs/run/sessions/"*
 	fi
 	mkdir -p "$D/vms/$name/fs/run/sessions" "$D/vms/$name/fs/workspace"
+	printf '%s' "$mounts" >"$D/vms/$name/mounts"
+	echo "$1" >"$D/vms/$name/from"
 	: >"$D/vms/$name/saved"
 	: >"$D/vms/$name/active"
 	: >"$D/vms/$name/values"
@@ -264,6 +308,7 @@ stop)
 	echo stopped >"$D/vms/$2/status"
 	end_keeper "$D/vms/$2"
 	rm -f "$D/vms/$2/fs/run/sessions/"*
+	end_real "$D/vms/$2"
 	;;
 rm)
 	hold rm
@@ -345,6 +390,36 @@ exec)
 		# $fs/launch-status: what each program launched now first says.
 		[ -f "$fs/launch-status" ] && cp "$fs/launch-status" "$ses/$id.status"
 		event "launch $id $(echo "$*" | tr '\n' ' ')"
+		# $D/real-sessions (with DINE_TEST_GUEST): the program also runs for
+		# real, under a real session server in the VM's /run/dine, with
+		# $D/bin first on its PATH (a test's stand-in agent there). Attaches
+		# reach that server, so its status and hooks are the real ones.
+		if [ -f "$D/real-sessions" ] && [ -n "${DINE_TEST_GUEST:-}" ]; then
+			mkdir -p "$fs/run/dine"
+			printf 'PATH="%s:$PATH"\n' "$D/bin" >"$HOME/.profile"
+			(
+				set -f
+				IFS='
+'
+				# Its home is the VM's, as every program here has it.
+				for kv in $guest_env; do
+					case $kv in HOME=*) continue ;; esac
+					export "$kv"
+				done
+				cd "$fs/workspace" || exit 1
+				DINE_RUN="$fs/run/dine" exec "$DINE_TEST_GUEST" session run "$id" -- "$@"
+			) </dev/null >/dev/null 2>>"$D/sessions.err" &
+			k=$!
+			echo "$k" >"$fs/run/dine/$id.server"
+			# It ends with the stand-in VM's directory, as the keeper does.
+			(while [ -d "$fs" ] && kill -0 "$k" 2>/dev/null; do sleep 1; done; kill "$k" 2>/dev/null) </dev/null >/dev/null 2>&1 &
+			# Back once its server answers: every attach then reaches it.
+			n=0
+			while [ ! -S "$fs/run/dine/$id.sock" ] && [ $n -lt 200 ]; do
+				sleep 0.05
+				n=$((n + 1))
+			done
+		fi
 		;;
 	# The profile and guides for real when a test gives dine-guest, into
 	# the VM's home, so a test can read what the sandbox got.
@@ -468,6 +543,9 @@ exec)
 		# The program ends on SIGTERM, as a harness does.
 		[ -f "$ses/$4" ] || exit 1
 		event "kill $4"
+		if [ -n "${DINE_TEST_GUEST:-}" ] && [ -S "$fs/run/dine/$4.sock" ]; then
+			DINE_RUN="$fs/run/dine" "$DINE_TEST_GUEST" session kill "$4" || exit 1
+		fi
 		echo 143 >"$ses/$4.exit"
 		;;
 	"dine-guest session reap")
@@ -509,6 +587,13 @@ exec)
 		hold health
 		;;
 	"dine-guest session end")
+		# A real server ends for real; its program may have exited by itself.
+		if [ -n "${DINE_TEST_GUEST:-}" ] && [ -S "$fs/run/dine/$4.sock" ]; then
+			DINE_RUN="$fs/run/dine" "$DINE_TEST_GUEST" session end "$4" || exit 1
+			rm -f "$ses/$4" "$ses/$4.exit" "$ses/$4.status" "$fs/run/dine/$4.server"
+			event "end $4"
+			exit 0
+		fi
 		[ -f "$ses/$4.exit" ] || exit 1
 		rm -f "$ses/$4" "$ses/$4.exit" "$ses/$4.status"
 		event "end $4"
@@ -537,6 +622,18 @@ exec)
 	"git init -q")
 		git init -q -b main "$fs$4" || exit 1
 		event "init $4"
+		;;
+	# The owner's setup script (copied to /root/dine-setup), run as dine
+	# runs it, in the VM's directory with $ROOT naming it: a test's script
+	# writes "$ROOT/usr/local/bin/tool".
+	"sh -c chmod 700 /root/dine-setup"*)
+		event "setup-script $name"
+		(cd "$fs" && ROOT=$fs sh "$fs/root/dine-setup" </dev/null >"$fs/root/dine-setup.log" 2>&1)
+		s=$?
+		tail -c 16384 "$fs/root/dine-setup.log"
+		rm -f "$fs/root/dine-setup" "$fs/root/dine-setup.log"
+		echo
+		echo "dine-setup: exit $s"
 		;;
 	*)
 		# What is left of a session, as dined's probe asks the guest: its
@@ -597,7 +694,7 @@ exec)
 		n=$#
 		for a in "$@"; do
 			case $a in
-			/workspace* | /home/dine* | /etc/profile.d/dine-* | /etc/hosts | /usr/local/share/ca-certificates/* | /usr/local/bin/dine-guest*)
+			/workspace* | /home/dine* | /etc/profile.d/dine-* | /etc/claude-code/* | /etc/hosts | /usr/local/share/ca-certificates/* | /usr/local/bin/dine-guest*)
 				a="$fs$a"
 				[ "$1" = sh ] && real=yes
 				;;

@@ -37,6 +37,12 @@ pub enum ConnectCmd {
     /// Connect a Google Cloud project with no key: one consent, after which
     /// dine reaches it through workload identity federation.
     Gcp(crate::cli_gcp_connect::GcpArgs),
+    /// GitHub App connections (connect one in the app: Settings,
+    /// Connectors, GitHub).
+    Github {
+        #[command(subcommand)]
+        cmd: GithubCmd,
+    },
     /// `dine connect PROVIDER [--label NAME] [--tag TAG ...] [--scope S]`:
     /// connects an API token service (cloudflare, or one the owner added in
     /// token-providers.json) with a token read from stdin (one line), never
@@ -61,6 +67,28 @@ struct TokenArgs {
     /// (for example read or read_write). Default: the service's own.
     #[arg(long)]
     scope: Option<String>,
+}
+
+#[derive(Subcommand)]
+pub enum GithubCmd {
+    /// Set what a GitHub App connection's tokens reach. Each run sets every
+    /// limit: no --repo means every repository the app is installed on, no
+    /// --workflows means workflow files cannot change.
+    Limit {
+        /// The connection's id, as dine cred ls shows it.
+        credential: String,
+        /// Only this repository (NAME or OWNER/NAME); repeat for several.
+        #[arg(long = "repo")]
+        repositories: Vec<String>,
+        /// Let its tokens change workflow files. A workflow an agent pushes
+        /// then runs on GitHub with the repository's Actions secrets.
+        #[arg(long)]
+        workflows: bool,
+        /// Keep the connection as it is and make a second one, named this,
+        /// with these limits: grant it only to sandboxes that need them.
+        #[arg(long = "as")]
+        copy: Option<String>,
+    },
 }
 
 // Parsed once per run: the size of one variant does not matter.
@@ -160,6 +188,7 @@ pub async fn run(paths: &Paths, cmd: ConnectCmd) -> anyhow::Result<()> {
         ConnectCmd::Client { cmd } => cmd,
         ConnectCmd::Token(args) => return token(paths, args).await,
         ConnectCmd::Gcp(a) => return crate::cli_gcp_connect::run(paths, a).await,
+        ConnectCmd::Github { cmd } => return github(paths, cmd).await,
         ConnectCmd::Provider { cmd } => return provider(paths, cmd),
         ConnectCmd::Azure(a) => return crate::cli_azure::connect(paths, a).await,
         ConnectCmd::AzureApp { cmd } => return crate::cli_azure::app(paths, cmd).await,
@@ -347,6 +376,34 @@ fn from_file(from: &str) -> anyhow::Result<Vec<dine_proto::connectors::TokenProv
     list.into_iter()
         .map(|e| serde_json::from_value(e).map_err(|e| anyhow::anyhow!("{from}: {e}")))
         .collect()
+}
+
+/// `dine connect github limit`: sets a connection's limits, then says what
+/// its tokens reach.
+async fn github(paths: &Paths, cmd: GithubCmd) -> anyhow::Result<()> {
+    let GithubCmd::Limit {
+        credential,
+        repositories,
+        workflows,
+        copy,
+    } = cmd;
+    let req = Request::GithubLimits {
+        credential,
+        repositories,
+        workflows,
+        copy,
+    };
+    let c = match Client::connect(&paths.socket).await?.request(&req).await? {
+        Response::Connected { credential } => credential,
+        Response::Error { message } => anyhow::bail!(message),
+        other => anyhow::bail!("unexpected reply {other:?}"),
+    };
+    let Some(conn) = &c.connection else {
+        anyhow::bail!("the machine kept no connection");
+    };
+    println!("{} ({})", conn.label, c.id);
+    println!("{}", conn.access);
+    Ok(())
 }
 
 /// Connects an API token service with the token on stdin, then says what

@@ -325,6 +325,7 @@ Credential values never leave the machine and never enter a sandbox; sandboxes g
 | `gcp_connect_status` | `id` | `cloud_connect_state {state, message?, steps, cleanup, credential?}` | shared | |
 | `token_connect` | `provider`, `scope`, `token`, `label?`, `tags?` | `connected` | edit | `dine connect PROVIDER` |
 | `connection_rename` | `credential`, `label?` | `ok` | edit | |
+| `github_limits` | `credential`, `repositories?`, `workflows?`, `copy?` | `connected` (mints a token with the limits, revokes the old one; `copy` makes a second connection) | edit | `dine connect github limit` |
 
 ### 5.8 Profile and people
 
@@ -443,6 +444,8 @@ The orchestrator itself speaks through its sandbox (`dine say`, `dine ask`, `fro
 | `relay_reach` | `host` | `ok` | local | `dine relay check` |
 | `machine_settings_get` | none | `machine_settings {settings}` | all | `dine machine show` |
 | `machine_settings_set` | `settings: MachineSettings` | `machine_settings` | shared | `dine machine set` |
+| `setup_script_get` | none | `setup_script {status: {sha256?, image?, image_base?, wanted?, building?, failed?: {image, at_ms, output}}}` | local | `dine machine show` |
+| `setup_script_set` | `script?` (left out: removed). Up to 256 KiB. Answers at once; the image builds in the background ([setup-script.md](setup-script.md)) | `setup_script {status}` | local | `dine machine set --setup-script FILE` |
 | `control_plane_set` | `to`: the machine taking over | `ok` | local, on the control plane | `dine machine set --control-plane --to MACHINE` |
 | `control_plane_status` | none | `control_plane_status {status}` | all +machine | `dine machine check` |
 | `grant_ledger` | none | `grant_ledger {ledger}` | local | `dine machine grants` |
@@ -578,7 +581,7 @@ then the client sends a terminal `Hello` frame and both sides exchange terminal 
 ```
 
 
-A message waits until the agent is ready (not working, its sandbox running) and is typed in then. With `"now":true` it is typed in at once, even while the agent works (Claude Code and Codex queue what is typed mid-turn); it is marked delivered when typed and read when the agent's status next changes, as any message is.
+A message waits until the agent is ready (not working, its sandbox running) and is typed in then. With `"now":true` it is typed in at once, even while the agent works (Claude Code and Codex queue what is typed mid-turn); it is marked delivered when its typing begins. It is read once the agent took it: for Claude Code, when its UserPromptSubmit hook reports that it submitted that text (`attempts` lists each typing); for other agents, when a turn starts or ends after the typing.
 
 **messages**
 

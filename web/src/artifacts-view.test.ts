@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { artifactDays, downloadName, kindCounts, merged, ofRun, ofSandbox, readWhole, sizeText } from "./artifacts-view.ts";
+import { artifactDays, downloadName, kindCounts, kindText, merged, ofRun, ofSandbox, readWhole, sizeText } from "./artifacts-view.ts";
 import type { Artifact } from "./types";
 
 const doc = (id: string, created_ms: number, more: Partial<Artifact> = {}): Artifact => ({ id, title: `Doc ${id}`, format: "markdown", size: 10, created_ms, workspace: "ws000001", agent: "ws000001", agent_title: "Report", owner: null, ...more });
@@ -94,11 +94,17 @@ test("one of a document's images is read the same way, by its path", async () =>
 	assert.equal((m.asked[0] as { path?: string }).path, "img/a.png");
 });
 
-const item = (id: string, title: string, format: "markdown" | "html" | "image", created_ms: number, size = 10) => ({ machine: "m", artifact: { id, title, format, size, created_ms, workspace: "w", agent: null, agent_title: "a", owner: null } });
+const item = (id: string, title: string, format: "markdown" | "html" | "image" | "pdf", created_ms: number, size = 10) => ({ machine: "m", artifact: { id, title, format, size, created_ms, workspace: "w", agent: null, agent_title: "a", owner: null } });
 
 test("the artifacts page counts each kind for its tabs", () => {
-	const list = [item("1", "a", "markdown", 1), item("2", "b", "html", 2), item("3", "c", "markdown", 3)];
-	assert.deepEqual(kindCounts(list), { all: 3, markdown: 2, html: 1, image: 0 });
+	const list = [item("1", "a", "markdown", 1), item("2", "b", "html", 2), item("3", "c", "markdown", 3), item("4", "d", "pdf", 4)];
+	assert.deepEqual(kindCounts(list), { all: 4, markdown: 2, html: 1, image: 0, pdf: 1 });
+});
+
+test("a PDF is named a PDF and saved as .pdf", () => {
+	const pdf = item("0123456789abcdef", "Q3 report", "pdf", 1).artifact;
+	assert.equal(kindText({ ...pdf, media: "application/pdf" }), "PDF");
+	assert.equal(downloadName(pdf, "pdf"), "Q3-report-0123456789abcdef.pdf");
 });
 
 test("newest first groups the documents by day: today, yesterday, then each older day", () => {

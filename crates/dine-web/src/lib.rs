@@ -153,6 +153,7 @@ impl Node {
                 cols,
                 rows,
                 activity: false,
+                proofs: false,
             })
             .encode(),
         )

@@ -455,7 +455,20 @@ fn artifact(mut a: Args) -> Result<ExitCode, String> {
         ["publish", path] => {
             let r = publish(path, title)?;
             match r {
-                Response::ArtifactPublished { url, .. } => {
+                Response::ArtifactPublished {
+                    url, removed_links, ..
+                } => {
+                    if !removed_links.is_empty() {
+                        let n = removed_links.len();
+                        eprintln!(
+                            "{path}: {n} {} lost their address when published, and {} as plain text. Only http, https and mailto links are kept: link to a web address, or publish the file itself (dine artifact publish FILE).",
+                            if n == 1 { "link" } else { "links" },
+                            if n == 1 { "it shows" } else { "they show" },
+                        );
+                        for l in &removed_links {
+                            eprintln!("  {l}");
+                        }
+                    }
                     println!("{url}");
                     Ok(ExitCode::SUCCESS)
                 }

@@ -18,6 +18,7 @@ use dine_proto::AgentStatus;
 use dine_proto::term::{TermDecoder, TermFrame};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{Winsize, tcsetwinsize};
+use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -42,6 +43,92 @@ struct Client {
     tx: SyncSender<Vec<u8>>,
     interactive: bool,
     activity: bool,
+    /// A watcher that is told each prompt the program submits.
+    proofs: bool,
+}
+
+/// The attempts typists made, and what the program submitted after them
+/// (`TermFrame::Took`), kept in a file (`Proofs::path`) so a server started
+/// again for the same id tells them too.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Proofs {
+    attempts: VecDeque<String>,
+    took: VecDeque<dine_proto::Took>,
+}
+
+/// The attempts a submitted prompt is told with: the last few.
+const ATTEMPTS: usize = 16;
+/// Submitted prompts kept to tell watchers that attach later.
+const TOOK: usize = 64;
+
+impl Proofs {
+    /// In the agent's home, which outlives the VM's /run when its sandbox
+    /// stops: a prompt taken while dined was away, then the sandbox
+    /// stopped, is still told once it runs again. The run directory when
+    /// there is no home.
+    fn path(id: &str) -> PathBuf {
+        let dir = std::env::var_os("HOME")
+            .map(|h| PathBuf::from(h).join(".local/state/dine"))
+            .filter(|d| std::fs::create_dir_all(d).is_ok())
+            .unwrap_or_else(crate::run_dir);
+        dir.join(format!("{id}.took"))
+    }
+
+    fn load(id: &str) -> Proofs {
+        std::fs::read(Proofs::path(id))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self, id: &str) {
+        let path = Proofs::path(id);
+        let tmp = path.with_extension("took.tmp");
+        let Ok(json) = serde_json::to_vec(self) else {
+            return;
+        };
+        let written = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)
+            .and_then(|mut f| f.write_all(&json));
+        if written.and_then(|()| std::fs::rename(&tmp, &path)).is_err() {
+            eprintln!("dine-guest: could not keep {}", path.display());
+        }
+    }
+
+    fn expect(&mut self, attempt: String) {
+        if !self.attempts.contains(&attempt) {
+            self.attempts.push_back(attempt);
+        }
+        while self.attempts.len() > ATTEMPTS {
+            self.attempts.pop_front();
+        }
+    }
+
+    fn submitted(&mut self, hash: String) -> dine_proto::Took {
+        let t = dine_proto::Took {
+            hash,
+            attempts: self.attempts.iter().cloned().collect(),
+        };
+        self.took.push_back(t.clone());
+        while self.took.len() > TOOK {
+            self.took.pop_front();
+        }
+        t
+    }
+}
+
+/// An attempt id as dined makes them: short, letters, digits and dashes.
+fn valid_attempt(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// A `prompt_hash`: SHA-256 in lowercase hex.
+fn valid_hash(h: &str) -> bool {
+    h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 struct Shared {
@@ -60,6 +147,7 @@ struct Shared {
     /// When the program last printed anything or a hook reported.
     progress: Instant,
     activity: Option<String>,
+    proofs: Proofs,
 }
 
 impl Shared {
@@ -186,6 +274,7 @@ pub fn run(id: &str, argv: &[String]) -> io::Result<i32> {
         screen_changed: false,
         activity: None,
         progress: Instant::now(),
+        proofs: Proofs::load(id),
     }));
 
     std::thread::spawn({
@@ -338,6 +427,19 @@ fn serve(mut conn: UnixStream, shared: &Arc<Mutex<Shared>>, master: &File, id: &
         if let Some(line) = s.activity.as_ref().filter(|_| activity) {
             first.push(TermFrame::Activity(line.clone()).encode());
         }
+        // A client that asked hears that proofs are kept before its first
+        // status, and a watcher every prompt kept.
+        if hello.proofs {
+            first.push(TermFrame::Proofs.encode());
+            if !hello.interactive {
+                first.extend(
+                    s.proofs
+                        .took
+                        .iter()
+                        .map(|t| TermFrame::Took(t.clone()).encode()),
+                );
+            }
+        }
         first.push(TermFrame::Status(s.sent).encode());
         if let Some(code) = s.exit {
             first.push(TermFrame::Exit(code).encode());
@@ -354,6 +456,7 @@ fn serve(mut conn: UnixStream, shared: &Arc<Mutex<Shared>>, master: &File, id: &
             tx: tx.clone(),
             interactive: hello.interactive,
             activity,
+            proofs: hello.proofs && !hello.interactive,
         });
         id
     };
@@ -409,6 +512,22 @@ fn serve(mut conn: UnixStream, shared: &Arc<Mutex<Shared>>, master: &File, id: &
                     s.progress = Instant::now();
                     s.publish_status(Instant::now());
                 }
+                Ok(Some(TermFrame::Expect(attempt))) if hello.proofs && valid_attempt(&attempt) => {
+                    let mut s = shared.lock().unwrap();
+                    s.proofs.expect(attempt);
+                    s.proofs.save(id);
+                }
+                Ok(Some(TermFrame::Submitted(hash))) if valid_hash(&hash) => {
+                    let mut s = shared.lock().unwrap();
+                    let took = s.proofs.submitted(hash);
+                    s.proofs.save(id);
+                    s.broadcast(&TermFrame::Took(took).encode(), |c| c.proofs);
+                }
+                Ok(Some(TermFrame::HooksOnly)) if hello.proofs => {
+                    let mut s = shared.lock().unwrap();
+                    s.tracker.hooks_only();
+                    s.publish_status(Instant::now());
+                }
                 Ok(Some(TermFrame::TurnEnd(st))) => {
                     let mut s = shared.lock().unwrap();
                     s.tracker.on_turn_end(st, Instant::now());
@@ -435,6 +554,7 @@ pub fn end(id: &str) -> io::Result<()> {
         cols: 0,
         rows: 0,
         activity: false,
+        proofs: false,
     };
     sock.write_all(&TermFrame::Hello(hello).encode())?;
     sock.write_all(&TermFrame::End.encode())?;
@@ -464,6 +584,7 @@ pub fn kill(id: &str) -> io::Result<()> {
         cols: 0,
         rows: 0,
         activity: false,
+        proofs: false,
     };
     sock.write_all(&TermFrame::Hello(hello).encode())?;
     sock.write_all(&TermFrame::Kill.encode())?;
@@ -505,6 +626,7 @@ pub fn screen(id: &str) -> io::Result<String> {
         cols: 0,
         rows: 0,
         activity: false,
+        proofs: false,
     };
     sock.write_all(&TermFrame::Hello(hello).encode())?;
     sock.write_all(&TermFrame::ScreenRequest.encode())?;
@@ -527,11 +649,23 @@ pub fn screen(id: &str) -> io::Result<String> {
 
 /// `dine-guest hook <status>`: report a status for the session in `$DINE_SESSION`.
 pub fn hook(status: AgentStatus) -> io::Result<()> {
-    tell(TermFrame::Status(status))
+    tell(&[TermFrame::Status(status)])
 }
 
-/// Tells the session the hook runs in one thing, as a hook client.
-fn tell(frame: TermFrame) -> io::Result<()> {
+/// A prompt-submit hook: the agent works, and submitted `prompt` (as its
+/// `prompt_hash`, which is all dined needs to know it took a message).
+pub fn submitted(prompt: Option<&str>) -> io::Result<()> {
+    let working = TermFrame::Status(AgentStatus::Working);
+    match prompt {
+        // Working first: a server from an older dine-guest ends the
+        // connection at a frame it does not know.
+        Some(p) => tell(&[working, TermFrame::Submitted(dine_proto::prompt_hash(p))]),
+        None => tell(&[working]),
+    }
+}
+
+/// Tells the session the hook runs in each of `frames`, as a hook client.
+fn tell(frames: &[TermFrame]) -> io::Result<()> {
     let (id, run) = current()?;
     let mut sock = UnixStream::connect(run.join(format!("{id}.sock")))?;
     let hello = dine_proto::AttachHello {
@@ -539,9 +673,12 @@ fn tell(frame: TermFrame) -> io::Result<()> {
         cols: 0,
         rows: 0,
         activity: false,
+        proofs: false,
     };
     sock.write_all(&TermFrame::Hello(hello).encode())?;
-    sock.write_all(&frame.encode())?;
+    for f in frames {
+        sock.write_all(&f.encode())?;
+    }
     sock.flush()
 }
 
@@ -563,7 +700,7 @@ pub fn current() -> io::Result<(String, PathBuf)> {
 /// whether the turn ended waiting for the person.
 pub fn codex_notify(json: &str) -> io::Result<()> {
     let kept = keep_codex_answer(json);
-    tell(TermFrame::TurnEnd(crate::turn_end::status(json)))?;
+    tell(&[TermFrame::TurnEnd(crate::turn_end::status(json))])?;
     kept
 }
 

@@ -1,14 +1,22 @@
 //! Messages for agents (`dine send`, the app, and dine's own notes): kept
-//! in the agent's record until it is ready, then typed into its terminal
-//! once, and marked read when its turn starts. Typing straight into a
-//! terminal loses what arrives while the agent works or dined restarts;
-//! this does not.
+//! in the agent's record until it is ready, then typed into its terminal.
+//! An agent whose prompt hook tells what it took (`Proof::Prompt`) has a
+//! message read only once it submitted that text, and gets it typed in
+//! again until then; any other has it read when its turn starts. Typing
+//! straight into a terminal loses what arrives while the agent works or
+//! dined restarts; this does not.
 
 use super::Daemon;
-use crate::messages::{in_turn, mark_read, next, push, ready_for};
-use dine_proto::{AgentId, AgentMessage, AgentStatus, SandboxState};
+use crate::messages::{
+    MAX_ATTEMPTS, in_turn, left_in_box, mark_read, next, proves, push, ready_for, taken,
+};
+use crate::presets::{Input, InputBox, Proof};
+use crate::sandbox::As;
+use dine_proto::term::{TermDecoder, TermFrame};
+use dine_proto::{AgentId, AgentMessage, AgentStatus, AttachHello, Attempt, SandboxState};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// How often waiting messages are looked at.
 const EVERY: Duration = Duration::from_secs(1);
@@ -19,7 +27,13 @@ const DELIVER_MAX: Duration = Duration::from_secs(30);
 pub(super) struct Deliveries {
     /// Agents a message is being typed into now.
     busy: std::collections::HashSet<AgentId>,
+    /// Agents that did not take input when last looked at, and when to
+    /// look again: each look is a command run in the sandbox.
+    later: std::collections::HashMap<AgentId, u64>,
 }
+
+/// How long dined waits to look again at an agent that took no input.
+const LOOK_AGAIN_MS: u64 = 3_000;
 
 impl Daemon {
     /// Queues `text` for `agent`, not before `not_before_ms`.
@@ -148,51 +162,416 @@ impl Daemon {
                     && a.unseen_since.is_none();
                 let ready = ready_for(&inbox, a.status, a.since, now);
                 let in_turn = in_turn(a.status, a.since, &a.turns);
-                let Some(id) = next(&inbox, now, ready, in_turn).filter(|_| can) else {
+                // How long it has been idle, for a message to be typed in
+                // again: never into a question it waits on, which the
+                // message was not sent to answer.
+                let idle_ms = match ready && a.status == AgentStatus::Idle {
+                    true => a.since.map_or(u64::MAX, |s| now.saturating_sub(s)),
+                    false => 0,
+                };
+                let asks = a.status == AgentStatus::NeedsInput;
+                let Some(id) = next(&inbox, now, ready, in_turn, idle_ms, asks).filter(|_| can)
+                else {
                     continue;
                 };
-                if !self.deliveries.lock().unwrap().busy.insert(agent.clone()) {
-                    continue;
+                {
+                    let mut d = self.deliveries.lock().unwrap();
+                    if d.later.get(&agent).is_some_and(|t| now < *t)
+                        || !d.busy.insert(agent.clone())
+                    {
+                        continue;
+                    }
+                    d.later.remove(&agent);
                 }
-                let text = inbox
-                    .iter()
-                    .find(|m| m.id == id)
-                    .map(|m| m.text.clone())
-                    .unwrap_or_default();
+                let Some(m) = inbox.iter().find(|m| m.id == id) else {
+                    self.deliveries.lock().unwrap().busy.remove(&agent);
+                    continue;
+                };
                 // What a pause ended of its work, told with this message.
                 let told = a.ended_by_pause.clone();
-                let text = crate::pause::told_of_ended(&told, &text);
+                let text = crate::pause::told_of_ended(&told, &m.text);
+                let preset = a.harness.preset_id().and_then(crate::presets::find);
+                // Waiting for its person, the agent shows a question this
+                // message may answer: no box to look for, and no prompt
+                // hook to tell that it took it.
+                let how = How {
+                    proof: !asks
+                        && preset.is_some_and(
+                            |p| matches!(p.proof, Proof::Prompt { seen } if seen(&text)),
+                        ),
+                    input: preset.map(|p| p.input).filter(|_| !asks),
+                    left: left_in_box(&inbox),
+                };
                 let (d, w) = (self.clone(), w.clone());
                 tokio::spawn(async move {
-                    // A status after typing began is the agent taking it.
-                    let at = super::now_ms();
-                    let typed =
-                        tokio::time::timeout(DELIVER_MAX, d.type_prompt(&w, &agent, &text)).await;
-                    match typed {
-                        Ok(Ok(())) => {
-                            d.update(&agent.workspace, |w| {
-                                let Some(b) = w.agents.iter_mut().find(|b| b.index == agent.index)
-                                else {
-                                    return;
-                                };
-                                // A turn that ended while it was typed in answered it.
-                                let answered = b.turns.ended.is_some_and(|e| e > at);
-                                if let Some(m) = b.inbox.iter_mut().find(|m| m.id == id) {
-                                    m.delivered_ms = Some(at);
-                                    m.answer_due = !answered;
-                                }
-                                b.ended_by_pause.retain(|e| !told.contains(e));
-                            });
-                            tracing::info!("{agent}: message {id} delivered");
-                        }
-                        Ok(Err(e)) => tracing::warn!("{agent}: delivering message {id}: {e:#}"),
-                        Err(_) => tracing::warn!(
-                            "{agent}: delivering message {id} took over {DELIVER_MAX:?}"
-                        ),
-                    }
+                    d.type_in(&w, &agent, id, &text, told, how).await;
                     d.deliveries.lock().unwrap().busy.remove(&agent);
                 });
             }
         }
+    }
+
+    /// Types message `id` (as `text`) into `agent`'s terminal once.
+    async fn type_in(
+        self: &Arc<Self>,
+        w: &crate::model::Workspace,
+        agent: &AgentId,
+        id: u64,
+        text: &str,
+        told: Vec<String>,
+        how: How,
+    ) {
+        // A status after typing began is the agent taking it.
+        let at = super::now_ms();
+        let attempt = attempt_id();
+        // Kept before the first key goes in: a dined that dies while it
+        // types knows, once back, that this was typed and how to prove it.
+        let begin = |proofs: bool| {
+            let proof = proofs && how.proof;
+            self.update(&agent.workspace, |w| {
+                let Some(b) = w.agents.iter_mut().find(|b| b.index == agent.index) else {
+                    return;
+                };
+                if let Some(m) = b.inbox.iter_mut().find(|m| m.id == id) {
+                    m.delivered_ms = Some(at);
+                    m.answer_due = true;
+                    m.proof = proof;
+                    m.attempts.push(Attempt {
+                        id: attempt.clone(),
+                        hash: dine_proto::prompt_hash(text),
+                        at_ms: at,
+                        told: told.clone(),
+                        entered: false,
+                    });
+                    if proof && m.attempts.len() >= MAX_ATTEMPTS {
+                        tracing::warn!(
+                            "{agent}: message {id} typed in for the last time ({MAX_ATTEMPTS}); not taken, it stays unread"
+                        );
+                    }
+                }
+                // Told once it is typed in, or with a proof, once taken.
+                if !proof {
+                    b.ended_by_pause.retain(|e| !told.contains(e));
+                }
+            });
+            proof.then(|| attempt.clone())
+        };
+        let typed =
+            tokio::time::timeout(DELIVER_MAX, self.type_message(w, agent, text, &how, begin)).await;
+        match typed {
+            Ok(Ok(Typed::NotReady(why))) => {
+                tracing::debug!("{agent}: message {id} waits: {why}");
+                let again = super::now_ms() + LOOK_AGAIN_MS;
+                self.deliveries
+                    .lock()
+                    .unwrap()
+                    .later
+                    .insert(agent.clone(), again);
+                return;
+            }
+            Ok(Ok(Typed::NotEntered)) => {
+                tracing::warn!(
+                    "{agent}: message {id} did not show in its input box; not entered, typed in again later"
+                );
+                return;
+            }
+            Ok(Ok(Typed::Entered)) => {}
+            Ok(Err(e)) => {
+                tracing::warn!("{agent}: delivering message {id}: {e:#}");
+                return;
+            }
+            Err(_) => {
+                tracing::warn!("{agent}: delivering message {id} took over {DELIVER_MAX:?}");
+                return;
+            }
+        }
+        note_delivered(self, agent, id, at, &attempt);
+        tracing::info!("{agent}: message {id} delivered");
+    }
+
+    /// The session says the agent's program submitted a prompt: the message
+    /// it proves taken is read.
+    pub(super) fn on_took(&self, agent: &AgentId, took: &dine_proto::Took) {
+        let now = super::now_ms();
+        // The guest sends these: one naming more attempts than a session
+        // keeps is no session's, and the record is written only for one
+        // that reads a message, never for each of a flood.
+        if took.attempts.len() > TOOK_ATTEMPTS {
+            return;
+        }
+        let reads = self
+            .workspaces
+            .lock()
+            .unwrap()
+            .get(&agent.workspace)
+            .is_some_and(|w| {
+                w.agents
+                    .iter()
+                    .find(|b| b.index == agent.index)
+                    .is_some_and(|b| proves(&b.inbox, took))
+            });
+        if !reads {
+            return;
+        }
+        let mut read = None;
+        self.update(&agent.workspace, |w| {
+            let Some(b) = w.agents.iter_mut().find(|b| b.index == agent.index) else {
+                return;
+            };
+            read = taken(&mut b.inbox, took, now);
+            let Some(m) = read.and_then(|id| b.inbox.iter().find(|m| m.id == id)) else {
+                return;
+            };
+            let told: Vec<String> = m
+                .attempts
+                .iter()
+                .filter(|a| a.hash == took.hash)
+                .flat_map(|a| a.told.clone())
+                .collect();
+            b.ended_by_pause.retain(|e| !told.contains(e));
+        });
+        if let Some(id) = read {
+            tracing::info!("{agent}: took message {id}");
+        }
+    }
+
+    /// Types `text` into `agent`'s terminal as a paste, then Enter, as a
+    /// typist attached to its session. Through a session that keeps proofs
+    /// (a dine-guest that has them), with `input` looked at on its screen:
+    /// typed only into an empty input box, and Enter only once the text
+    /// shows in it. `begin` runs before the first key, told whether the
+    /// session keeps proofs; the attempt it returns goes to the session
+    /// first.
+    async fn type_message(
+        &self,
+        w: &crate::model::Workspace,
+        agent: &AgentId,
+        text: &str,
+        how: &How,
+        begin: impl FnOnce(bool) -> Option<String>,
+    ) -> anyhow::Result<Typed> {
+        let mut child = self
+            .msb_for(w)?
+            .exec_stream(
+                &w.id.sandbox_name(),
+                As::Agent,
+                &["dine-guest", "session", "attach", &agent.to_string()],
+            )
+            .await?;
+        let stdin = child.stdin.take().expect("piped");
+        let stdout = child.stdout.take().expect("piped");
+        let typed = Typist::new(stdin, stdout).typing(text, how, begin).await;
+        let _ = child.kill().await;
+        typed
+    }
+}
+
+/// The most attempts a session names with a prompt (its own `ATTEMPTS`
+/// is 16).
+const TOOK_ATTEMPTS: usize = 64;
+
+/// How a message is typed in and known to be taken (`presets::Preset`).
+struct How {
+    /// Its agent's prompt hook tells what it took (`Proof::Prompt`).
+    proof: bool,
+    input: Option<Input>,
+    /// What typings without their Enter may have left in the input box
+    /// (`messages::left_in_box`).
+    left: Vec<String>,
+}
+
+/// What came of one typing.
+enum Typed {
+    /// Nothing typed: the agent does not take input now.
+    NotReady(&'static str),
+    /// Typed in, and Enter pressed.
+    Entered,
+    /// Typed in, but it never showed in the input box: no Enter.
+    NotEntered,
+}
+
+/// A message was typed in and entered: it waits for its answer, unless a
+/// turn ended while it was typed in.
+fn note_delivered(d: &Daemon, agent: &AgentId, id: u64, at: u64, attempt: &str) {
+    d.update(&agent.workspace, |w| {
+        let Some(b) = w.agents.iter_mut().find(|b| b.index == agent.index) else {
+            return;
+        };
+        let answered = b.turns.ended.is_some_and(|e| e > at);
+        if let Some(m) = b.inbox.iter_mut().find(|m| m.id == id) {
+            m.answer_due = !answered;
+            if let Some(a) = m.attempts.iter_mut().find(|a| a.id == attempt) {
+                a.entered = true;
+            }
+        }
+    });
+}
+
+/// Whether the first line an input box shows is what a typing without its
+/// Enter left (`left`, the first lines of those typings): that line, cut
+/// where the screen wraps it, or a paste Claude Code shows folded.
+fn ours(first: &str, left: &[String]) -> bool {
+    !left.is_empty()
+        && (first.starts_with("[Pasted text #")
+            || left
+                .iter()
+                .any(|l| !first.is_empty() && l.starts_with(first)))
+}
+
+/// A new attempt's id: 128 random bits, in hex.
+fn attempt_id() -> String {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).expect("the system's randomness");
+    b.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// How long a typist waits for the session to answer.
+const ANSWER: Duration = Duration::from_secs(5);
+/// How long a paste has to show in the input box before Enter.
+const SHOWS: Duration = Duration::from_secs(3);
+
+/// A typist attached to an agent's session (interactive, size 0 by 0, so
+/// the terminal keeps the size its viewers have).
+struct Typist<W> {
+    stdin: W,
+    frames: tokio::sync::mpsc::Receiver<TermFrame>,
+}
+
+impl<W: tokio::io::AsyncWrite + Unpin> Typist<W> {
+    fn new(stdin: W, mut stdout: impl tokio::io::AsyncRead + Unpin + Send + 'static) -> Self {
+        let (tx, frames) = tokio::sync::mpsc::channel(16);
+        // Read all along, keeping only what a typist needs: a session drops
+        // a client that falls behind on its output.
+        tokio::spawn(async move {
+            let (mut dec, mut buf) = (TermDecoder::default(), vec![0u8; 32 * 1024]);
+            loop {
+                let n = match stdout.read(&mut buf).await {
+                    Ok(n) if n > 0 => n,
+                    _ => return,
+                };
+                dec.push(&buf[..n]);
+                while let Ok(Some(f)) = dec.next_frame() {
+                    let keep = matches!(
+                        f,
+                        TermFrame::Proofs | TermFrame::Status(_) | TermFrame::Screen(_)
+                    );
+                    if keep && tx.send(f).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        Typist { stdin, frames }
+    }
+
+    async fn send(&mut self, frames: &[TermFrame]) -> anyhow::Result<()> {
+        for f in frames {
+            self.stdin.write_all(&f.encode()).await?;
+        }
+        Ok(self.stdin.flush().await?)
+    }
+
+    /// The next frame the session sends that `pick` takes, within `ANSWER`.
+    async fn answer<T>(
+        &mut self,
+        mut pick: impl FnMut(TermFrame) -> Option<T>,
+    ) -> anyhow::Result<T> {
+        let deadline = tokio::time::Instant::now() + ANSWER;
+        loop {
+            let f = tokio::time::timeout_at(deadline, self.frames.recv())
+                .await
+                .map_err(|_| anyhow::anyhow!("its session did not answer"))?
+                .ok_or_else(|| anyhow::anyhow!("its session closed the stream"))?;
+            if let Some(t) = pick(f) {
+                return Ok(t);
+            }
+        }
+    }
+
+    async fn input_box(
+        &mut self,
+        read: fn(&str) -> Option<InputBox>,
+    ) -> anyhow::Result<Option<InputBox>> {
+        self.send(&[TermFrame::ScreenRequest]).await?;
+        let screen = self
+            .answer(|f| match f {
+                TermFrame::Screen(s) => Some(s),
+                _ => None,
+            })
+            .await?;
+        Ok(read(&screen))
+    }
+
+    async fn typing(
+        mut self,
+        text: &str,
+        how: &How,
+        begin: impl FnOnce(bool) -> Option<String>,
+    ) -> anyhow::Result<Typed> {
+        let hello = AttachHello {
+            interactive: true,
+            cols: 0,
+            rows: 0,
+            activity: false,
+            proofs: true,
+        };
+        self.send(&[TermFrame::Hello(hello)]).await?;
+        // A session that keeps proofs says so before its first status.
+        let mut proofs = false;
+        self.answer(|f| match f {
+            TermFrame::Proofs => {
+                proofs = true;
+                None
+            }
+            TermFrame::Status(_) => Some(()),
+            _ => None,
+        })
+        .await?;
+        let read = match how.input {
+            Some(Input::Box(read)) if proofs => Some(read),
+            _ => None,
+        };
+        if let Some(read) = read {
+            match self.input_box(read).await? {
+                Some(InputBox::Empty) => {}
+                // What an earlier typing left there, which never got its
+                // Enter: cleared (Esc twice clears Claude Code's box),
+                // then typed afresh. Anyone else's draft is left alone.
+                Some(InputBox::Holds(first)) if ours(&first, &how.left) => {
+                    for _ in 0..2 {
+                        self.send(&[TermFrame::Data(b"\x1b".to_vec())]).await?;
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                    }
+                    if self.input_box(read).await? != Some(InputBox::Empty) {
+                        return Ok(Typed::NotReady("what an earlier typing left did not clear"));
+                    }
+                }
+                Some(InputBox::Holds(_)) => {
+                    return Ok(Typed::NotReady("its input box holds a draft"));
+                }
+                None => return Ok(Typed::NotReady("its screen shows no input box")),
+            }
+        }
+        let attempt = begin(proofs);
+        if let Some(a) = attempt {
+            self.send(&[TermFrame::Expect(a)]).await?;
+        }
+        let text: String = text.chars().filter(|c| *c != '\x1b').collect();
+        let paste = format!("\x1b[200~{text}\x1b[201~");
+        let frames: Vec<TermFrame> = TermFrame::data_frames(paste.as_bytes()).collect();
+        self.send(&frames).await?;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if let Some(read) = read {
+            let deadline = tokio::time::Instant::now() + SHOWS;
+            while !matches!(self.input_box(read).await?, Some(InputBox::Holds(_))) {
+                if tokio::time::Instant::now() >= deadline {
+                    return Ok(Typed::NotEntered);
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+        self.send(&[TermFrame::Data(b"\r".to_vec())]).await?;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        Ok(Typed::Entered)
     }
 }

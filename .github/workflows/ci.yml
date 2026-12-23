@@ -650,7 +650,8 @@ jobs:
   # The chat's layout check (web/tests/chat-layout.mjs): the built app in
   # its demo, a desktop and a phone, light and dark, every state of the
   # chat; then the Devices list's (web/tests/devices-layout.mjs). Fails on clipped, overflowing, overlapping or touching text and
-  # controls, sideways scroll, missing icons and contrast below WCAG AA.
+  # controls, sideways scroll, missing icons and contrast below WCAG AA. Then a document's images over a slow connection
+  # (web/tests/artifact-loading.mjs).
   # The runner's own Chrome drives it, so no browser is downloaded.
   chat-layout:
     needs: [changes, bundle]
@@ -678,6 +679,10 @@ jobs:
           CHROMIUM="$(command -v google-chrome || command -v chromium)" node tests/chat-layout.mjs http://127.0.0.1:8765 "$RUNNER_TEMP/chat-layout"
           # Profile > Devices (tests/devices-layout.mjs): the same faults, plus order, icons and last-use words.
           CHROMIUM="$(command -v google-chrome || command -v chromium)" node tests/devices-layout.mjs http://127.0.0.1:8765 "$RUNNER_TEMP/chat-layout"
+          # A document's images over a slow or broken connection (tests/artifact-loading.mjs): each shows as it arrives, one lost says so, Download .html waits.
+          CHROMIUM="$(command -v google-chrome || command -v chromium)" node tests/artifact-loading.mjs http://127.0.0.1:8765 "$RUNNER_TEMP/chat-layout"
+          # A published PDF: a Download, never shown in the app (tests/artifact-pdf.mjs).
+          CHROMIUM="$(command -v google-chrome || command -v chromium)" node tests/artifact-pdf.mjs http://127.0.0.1:8765
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

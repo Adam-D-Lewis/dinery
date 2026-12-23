@@ -378,6 +378,7 @@ const TRANSCRIPT = [
 	said(`${coral("●")} The invoices table stores amounts as floats. I'll add a migration that moves them to integer cents and backfills the existing rows.`),
 	said(`${green("●")} ${bold("Write")}(migrations/0004_billing_cents.sql)`, `  ${dim("⎿  Wrote 38 lines")}`),
 	said(`${green("●")} ${bold("Bash")}(make test)`, `  ${dim("⎿  ok  billing  0.84s")}`, `  ${dim("   ok  invoices 1.12s")}`),
+	said(`${green("●")} ${bold("Bash")}(dine artifact publish report.md)`, `  ${dim("⎿  http://127.0.0.1:7433/artifacts/0a1b2c3d4e5f6071")}`),
 	said(`${green("●")} ${bold("Bash")}(gh pr create)`, `  ${dim("⎿  https://github.com/example-org/api-server/pull/42")}`),
 	said(`${coral("●")} The app runs at http://localhost:5173/ and the ${link("https://docs.example.com/billing", "billing docs")} are updated.`),
 	said(`${coral("●")} The migration is ready and the tests pass. Run it against staging now?`),

@@ -124,6 +124,12 @@ impl Daemon {
         Ok(())
     }
 
+    /// What a link handed to a person starts with (`app::link_base`): one
+    /// their device opens, not this machine's loopback address, when it can.
+    pub(crate) fn link_base(&self) -> String {
+        crate::app::link_base(self.app_url_given.as_deref(), self.lan_app.url().as_deref())
+    }
+
     /// The app's origin (`DINE_APP_URL`'s), which every address handed out
     /// names: never the request's own Host.
     pub(crate) fn app_origin(&self) -> String {

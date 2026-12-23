@@ -413,32 +413,41 @@ pub async fn ensure(backend: &Backend, progress: impl Fn(&str)) -> anyhow::Resul
     for part in out.lines().filter_map(|l| l.strip_prefix(TOOK)) {
         tracing::info!("base image: {part}");
     }
+    let (group, member) = BASE.split_once(':').expect("BASE is group:member");
+    seal(backend, BUILDER, group, member).await
+}
+
+/// Keeps builder VM `builder`'s disk as snapshot `group:member`, then
+/// removes the VM: stopped cleanly first, and on Linux without the blocks
+/// of what was downloaded and deleted, which msb's snapshot would copy and
+/// sync, and every machine would keep (the base: 5.85 GB, 4.78 GB
+/// without). On macOS msb clones the disk (APFS) instead of copying it.
+pub(crate) async fn seal(
+    backend: &Backend,
+    builder: &str,
+    group: &str,
+    member: &str,
+) -> anyhow::Result<()> {
     let start = std::time::Instant::now();
-    msb.stop(BUILDER).await?;
-    tracing::info!("base image: stop {} s", start.elapsed().as_secs());
-    // The builder's disk still holds what the recipe downloaded and
-    // deleted, which msb's snapshot would copy and sync, and every machine
-    // would keep: 5.85 GB, 4.78 GB without. On macOS msb clones the disk
-    // (APFS) instead of copying it.
+    backend.stop(builder).await?;
+    tracing::info!("{group} image: stop {} s", start.elapsed().as_secs());
     #[cfg(target_os = "linux")]
     {
         let start = std::time::Instant::now();
-        let dir = backend.sandbox_dir(BUILDER);
+        let dir = backend.sandbox_dir(builder);
         match tokio::task::spawn_blocking(move || crate::trim::free_blocks(&dir)).await? {
             Ok(n) => tracing::info!(
-                "base image: trim {} s ({:.1} GiB of free blocks)",
+                "{group} image: trim {} s ({:.1} GiB of free blocks)",
                 start.elapsed().as_secs(),
                 n as f64 / f64::from(1u32 << 30)
             ),
-            Err(e) => tracing::warn!("base image: its free blocks stay on disk: {e:#}"),
+            Err(e) => tracing::warn!("{group} image: its free blocks stay on disk: {e:#}"),
         }
     }
     let start = std::time::Instant::now();
-    let (group, member) = BASE.split_once(':').expect("BASE is group:member");
-    msb.snapshot(BUILDER, group, member).await?;
-    tracing::info!("base image: snapshot {} s", start.elapsed().as_secs());
-    msb.remove(BUILDER).await?;
-    Ok(())
+    backend.snapshot(builder, group, member).await?;
+    tracing::info!("{group} image: snapshot {} s", start.elapsed().as_secs());
+    backend.remove(builder).await
 }
 
 /// The image a Sprite starts from and the recipe it then runs as root:

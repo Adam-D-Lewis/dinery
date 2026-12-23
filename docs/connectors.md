@@ -92,6 +92,37 @@ Each connection shows when its token was last renewed and when it next is. When 
 
 **What you should see:** a connection named `github-<account>-app`. Grant it like any credential; the sandbox gets `GH_TOKEN` with a placeholder. dinery mints a new hour-long token from the app's key before each one ends, so you never sign in again. Uninstall the app on GitHub to remove its access there.
 
+**What its tokens can do.** Each token dinery mints asks GitHub for less than the app holds: contents, pull requests and issues (write), actions and checks (read), and no workflow files. An agent can clone, push branches, open and merge pull requests, comment, and read CI results with `git` and `gh`. GitHub refuses a push that changes a file under `.github/workflows/`, whoever wrote the change: a branch that merges in or rebases onto a `main` whose workflows changed cannot be pushed with it either. Update such a branch on GitHub (**Update branch** on the pull request), or use a connection that may change workflows.
+
+Limit a connection further, or let it change workflow files, from the terminal. Each run sets every limit (no `--repo`: every repository the app is installed on; no `--workflows`: no workflow files), mints a token with the new limits at once and revokes the old one:
+
+```sh
+dine connect github limit github-octo-org-app --repo octo-org/website          # only that repository
+dine connect github limit github-octo-org-app                                  # every repository again
+dine connect github limit github-octo-org-app --repo octo-org/website --workflows --as "Website CI"
+```
+
+`--as` keeps the connection as it is and makes a second one on the same installation with the limits given (not the first one's), so only the sandboxes you grant it can change workflows. Installing the app again keeps a connection's limits and never changes a second one. Removing a connection revokes its token. If GitHub refuses a connection's limits (a repository was renamed or removed from the installation), the connection asks to be fixed with `dine connect github limit`. An installation whose permissions you reduced on GitHub gets tokens with what it still holds.
+
+The app itself keeps workflows (write), so that a connection can be allowed them. If no connection of yours needs workflow files, remove the permission from the app on GitHub (the app's settings, **Permissions & events**); `--workflows` then fails. A dinery older than this one ignores the limits and mints tokens for every repository and permission again: do not move the control plane to an older build while connections are limited.
+
+> [!WARNING]
+> **Granting a GitHub connection lets an agent run code with the repositories' Actions secrets.** A workflow runs on GitHub's runners with the repository's secrets, and with `id-token: write` gets OIDC tokens for any cloud role that trusts the repository. dinery cannot see or stop this: it happens on GitHub. Workflow edits are off by default, but the remaining permissions still start existing workflows with the agent's code or input:
+>
+> - a push to a branch (`contents: write`) runs workflows on `push`, with that branch's code;
+> - a pull request from a branch of the same repository (not a fork) runs workflows on `pull_request` with the branch's code and the repository's secrets;
+> - a pushed tag runs release workflows on tags;
+> - `POST /repos/{owner}/{repo}/dispatches` (`contents: write`) runs `repository_dispatch` workflows with a payload the agent chooses;
+> - issues, comments and pull requests (`issues` and `pull_requests: write`) run `issues`, `issue_comment` and `pull_request_target` workflows, which hold secrets and often put the event's text into scripts;
+> - local actions (`.github/actions/`) and scripts a workflow runs are ordinary files, not covered by the workflows permission.
+>
+> Hold what the token can do on GitHub's side:
+>
+> - Keep secrets in [environments](https://docs.github.com/en/actions/managing-workflow-runs-and-deployments/managing-deployments/managing-environments-for-deployment) with required reviewers, not as repository secrets.
+> - Protect the branches and tags deploys run from with [rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets) (required pull requests and reviews, no force-push or deletion, who may create tags).
+> - Trust cloud roles for OIDC only from an environment or a protected branch (the `sub` claim), never the whole repository.
+> - Limit the connection to the repositories the agent works on (`--repo`).
+
 ### Google
 
 Google needs an OAuth client of your own, made once by the fleet's owner. No API can make one, so this is done by hand in the [Google Cloud console](https://console.cloud.google.com/):

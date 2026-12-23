@@ -288,6 +288,34 @@ fn links_never_run_script_and_open_in_a_new_tab_without_a_handle_on_the_app() {
     );
 }
 
+/// What publishing says of an HTML document's links the sanitiser takes
+/// the address from, so its agent can fix them: each such address, in the
+/// document's order, cut short when long. A link it keeps, an anchor with
+/// no address and a Markdown document say nothing.
+#[test]
+fn a_link_whose_address_is_removed_is_named_when_published() {
+    let s = store();
+    let pdf = format!("data:application/pdf;base64,{}", "JVBERi0xLjQK".repeat(40));
+    let html = format!(
+        "<p><a href=\"{pdf}\">Download the original PDF</a> <a href=\"https://example.com/x\">ok</a> <a name=top>top</a> <a href=\"javascript:alert(1)\">j</a> <a href=\"report.pdf\">r</a> <a href=\"mailto:alice@example.com\">m</a> <a href=\"report.pdf\">again</a></p>"
+    );
+    let a = s
+        .publish(&bobs_sandbox(), file("p.html", &html), 1)
+        .unwrap();
+    assert_eq!(
+        s.removed_links(&a),
+        vec![
+            format!("{}...", &pdf[..60]),
+            "javascript:alert(1)".to_owned(),
+            "report.pdf".to_owned(),
+        ]
+    );
+    let md = s
+        .publish(&bobs_sandbox(), file("r.md", "[x](data:text/html,x)"), 1)
+        .unwrap();
+    assert!(s.removed_links(&md).is_empty());
+}
+
 #[test]
 fn only_images_over_https_or_inline_are_fetched_and_nothing_else_is_loaded() {
     let h = shown(concat!(
@@ -615,6 +643,30 @@ fn an_image_is_a_document_of_its_own_kind_kept_as_sent_with_its_type() {
     assert!(s.get_as(&Principal::Owner, &a.id).is_err());
 }
 
+const PDF: &[u8] = b"%PDF-1.7\n1 0 obj << /Type /Catalog /OpenAction << /S /JavaScript /JS (app.alert(1)) >> >> endobj\n%%EOF\n";
+
+/// A PDF can carry script, so it is kept as sent and only ever handed over
+/// whole, for its reader to save: never sanitised, never sent to an older
+/// app as text, never served at the address the app shows images from.
+#[test]
+fn a_pdf_is_a_document_of_its_own_kind_kept_as_sent_and_never_shown() {
+    let s = store();
+    let a = upload(&s, "Q3 report.PDF", PDF).unwrap();
+    assert_eq!(a.format, Format::Pdf);
+    assert_eq!(a.media.as_deref(), Some("application/pdf"));
+    assert_eq!(a.title, "Q3 report");
+    assert_eq!(read_all(&s, &Principal::Owner, &a.id).unwrap(), PDF);
+    assert!(s.get_as(&Principal::Owner, &a.id).is_err());
+    assert!(
+        s.read_image(&Principal::Owner, &users(), &a.id, None, 0)
+            .is_err()
+    );
+    // What it says it is, or refused; and it brings no files.
+    let e = upload(&s, "fake.pdf", b"<html><script>x()</script>").unwrap_err();
+    assert!(e.contains("fake.pdf"), "{e}");
+    assert!(upload_with(&s, "r.pdf", PDF, &[("chart.png", PNG)]).is_err());
+}
+
 #[test]
 fn a_documents_own_images_are_kept_with_it_and_read_by_their_path_by_whom_may_see_it() {
     let s = store();
@@ -858,4 +910,17 @@ fn nothing_is_kept_that_would_leave_the_disk_below_its_floor() {
     let e = s.begin(&other, begin(200 << 20), 1).unwrap_err();
     assert!(e.contains("disk"), "{e}");
     s.begin(&other, begin(50 << 20), 1).unwrap();
+}
+
+/// RUSTSEC-2026-0716 (.cargo/audit.toml): a `<set>` with a script address
+/// inside `<math>` leaves nothing that runs, as dine's policy keeps neither.
+#[test]
+fn a_mathml_set_with_a_script_address_leaves_nothing() {
+    let h = shown(
+        r#"<p>x</p><math xmlns="http://www.w3.org/1998/Math/MathML"><set href="javascript:alert(1)"><mi>x</mi></set></math>"#,
+    );
+    let lower = h.to_ascii_lowercase();
+    for bad in ["javascript:", "<set", "<math", "href"] {
+        assert!(!lower.contains(bad), "{bad} in {h}");
+    }
 }

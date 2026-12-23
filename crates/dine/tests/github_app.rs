@@ -16,6 +16,14 @@ type Seen = Arc<Mutex<Vec<String>>>;
 
 /// An API answering every request with `status` and `body`.
 async fn api(status: u16, body: &'static str) -> (String, Seen) {
+    api_with(move |_| (status, body.to_owned())).await
+}
+
+/// An API answering each request (as recorded) as `answer` says.
+async fn api_with(
+    answer: impl Fn(&str) -> (u16, String) + Send + Sync + 'static,
+) -> (String, Seen) {
+    let answer = Arc::new(answer);
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", l.local_addr().unwrap());
     let seen: Seen = Arc::default();
@@ -24,6 +32,7 @@ async fn api(status: u16, body: &'static str) -> (String, Seen) {
         loop {
             let (mut s, _) = l.accept().await.unwrap();
             let log = log.clone();
+            let answer = answer.clone();
             tokio::spawn(async move {
                 let mut req = Vec::new();
                 let mut buf = vec![0u8; 8192];
@@ -46,6 +55,7 @@ async fn api(status: u16, body: &'static str) -> (String, Seen) {
                         }
                     }
                 }
+                let (status, body) = answer(&String::from_utf8_lossy(&req));
                 let out = format!(
                     "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
@@ -180,4 +190,132 @@ async fn github_being_down_is_tried_again() {
     .await
     .unwrap_err();
     assert!(matches!(e, RefreshError::Failed(_)), "{e}");
+}
+
+/// The JSON body of a recorded request.
+fn body_of(request: &str) -> serde_json::Value {
+    let (_, body) = request.split_once("\r\n\r\n").expect("a request");
+    serde_json::from_str(body).unwrap_or_else(|e| panic!("{e}: {body:?}"))
+}
+
+/// The permissions a minted token asked for, as GitHub was sent them.
+async fn asked_for(r: &Refresh, seen: &Seen) -> serde_json::Value {
+    refresh(&dine::push::http_client().unwrap(), r, 1_795_000_000)
+        .await
+        .unwrap();
+    body_of(&seen.lock().unwrap().last().unwrap().clone())
+}
+
+const TOKEN: &str = r#"{"token":"ghs_installationtoken","expires_at":"2026-11-26T13:00:00Z"}"#;
+
+#[tokio::test]
+async fn a_token_cannot_edit_workflows_unless_the_connection_allows_it() {
+    let (url, seen) = api(201, TOKEN).await;
+    let body = asked_for(&installation(&url), &seen).await;
+    // What git and gh need, and no more: workflow files are left out, so
+    // a pushed workflow cannot run with the repository's Actions secrets.
+    assert_eq!(
+        body["permissions"],
+        serde_json::json!({
+            "contents": "write",
+            "pull_requests": "write",
+            "issues": "write",
+            "actions": "read",
+            "checks": "read",
+            "metadata": "read",
+        })
+    );
+    // Every repository the app is installed on, as before.
+    assert!(body.get("repositories").is_none(), "{body}");
+
+    let allowed = Refresh {
+        github_workflows: true,
+        ..installation(&url)
+    };
+    let body = asked_for(&allowed, &seen).await;
+    assert_eq!(body["permissions"]["workflows"], "write", "{body}");
+    assert_eq!(body["permissions"]["contents"], "write", "{body}");
+}
+
+#[tokio::test]
+async fn a_connection_limited_to_repositories_mints_tokens_for_only_those() {
+    let (url, seen) = api(201, TOKEN).await;
+    let limited = Refresh {
+        github_repositories: vec!["dinery".into(), "notes".into()],
+        ..installation(&url)
+    };
+    let body = asked_for(&limited, &seen).await;
+    assert_eq!(body["repositories"], serde_json::json!(["dinery", "notes"]));
+    assert!(body["permissions"].get("workflows").is_none(), "{body}");
+}
+
+#[tokio::test]
+async fn an_installation_holding_fewer_permissions_gets_a_token_with_what_it_holds() {
+    // Its owner took issues off the app on GitHub and made pull requests
+    // read-only: GitHub refuses a token asking for more, so dine asks again
+    // for what the installation holds, never more than it asked first.
+    let (url, seen) = api_with(|req| {
+        if req.starts_with("GET /app/installations/42 ") {
+            return (
+                200,
+                r#"{"id":42,"permissions":{"contents":"write","pull_requests":"read","metadata":"read","actions":"read","checks":"read","workflows":"write","administration":"write"}}"#.into(),
+            );
+        }
+        let body = req.split_once("\r\n\r\n").unwrap().1;
+        let asked: serde_json::Value = serde_json::from_str(body).unwrap();
+        match asked["permissions"].get("issues") {
+            Some(_) => (
+                422,
+                r#"{"message":"The permissions requested are not granted to this installation."}"#.into(),
+            ),
+            None => (201, TOKEN.into()),
+        }
+    })
+    .await;
+    let fresh = refresh(
+        &dine::push::http_client().unwrap(),
+        &installation(&url),
+        1_795_000_000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(fresh.access_token, "ghs_installationtoken");
+    let body = body_of(&seen.lock().unwrap().last().unwrap().clone());
+    assert_eq!(
+        body["permissions"],
+        serde_json::json!({
+            "contents": "write",
+            "pull_requests": "read",
+            "actions": "read",
+            "checks": "read",
+            "metadata": "read",
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_repository_the_installation_does_not_reach_names_the_command_that_fixes_it() {
+    let (url, _) = api_with(|req| match req.starts_with("GET /app/installations/42 ") {
+        true => (
+            200,
+            r#"{"id":42,"permissions":{"contents":"write","pull_requests":"write","issues":"write","metadata":"read","actions":"read","checks":"read"}}"#.into(),
+        ),
+        false => (
+            422,
+            r#"{"message":"There is at least one repository that does not exist or is not accessible to the parent installation."}"#.into(),
+        ),
+    })
+    .await;
+    let limited = Refresh {
+        github_repositories: vec!["gone".into()],
+        ..installation(&url)
+    };
+    let e = refresh(&dine::push::http_client().unwrap(), &limited, 1_795_000_000)
+        .await
+        .unwrap_err();
+    let RefreshError::Refused(why) = e else {
+        panic!("not refused: {e}")
+    };
+    assert!(why.contains("not accessible"), "{why}");
+    assert!(why.contains("dine connect github limit"), "{why}");
 }

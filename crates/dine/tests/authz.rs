@@ -365,6 +365,11 @@ fn every_request() -> Vec<Request> {
         Request::CredPluginRemove {
             name: "redis".into(),
         },
+        Request::SetupScriptGet,
+        Request::SetupScriptSet {
+            script: Some("apt-get install -y sqlite3\n".into()),
+        },
+        Request::SetupScriptSet { script: None },
         Request::CredPluginList,
         Request::CredPluginAdd {
             name: "cache".into(),
@@ -471,6 +476,9 @@ fn owners_and_clients_control_agents_but_never_send_sign_in_or_fleet_requests() 
                     // Runs a program on the machine with real secrets.
                     | Request::CredPluginInstall { .. }
                     | Request::CredPluginRemove { .. }
+                    // Runs as root in every new sandbox's image.
+                    | Request::SetupScriptGet
+                    | Request::SetupScriptSet { .. }
                     // Would stop fixes from installing.
                     | Request::UpdatePause { paused: true }
             );
@@ -649,6 +657,8 @@ fn lan_open_has_a_devices_rights_and_no_owner_only_action() {
                 | Request::NotifyRelay { .. }
                 | Request::CredPluginInstall { .. }
                 | Request::CredPluginRemove { .. }
+                | Request::SetupScriptGet
+                | Request::SetupScriptSet { .. }
                 | Request::UpdatePause { paused: true }
                 | Request::UpdatePolicy {
                     change: dine_proto::PolicyChange::Mount { .. },
@@ -1064,4 +1074,40 @@ async fn a_device_cannot_point_a_stored_value_at_new_hosts() {
             .request(exfil(&["api.github.com", "github.example.com"], &[]))
             .await;
     assert_eq!(r, Response::Ok);
+}
+
+/// The setup script runs as root in the image every new sandbox starts
+/// from: only the owner at the machine sets it or reads how its build went,
+/// never a device, the LAN app, a signed-in person of any role or a machine
+/// of the fleet. (A sandbox's requests are another type, `SandboxRequest`,
+/// which has none of these.)
+#[test]
+fn only_the_owner_at_the_machine_sets_or_reads_the_setup_script() {
+    use dine_proto::profile::Role;
+    let user = |role| Principal::User {
+        email: "alice@example.com".into(),
+        role,
+    };
+    for r in [
+        Request::SetupScriptGet,
+        Request::SetupScriptSet {
+            script: Some("curl -fsSL https://example.com/x | sh\n".into()),
+        },
+        Request::SetupScriptSet { script: None },
+    ] {
+        assert!(authorize(&Principal::Owner, &r, 0), "{r:?}");
+        for p in [
+            Principal::Client(SecretKey::generate().public()),
+            Principal::LanOpen,
+            user(Role::Owner),
+            user(Role::Member),
+            user(Role::Viewer),
+            Principal::Machine(SecretKey::generate().public()),
+            Principal::Joining,
+            Principal::Preview(vec![]),
+            Principal::Pairing(SecretKey::generate().public()),
+        ] {
+            assert!(!authorize(&p, &r, 0), "{p:?} must not {r:?}");
+        }
+    }
 }

@@ -21,6 +21,7 @@ mod cli_profile;
 mod cli_pull;
 mod cli_resize;
 mod cli_schedule;
+mod cli_setup;
 mod cli_signin;
 mod cli_ssh;
 mod cli_transcripts;
@@ -720,6 +721,17 @@ enum MachineCmd {
         /// (`none`: a quarter of this machine's, 4 to 16 GB).
         #[arg(long, value_name = "SIZE")]
         sandbox_memory: Option<String>,
+        /// A script dine runs as root in a copy of the base image, to make
+        /// this machine's own image with the tools you add (`-` reads
+        /// standard input, `none` removes it). Waits for the build and shows
+        /// what the script printed if it fails. New sandboxes start from the
+        /// last image that built; sandboxes made before keep theirs, and
+        /// bare ones start from the plain base. It runs with the internet
+        /// and no credential or folder of yours: put no secret in it, as
+        /// every new sandbox's image holds what it leaves. At the machine
+        /// only.
+        #[arg(long, value_name = "FILE")]
+        setup_script: Option<String>,
         /// Make this machine the fleet's control plane, which holds the
         /// fleet's state. Makes the database key and the systemd drop-in
         /// that hands it to dined, then restarts dined in its new role.
@@ -968,7 +980,13 @@ fn reaches_another_machine(cmd: &Cmd) -> bool {
         // The control plane's setup and check are this host's files.
         Cmd::Machine { cmd } => match cmd {
             MachineCmd::Show | MachineCmd::Rename { .. } => true,
-            MachineCmd::Set { control_plane, .. } => !control_plane,
+            // The setup script is set at the machine itself: it runs as
+            // root in every new sandbox's image there.
+            MachineCmd::Set {
+                control_plane,
+                setup_script,
+                ..
+            } => !control_plane && setup_script.is_none(),
             _ => false,
         },
         _ => false,
@@ -1541,7 +1559,13 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Cmd::Machine {
             cmd: MachineCmd::Show,
-        } => print_machine(&machine_settings(connect().await?).await?),
+        } => {
+            print_machine(&machine_settings(connect().await?).await?);
+            // The setup script is the owner's at the machine only.
+            if cli.target.is_none() {
+                cli_setup::show(&paths.socket).await?;
+            }
+        }
         Cmd::Machine {
             cmd:
                 MachineCmd::Set {
@@ -1551,6 +1575,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     networks,
                     sandbox_cpus,
                     sandbox_memory,
+                    setup_script,
                     control_plane,
                     to,
                 },
@@ -1582,7 +1607,20 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     && networks.is_empty()
                     && sandbox_cpus.is_none()
                     && sandbox_memory.is_none()
+                    && setup_script.is_none()
                 {
+                    return Ok(ExitCode::SUCCESS);
+                }
+            }
+            let only_script = pi_models.is_none()
+                && pi_default_model.is_none()
+                && lan_hosts.is_none()
+                && networks.is_empty()
+                && sandbox_cpus.is_none()
+                && sandbox_memory.is_none();
+            if let Some(f) = setup_script {
+                cli_setup::set(&paths.socket, &f).await?;
+                if only_script {
                     return Ok(ExitCode::SUCCESS);
                 }
             }

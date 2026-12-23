@@ -102,11 +102,7 @@ impl Daemon {
             Self::call_link(&call.id),
         );
         self.notice(n, Audience::of(call.owner.as_deref()));
-        let url = format!(
-            "{}{}",
-            self.app_url.trim_end_matches('/'),
-            Self::call_link(&call.id)
-        );
+        let url = format!("{}{}", self.link_base(), Self::call_link(&call.id));
         Ok(Response::CallAsked { call, url })
     }
 

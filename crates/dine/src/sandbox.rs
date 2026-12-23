@@ -251,13 +251,16 @@ impl Backend {
         }
     }
 
-    /// Boots a new sandbox from the base image with `policy`.
+    /// Boots a new sandbox from the base image with `policy`, on msb from
+    /// `own` instead when given: the machine's own image, the base with its
+    /// owner's setup script run in it (`crate::own_image`).
     /// `credential_hosts`: see `policy::credential_hosts`; `lan_hosts`: the
     /// machine's (see `MachineSettings`), reachable on TCP 443; `audit`:
     /// where its traffic is logged, when the network audit is on.
     pub async fn create_from_base(
         &self,
         name: &str,
+        own: Option<&str>,
         policy: &Policy,
         credential_hosts: Vec<String>,
         lan_hosts: &[String],
@@ -268,7 +271,7 @@ impl Backend {
                 let m = &m.with_audit(audit.as_ref());
                 let reach = reach(policy, credential_hosts, lan_hosts, audit).await;
                 m.restore(
-                    crate::base::BASE,
+                    own.unwrap_or(crate::base::BASE),
                     name,
                     policy.memory_mib,
                     &restore_args(policy, &reach),
@@ -966,6 +969,19 @@ impl MsbCli {
 
     /// Boots a new sandbox of `memory_mib` from a snapshot. `flags` come
     /// from `policy::restore_args`.
+    ///
+    /// A snapshot of a VM's disk records the guest path of each folder the
+    /// VM had mounted, and msb refuses to restore it unless each one is
+    /// mounted again. The sandbox's policy is the whole list of its mounts:
+    /// one the snapshot recorded that the policy no longer has was taken
+    /// out (`dine unmount`), so `--allow-missing-resources` lets msb boot
+    /// without it. For a disk snapshot, the only kind dine makes, that
+    /// waives only this check: msb inherits nothing from the old VM and
+    /// applies each `-v` as given (microsandbox v0.7.15,
+    /// `require_recorded_mounts`). Each host folder is checked by dine
+    /// before (`check_mounts`). A full snapshot (`--full`, with memory)
+    /// would also drop a `-v` whose folder is missing: never restore one
+    /// with this flag.
     pub async fn restore(
         &self,
         snapshot: &str,
@@ -973,7 +989,7 @@ impl MsbCli {
         memory_mib: u32,
         flags: &[String],
     ) -> anyhow::Result<()> {
-        let mut a = os(&["restore", "-q", "--name", name]);
+        let mut a = os(&["restore", "-q", "--allow-missing-resources", "--name", name]);
         a.extend(flags.iter().map(OsString::from));
         a.push(snapshot.into());
         self.run_boot(name, memory_mib, &a).await.map(drop)

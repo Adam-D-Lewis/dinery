@@ -46,7 +46,8 @@ mod other {
             self,
             _cmd: &mut tokio::process::Command,
             _fds: Vec<(std::os::fd::OwnedFd, i32)>,
-        ) {
+        ) -> std::io::Result<()> {
+            Ok(())
         }
     }
     pub fn landlock_abi() -> Option<u32> {
@@ -163,8 +164,27 @@ mod linux {
 
         /// Has `cmd`'s child confine itself before it runs the program,
         /// with each `(fd, target)` of `fds` at that fd number.
-        pub fn apply(mut self, cmd: &mut tokio::process::Command, fds: Vec<(OwnedFd, RawFd)>) {
-            let ruleset = self.ruleset.take();
+        ///
+        /// Each descriptor the child uses is first given a number above
+        /// every target, so the child's `dup2` onto a target never replaces
+        /// one it still needs. Before, a ruleset that happened to be fd 3,
+        /// the plug-in's socket number, became the socket in the child,
+        /// and the plug-in failed to start ("File descriptor in bad state").
+        pub fn apply(
+            mut self,
+            cmd: &mut tokio::process::Command,
+            fds: Vec<(OwnedFd, RawFd)>,
+        ) -> std::io::Result<()> {
+            let above = fds.iter().map(|(_, to)| to + 1).max().unwrap_or(0);
+            let lift = |fd: OwnedFd| match fd.as_raw_fd() < above {
+                true => rustix::io::fcntl_dupfd_cloexec(&fd, above).map_err(std::io::Error::from),
+                false => Ok(fd),
+            };
+            let ruleset = self.ruleset.take().map(lift).transpose()?;
+            let fds = fds
+                .into_iter()
+                .map(|(fd, to)| Ok((lift(fd)?, to)))
+                .collect::<std::io::Result<Vec<_>>>()?;
             // SAFETY: the closure runs in the child between fork and exec
             // and makes only system calls; everything it uses was made
             // before the fork, and the filter it changes is the child's
@@ -181,6 +201,7 @@ mod linux {
                     )
                 });
             }
+            Ok(())
         }
     }
 
@@ -329,14 +350,9 @@ mod linux {
             if libc::setrlimit(libc::RLIMIT_NOFILE, &files) < 0 {
                 return last();
             }
+            // Each `fd` is numbered above every target (`apply`).
             for (fd, to) in fds {
-                let from = fd.as_raw_fd();
-                if from == *to {
-                    // dup2 onto itself keeps close-on-exec: clear it.
-                    if libc::fcntl(from, libc::F_SETFD, 0) < 0 {
-                        return last();
-                    }
-                } else if libc::dup2(from, *to) < 0 {
+                if libc::dup2(fd.as_raw_fd(), *to) < 0 {
                     return last();
                 }
             }
@@ -702,7 +718,10 @@ mod linux {
                 .env_clear()
                 .env("PATH", "/usr/bin:/bin")
                 .stdin(std::process::Stdio::null());
-            Confinement::new(own).unwrap().apply(&mut cmd, Vec::new());
+            Confinement::new(own)
+                .unwrap()
+                .apply(&mut cmd, Vec::new())
+                .unwrap();
             cmd.output().await.unwrap()
         }
 
@@ -720,6 +739,56 @@ mod linux {
                 String::from_utf8_lossy(&o.stdout),
                 String::from_utf8_lossy(&o.stderr)
             )
+        }
+
+        /// Each descriptor handed over lands at its number, whatever
+        /// numbers it and the ruleset had: here each is at the number
+        /// another goes to. Before, the child's `dup2` onto a number
+        /// replaced what was there: a ruleset that was fd 3, the plug-in's
+        /// socket number, became the socket, and the plug-in failed to
+        /// start ("File descriptor in bad state").
+        #[tokio::test]
+        async fn descriptors_land_at_their_numbers_whatever_numbers_they_had() {
+            use std::io::Write;
+            let own = temp("fds");
+            let conf = Confinement::new(&own).unwrap();
+            let pairs: Vec<_> = (0..3)
+                .map(|_| std::os::unix::net::UnixStream::pair().unwrap())
+                .collect();
+            for ((_, peer), b) in pairs.iter().zip([b"AA", b"BB", b"CC"]) {
+                (&*peer).write_all(b).unwrap();
+            }
+            let raw: Vec<RawFd> = pairs.iter().map(|(s, _)| s.as_raw_fd()).collect();
+            // The first goes where the second is, the second where the
+            // first is, the third where the ruleset is (or to its own).
+            let third = conf.ruleset.as_ref().map_or(raw[2], AsRawFd::as_raw_fd);
+            let targets = [raw[1], raw[0], third];
+            let mut fds = Vec::new();
+            let mut peers = Vec::new();
+            for ((s, peer), to) in pairs.into_iter().zip(targets) {
+                fds.push((OwnedFd::from(s), to));
+                peers.push(peer);
+            }
+            let mut cmd = tokio::process::Command::new("/usr/bin/python3");
+            // What waits at each number, or `-` for nothing (not to block).
+            let script = r#"
+import os, sys
+def at(f):
+    os.set_blocking(f, False)
+    try:
+        return os.read(f, 2).decode()
+    except BlockingIOError:
+        return "-"
+print(*(at(int(f)) for f in sys.argv[1:]))
+"#;
+            cmd.args(["-I", "-c", script])
+                .args(targets.iter().map(|t| t.to_string()))
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .stdin(std::process::Stdio::null());
+            conf.apply(&mut cmd, fds).unwrap();
+            let o = cmd.output().await.unwrap();
+            assert_eq!(out(&o).trim(), "AA BB CC", "{o:?}");
         }
 
         #[tokio::test]
@@ -837,7 +906,10 @@ print("data", resource.getrlimit(resource.RLIMIT_DATA)[0] <= 2 << 30)
                 handle.block_on(async {
                     let mut cmd = tokio::process::Command::new("/bin/sleep");
                     cmd.arg("30").kill_on_drop(true);
-                    Confinement::new(&own2).unwrap().apply(&mut cmd, Vec::new());
+                    Confinement::new(&own2)
+                        .unwrap()
+                        .apply(&mut cmd, Vec::new())
+                        .unwrap();
                     spawn(cmd).await.unwrap()
                 })
             })

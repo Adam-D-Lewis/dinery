@@ -19,7 +19,7 @@ article h1, article h2, article h3, article h4 { font-weight: 600; line-height: 
 article h1 { font-size: 20px; } article h2 { font-size: 17px; } article h3, article h4 { font-size: 15px; }
 article > :first-child { margin-top: 0; }
 article p, article ul, article ol, article pre, article table, article blockquote { margin: 0 0 1em; }
-article a { color: var(--accent); }
+article a { color: var(--accent); } article a:not([href]) { color: inherit; text-decoration: none; }
 article code { font: 13px/1.5 "Cascadia Code", ui-monospace, Menlo, monospace; background: var(--code); padding: 1px 4px; border-radius: 4px; }
 article pre { background: var(--code); border: 1px solid var(--line); padding: 12px; border-radius: 8px; overflow-x: auto; }
 article pre code { padding: 0; background: none; }

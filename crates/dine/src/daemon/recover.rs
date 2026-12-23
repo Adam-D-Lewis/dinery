@@ -477,14 +477,7 @@ impl Daemon {
             id,
             Some("rebuilding the sandbox from its last checkpoint".into()),
         );
-        msb.create_from_base(
-            &name,
-            &w.policy,
-            self.credential_hosts(w)?,
-            &self.machine_settings().lan_hosts,
-            self.net_audit(w)?,
-        )
-        .await?;
+        self.create_vm(msb, w).await?;
         let w = &self.require(&w.id)?;
         let msb = &self.msb_for(w)?;
         self.boot(msb, w, super::lifecycle::Fresh::New).await?;

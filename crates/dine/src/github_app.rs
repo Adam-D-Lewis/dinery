@@ -10,8 +10,69 @@
 use crate::oauth::{Fresh, Refresh, RefreshError};
 use rustls::pki_types::{PrivateKeyDer, pem::PemObject};
 
-/// What a GitHub App connection allows, in words.
-pub const ACCESS: &str = "The repositories the app is installed on: code, pull requests, issues";
+/// What a GitHub App connection's tokens allow, in words.
+pub fn access(r: &Refresh) -> String {
+    let repos = match r.github_repositories.as_slice() {
+        [] => "The repositories the app is installed on".to_owned(),
+        names => format!("Only {}", names.join(", ")),
+    };
+    match r.github_workflows {
+        true => format!(
+            "{repos}: code, pull requests, issues and workflow files (a pushed workflow runs with the repository's Actions secrets)"
+        ),
+        false => format!("{repos}: code, pull requests, issues. Cannot change workflow files."),
+    }
+}
+
+/// The repository names a connection on `account`'s installation is
+/// limited to, from what the owner typed: `name` or `account/name`.
+/// Sorted, each once. Nothing is asked of GitHub.
+pub fn repository_names(account: &str, given: &[String]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for g in given {
+        let g = g.trim();
+        let name = match g.split_once('/') {
+            Some((owner, name)) if owner.eq_ignore_ascii_case(account) => name,
+            Some(_) => {
+                return Err(format!(
+                    "{g} is not a repository of {account}, the account this app installation is on"
+                ));
+            }
+            None => g,
+        };
+        let ok = !name.is_empty()
+            && name.len() <= 100
+            && name != "."
+            && name != ".."
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        if !ok {
+            return Err(format!("{g:?} is not a GitHub repository name"));
+        }
+        out.push(name.to_owned());
+    }
+    out.sort_by_key(|n| n.to_ascii_lowercase());
+    out.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    Ok(out)
+}
+
+/// Revokes installation token `token` (`DELETE /installation/token`, as
+/// the token itself), so a token minted before narrower limits stops
+/// working at once instead of within the hour. Nothing secret is in an
+/// error.
+pub async fn revoke(http: &reqwest::Client, token: &str) -> anyhow::Result<()> {
+    let url = format!("{}/installation/token", api().trim_end_matches('/'));
+    let r = github(http, reqwest::Method::DELETE, &url, token)
+        .send()
+        .await
+        .map_err(|_| anyhow::anyhow!("GitHub could not be reached"))?;
+    match r.status().as_u16() {
+        // 401: it had expired or was revoked already.
+        204 | 401 => Ok(()),
+        s => anyhow::bail!("GitHub answered HTTP {s}"),
+    }
+}
 
 /// GitHub's REST API.
 pub const API: &str = "https://api.github.com";
@@ -103,16 +164,95 @@ struct TokenAnswer {
     expires_at: String,
 }
 
-/// A new installation access token for `r` (an [`installation_refresh`]).
-/// GitHub answers 401 for a key it no longer knows (deleted or the app
-/// removed) and 404 for an installation that is gone: both are refused,
-/// so the owner is told. Nothing secret is in an error.
-pub async fn mint(http: &reqwest::Client, r: &Refresh, now: u64) -> Result<Fresh, RefreshError> {
-    let jwt = app_jwt(&pem_of(r)?, &r.client_id, now).map_err(RefreshError::Refused)?;
-    let answer = github(http, reqwest::Method::POST, &r.token_url, &jwt)
+/// What a token minted for `r` is asked for: `permissions`, on the
+/// repositories `r` is limited to (none: all the installation's).
+fn token_request(r: &Refresh, permissions: &serde_json::Value) -> serde_json::Value {
+    let mut body = serde_json::json!({ "permissions": permissions });
+    if !r.github_repositories.is_empty() {
+        body["repositories"] = serde_json::json!(r.github_repositories);
+    }
+    body
+}
+
+#[derive(serde::Deserialize)]
+struct Message {
+    message: String,
+}
+
+#[derive(serde::Deserialize)]
+struct Held {
+    #[serde(default)]
+    permissions: serde_json::Map<String, serde_json::Value>,
+}
+
+/// Of `asked`, what an installation holding `held` can be given: each
+/// permission it holds, at the lower of the two levels.
+fn within(
+    asked: &serde_json::Value,
+    held: &serde_json::Map<String, serde_json::Value>,
+) -> serde_json::Value {
+    let rank = |v: &serde_json::Value| match v.as_str() {
+        Some("write") => 2,
+        Some("read") => 1,
+        _ => 0,
+    };
+    let mut out = serde_json::Map::new();
+    for (k, v) in asked.as_object().into_iter().flatten() {
+        if let Some(h) = held.get(k).filter(|h| rank(h) > 0) {
+            out.insert(k.clone(), if rank(h) < rank(v) { h } else { v }.clone());
+        }
+    }
+    serde_json::Value::Object(out)
+}
+
+/// The permissions installation `r` holds now (`GET /app/installations/{id}`).
+async fn held(
+    http: &reqwest::Client,
+    r: &Refresh,
+    jwt: &str,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let url = r.token_url.strip_suffix("/access_tokens")?;
+    let answer = github(http, reqwest::Method::GET, url, jwt)
         .send()
         .await
-        .map_err(|_| RefreshError::Failed("GitHub could not be reached".into()))?;
+        .ok()?;
+    if !answer.status().is_success() {
+        return None;
+    }
+    let bytes = crate::avatar::capped(answer, 64 * 1024).await?;
+    serde_json::from_slice::<Held>(&bytes)
+        .ok()
+        .map(|h| h.permissions)
+}
+
+/// A new installation access token for `r` (an [`installation_refresh`]),
+/// with only the permissions and repositories `r` allows, never all the
+/// app holds. An installation whose owner took permissions off the app
+/// gets a token with those it still holds. GitHub answers 401 for a key
+/// it no longer knows (deleted or the app removed), 404 for an
+/// installation that is gone, and 422 for limits it will not give (a
+/// repository not in the installation): all are refused, so the owner is
+/// told. Nothing secret is in an error.
+pub async fn mint(http: &reqwest::Client, r: &Refresh, now: u64) -> Result<Fresh, RefreshError> {
+    let jwt = app_jwt(&pem_of(r)?, &r.client_id, now).map_err(RefreshError::Refused)?;
+    let mut permissions = token_permissions(r.github_workflows);
+    let mut narrowed = false;
+    let answer = loop {
+        let answer = github(http, reqwest::Method::POST, &r.token_url, &jwt)
+            .header("content-type", "application/json")
+            .body(token_request(r, &permissions).to_string())
+            .send()
+            .await
+            .map_err(|_| RefreshError::Failed("GitHub could not be reached".into()))?;
+        if answer.status().as_u16() != 422 || narrowed {
+            break answer;
+        }
+        narrowed = true;
+        match held(http, r, &jwt).await.map(|h| within(&permissions, &h)) {
+            Some(fewer) if fewer != permissions => permissions = fewer,
+            _ => break answer,
+        }
+    };
     let status = answer.status().as_u16();
     match status {
         200..=299 => {}
@@ -125,6 +265,22 @@ pub async fn mint(http: &reqwest::Client, r: &Refresh, now: u64) -> Result<Fresh
             return Err(RefreshError::Refused(
                 "GitHub has no such installation: the app was uninstalled or suspended".into(),
             ));
+        }
+        422 => {
+            let why = crate::avatar::capped(answer, 64 * 1024)
+                .await
+                .and_then(|b| serde_json::from_slice::<Message>(&b).ok())
+                .map(|m| {
+                    m.message
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(300)
+                        .collect()
+                })
+                .unwrap_or_else(|| "no reason given".to_owned());
+            return Err(RefreshError::Refused(format!(
+                "GitHub would not give a token with the connection's limits ({why}); change them with dine connect github limit"
+            )));
         }
         _ => {
             return Err(RefreshError::Failed(format!(
@@ -201,18 +357,32 @@ pub fn api() -> String {
     std::env::var("DINE_GITHUB_API").unwrap_or_else(|_| API.into())
 }
 
-/// The permissions the app asks for: what agents do with a repository
-/// (clone, push, pull requests, issues, workflow files, CI results).
-fn permissions() -> serde_json::Value {
-    serde_json::json!({
+/// The permissions a token is minted with: what agents do with a
+/// repository through git and gh (clone, push, pull requests, issues, CI
+/// results), and workflow files only with `workflows`. A token that may
+/// change workflow files can push one that runs on GitHub's runners with
+/// the repository's Actions secrets, so that is the owner's choice per
+/// connection.
+pub fn token_permissions(workflows: bool) -> serde_json::Value {
+    let mut p = serde_json::json!({
         "contents": "write",
         "pull_requests": "write",
         "issues": "write",
-        "workflows": "write",
         "actions": "read",
         "checks": "read",
         "metadata": "read",
-    })
+    });
+    if workflows {
+        p["workflows"] = "write".into();
+    }
+    p
+}
+
+/// The permissions the app asks for: the most a token may have, workflow
+/// files included so an owner can allow them on a connection. Each token
+/// asks for less ([`token_permissions`]).
+fn permissions() -> serde_json::Value {
+    token_permissions(true)
 }
 
 /// The manifest that makes the fleet's app ("Registering a GitHub App from

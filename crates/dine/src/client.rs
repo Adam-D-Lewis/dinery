@@ -117,6 +117,7 @@ impl Client {
             cols,
             rows,
             activity: false,
+            proofs: false,
         }))
         .await?;
         Ok(a)

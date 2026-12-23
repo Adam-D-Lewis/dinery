@@ -23,23 +23,34 @@ pub struct World {
 }
 
 /// The stand-in msb's directory. A sandbox the test never removed leaves
-/// its detached `dine-guest services keep` running, as a real VM would
-/// until it stops: dropped once dined is gone (so it starts no new one),
-/// this ends them, or every test run leaves more processes behind, then
-/// removes the directory.
+/// its detached `dine-guest services keep` (and any real session server)
+/// running, as a real VM would until it stops: dropped once dined is gone
+/// (so it starts no new one), this ends them, or every test run leaves
+/// more processes behind, then removes the directory.
 struct MsbDir(super::TempDir);
 
 impl Drop for MsbDir {
     fn drop(&mut self) {
         let vms = std::fs::read_dir(self.0.join("vms"));
         for vm in vms.into_iter().flatten().flatten() {
-            let pid = std::fs::read_to_string(vm.path().join("fs/run/dine/services.pid"));
-            if let Some(pid) = pid
-                .ok()
-                .and_then(|p| p.trim().parse().ok())
-                .and_then(rustix::process::Pid::from_raw)
-            {
-                let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
+            let run = vm.path().join("fs/run/dine");
+            // Its keeper, and the real session servers a test ran in it
+            // (`real-sessions`): a failed test keeps the directory, which
+            // would keep them running.
+            let servers = std::fs::read_dir(&run).into_iter().flatten().flatten();
+            let pids = std::iter::once(run.join("services.pid")).chain(
+                servers
+                    .map(|e| e.path())
+                    .filter(|p| p.extension().is_some_and(|x| x == "server")),
+            );
+            for file in pids {
+                if let Some(pid) = std::fs::read_to_string(file)
+                    .ok()
+                    .and_then(|p| p.trim().parse().ok())
+                    .and_then(rustix::process::Pid::from_raw)
+                {
+                    let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
+                }
             }
         }
     }
@@ -215,14 +226,6 @@ impl World {
             .is_dir()
     }
 
-    /// The state dined saved for sandbox `ws`: what a dined started after a
-    /// crash takes up.
-    fn saved_state(&self, ws: &dine_proto::WorkspaceId) -> Option<SandboxState> {
-        let saved = self.d.home.join(format!("data/workspaces/{ws}.json"));
-        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(saved).ok()?).ok()?;
-        serde_json::from_value(v.get("state")?.clone()).ok()
-    }
-
     pub async fn wait_running(&self, id: &AgentId) {
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
@@ -234,10 +237,7 @@ impl World {
                 w.detail,
                 self.d.log()
             );
-            // dined shows a change a moment before it is on disk; a test
-            // that crashes dined next needs the saved state to be running.
-            if w.state == SandboxState::Running && self.saved_state(&id.workspace) == Some(w.state)
-            {
+            if w.state == SandboxState::Running {
                 return;
             }
             assert!(Instant::now() < deadline, "{w:?}\n{}", self.d.log());

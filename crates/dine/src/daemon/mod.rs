@@ -44,6 +44,7 @@ mod netaudit;
 pub mod notify;
 mod oauth;
 mod orchestrator;
+mod own_image;
 mod pause;
 mod previews;
 mod profile;
@@ -145,6 +146,8 @@ pub struct Daemon {
     /// is then dialed through it, never at an n0 relay it may still announce.
     dial_via: Option<iroh::RelayUrl>,
     app_url: String,
+    /// `DINE_APP_URL` as the owner set it, if they did (`link_base`).
+    app_url_given: Option<String>,
     connections: Mutex<HashMap<PublicKey, Vec<Connection>>>,
     /// Listening TCP ports per sandbox and what each serves, polled from
     /// dine-guest. Page titles are page-controlled and never logged.
@@ -257,6 +260,15 @@ pub struct Daemon {
     /// This machine's own settings (`crate::machine`), for new sandboxes.
     machine: Mutex<dine_proto::MachineSettings>,
     machine_path: PathBuf,
+    /// The setup script and the image it makes (`crate::own_image`).
+    own_image: crate::own_image::Store,
+    /// One build of that image at a time (`ensure_own_image`).
+    own_build: tokio::sync::Mutex<()>,
+    /// The image being built, or about to be, for the owner to see.
+    own_building: Mutex<Option<String>>,
+    /// Held to read while a sandbox is made from the image, and to write
+    /// while an old image is deleted.
+    own_use: tokio::sync::RwLock<()>,
     /// Wakes the scheduler: a change, or a run for it to start.
     schedules_wake: tokio::sync::Notify,
     /// GitHub repository lists per credential, kept on disk.
@@ -557,7 +569,8 @@ pub async fn run(
         fleet_changes: watch::channel(0).0,
         relays: tokio::sync::Mutex::new(relays.clone()),
         dial_via,
-        app_url: std::env::var("DINE_APP_URL").unwrap_or_else(|_| "http://127.0.0.1:7433/".into()),
+        app_url_given: std::env::var("DINE_APP_URL").ok(),
+        app_url: std::env::var("DINE_APP_URL").unwrap_or_else(|_| crate::app::LOCAL_URL.into()),
         connections: Mutex::default(),
         ports: Mutex::default(),
         activity: Mutex::default(),
@@ -630,6 +643,10 @@ pub async fn run(
         profile_unreadable: std::sync::atomic::AtomicBool::new(profile_unreadable),
         machine: Mutex::new(crate::machine::load(&paths.data.join("machine.json"))),
         machine_path: paths.data.join("machine.json"),
+        own_image: crate::own_image::Store::new(&paths.data),
+        own_build: tokio::sync::Mutex::new(()),
+        own_building: Mutex::new(None),
+        own_use: tokio::sync::RwLock::new(()),
         schedules_wake: tokio::sync::Notify::new(),
         delegations: Mutex::default(),
         uplinks: Mutex::default(),
@@ -786,11 +803,13 @@ pub async fn run(
     tokio::spawn({
         let d = d.clone();
         async move {
-            if !in_use {
-                return;
-            }
-            if let Err(e) = crate::base::ensure(&d.msb, |s| tracing::info!("{s}")).await {
+            if in_use && let Err(e) = crate::base::ensure(&d.msb, |s| tracing::info!("{s}")).await {
                 tracing::warn!("building the base image: {e:#}");
+            }
+            // The image the owner's setup script makes, on the base of
+            // this build, or none when the script was removed.
+            if d.msb.kind() == crate::sandbox::Kind::Msb {
+                d.ensure_own_image().await;
             }
         }
     });
@@ -1053,12 +1072,14 @@ struct Saves {
 }
 
 impl Saves {
-    /// The next change's number; taken under the lock on every workspace,
-    /// so numbers follow the order of the changes.
+    /// The next change's number; taken under the workspace's slot, so
+    /// numbers follow the order of its changes.
     fn number(&self) -> u64 {
         self.next.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// Workspace `id`'s last change written. Held while a change to it is
+    /// made, written and shown; taken before the lock on every workspace.
     fn slot(&self, id: &WorkspaceId) -> Arc<Mutex<Option<u64>>> {
         self.written
             .lock()
@@ -1066,6 +1087,17 @@ impl Saves {
             .entry(id.clone())
             .or_default()
             .clone()
+    }
+
+    /// A new slot for workspace `id`, made just now: one removed before
+    /// under the same id is not held back by its removal.
+    fn fresh_slot(&self, id: &WorkspaceId) -> Arc<Mutex<Option<u64>>> {
+        let slot = Arc::<Mutex<Option<u64>>>::default();
+        self.written
+            .lock()
+            .unwrap()
+            .insert(id.clone(), slot.clone());
+        slot
     }
 }
 
@@ -1113,46 +1145,67 @@ impl Daemon {
 
     /// Applies `f` to a workspace and persists it. Returns the new value.
     ///
-    /// The file is written (and synced) outside the lock on every
-    /// workspace, under this workspace's own: a slow disk or one busy
-    /// sandbox holds up no other. Changes are numbered under the lock, and
-    /// a write never replaces a later one.
+    /// The change is shown (to `get`, the API, every other task) only once
+    /// its file is written and synced, so a dined killed at any moment
+    /// comes back with every change anyone was shown. Before, a change was
+    /// shown first and written after: a dined killed in between forgot a
+    /// change a client had seen (a sandbox shown paused came back running).
+    ///
+    /// The file is written outside the lock on every workspace, under this
+    /// workspace's own (`Saves::slot`): a slow disk or one busy sandbox
+    /// holds up no other, and changes to one workspace are made, written
+    /// and shown one at a time, in order.
     fn update(&self, id: &WorkspaceId, f: impl FnOnce(&mut Workspace)) -> Option<Workspace> {
-        let (w, n) = {
-            let mut map = self.workspaces.lock().unwrap();
-            let w = map.get_mut(id)?;
-            f(w);
-            (w.clone(), self.saves.number())
-        };
-        if let Err(e) = self.persist(&w, n) {
+        let slot = self.saves.slot(id);
+        let mut written = slot.lock().unwrap();
+        let mut w = self.get(id)?;
+        f(&mut w);
+        if let Err(e) = self.save_as(&mut written, &w, self.saves.number()) {
             tracing::error!("saving {id}: {e}");
         }
+        *self.workspaces.lock().unwrap().get_mut(id)? = w.clone();
+        drop(written);
         self.changed();
         Some(w)
     }
 
-    /// Writes `w` as change `n` (`Saves::number`, taken under the lock on
-    /// every workspace), unless a later change was written already or the
-    /// workspace was removed.
-    fn persist(&self, w: &Workspace, n: u64) -> anyhow::Result<()> {
-        let slot = self.saves.slot(&w.id);
+    /// Like `update`, for a change decided against every workspace (room
+    /// on this machine, a free address): `f` runs under the lock on every
+    /// workspace, held until the change is written and shown, so no other
+    /// such decision sees the machine without it. An error from `f`
+    /// changes nothing.
+    fn update_checked<T>(
+        &self,
+        id: &WorkspaceId,
+        f: impl FnOnce(&BTreeMap<WorkspaceId, Workspace>, &mut Workspace) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        let slot = self.saves.slot(id);
         let mut written = slot.lock().unwrap();
+        let mut all = self.workspaces.lock().unwrap();
+        let mut w = all
+            .get(id)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("no workspace {id}"))?;
+        let t = f(&all, &mut w)?;
+        if let Err(e) = self.save_as(&mut written, &w, self.saves.number()) {
+            tracing::error!("saving {id}: {e}");
+        }
+        all.insert(id.clone(), w);
+        drop(all);
+        drop(written);
+        self.changed();
+        Ok(t)
+    }
+
+    /// Writes `w` as change `n` (`Saves::number`), with its slot
+    /// (`Saves::slot`) held as `written`, unless a later change was written
+    /// already or the workspace was removed.
+    fn save_as(&self, written: &mut Option<u64>, w: &Workspace, n: u64) -> anyhow::Result<()> {
         if written.is_none_or(|last| last < n) {
             self.store.save(w)?;
             *written = Some(n);
         }
         Ok(())
-    }
-
-    /// Writes a workspace made just now: one removed before under the same
-    /// id is not held back by its removal.
-    fn persist_new(&self, w: &Workspace) -> anyhow::Result<()> {
-        self.saves
-            .written
-            .lock()
-            .unwrap()
-            .insert(w.id.clone(), Arc::default());
-        self.persist(w, self.saves.number())
     }
 
     /// Removes workspace `id`'s file for good: no write still under way
@@ -1628,6 +1681,10 @@ impl Daemon {
             Request::MachineSettingsSet { settings } => {
                 self.set_machine_settings(settings, p).await?
             }
+            Request::SetupScriptGet => Response::SetupScript {
+                status: self.setup_script_status(),
+            },
+            Request::SetupScriptSet { script } => self.set_setup_script(script).await?,
             Request::Propose { text, catalog, .. } => {
                 self.propose(&text, &catalog, p, |_| {}).await?
             }
@@ -1815,6 +1872,15 @@ impl Daemon {
                 tags,
             } => {
                 self.token_connect(&provider, &scope, &token, label.as_deref(), &tags, p)
+                    .await?
+            }
+            Request::GithubLimits {
+                credential,
+                repositories,
+                workflows,
+                copy,
+            } => {
+                self.github_limits(&credential, &repositories, workflows, copy, p)
                     .await?
             }
             Request::ConnectionRename { credential, label } => {
