@@ -1677,6 +1677,8 @@ impl Daemon {
                     workspace: None,
                     proofs: super::grants::current_proof().into_iter().collect(),
                     removed: false,
+                    ask: vec![],
+                    born: None,
                 })
                 .await?,
             )?

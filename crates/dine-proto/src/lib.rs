@@ -2807,6 +2807,36 @@ pub enum Request {
         /// credentials (a revoke of its last one).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         removed: bool,
+        /// Credentials granted to it with approval: the ledger keeps them
+        /// (opened by the same proofs) and no value of theirs is sent.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ask: Vec<String>,
+        /// The sandbox as it was made (`Workspace::born`): another mark
+        /// under the same id is a new sandbox, whose grants start afresh.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        born: Option<String>,
+    },
+    /// From a worker: a sandbox there asks its owner to approve `action`
+    /// with a credential the grant ledger gives it with approval
+    /// (`credential`, or the only one that can). The control plane keeps
+    /// the request, rings the owner's bell, and does it once approved, with
+    /// the credential no worker holds. Replies `ApprovalAsked`.
+    CpApprovalAsk {
+        workspace: WorkspaceId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        born: Option<String>,
+        action: approvals::Action,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        credential: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<AgentId>,
+        agent_title: String,
+    },
+    /// From a worker: one of its sandbox `workspace`'s requests kept on the
+    /// control plane. Replies `Approval`.
+    CpApprovalGet {
+        workspace: WorkspaceId,
+        id: String,
     },
     /// A worker reports its sandboxes' grants once, after the upgrade that
     /// brought the grant ledger. Taken only from machines that were in the

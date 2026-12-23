@@ -25,6 +25,7 @@ mod api_guard_sandbox;
 mod app;
 mod approvals;
 mod approvals_daemon;
+mod approvals_fleet;
 mod artifacts;
 mod authz;
 mod avatar;

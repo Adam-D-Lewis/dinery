@@ -13,12 +13,12 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-const TOKEN: &str = "ya29.gmail-send-only-3c9e71";
-const SEND: &str = "google-alice-gmail-send";
+pub(crate) const TOKEN: &str = "ya29.gmail-send-only-3c9e71";
+pub(crate) const SEND: &str = "google-alice-gmail-send";
 
 /// A stand-in for gmail.googleapis.com: a send is answered with a message
 /// id. Every request is recorded whole.
-async fn fake_gmail() -> (String, Arc<Mutex<Vec<String>>>) {
+pub(crate) async fn fake_gmail() -> (String, Arc<Mutex<Vec<String>>>) {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", l.local_addr().unwrap());
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -75,7 +75,7 @@ fn connect_send_only(w: &World) {
     connect_send_only_as(w, "alice@example.com")
 }
 
-fn connect_send_only_as(w: &World, account: &str) {
+pub(crate) fn connect_send_only_as(w: &World, account: &str) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -119,7 +119,7 @@ async fn running(w: &World, id: &dine_proto::AgentId) {
 }
 
 /// Whether the sandbox's msb was ever handed `value` for a secret.
-fn handed(w: &World, value: &str) -> bool {
+pub(crate) fn handed(w: &World, value: &str) -> bool {
     use sha2::Digest;
     let sha = data_encoding::HEXLOWER.encode(&sha2::Sha256::digest(value.as_bytes()));
     w.events()
@@ -134,7 +134,7 @@ async fn approvals(w: &World) -> Vec<dine_proto::approvals::Approval> {
     }
 }
 
-fn sends(seen: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+pub(crate) fn sends(seen: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
     seen.lock()
         .unwrap()
         .iter()
@@ -143,7 +143,7 @@ fn sends(seen: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
         .collect()
 }
 
-fn out(o: &std::process::Output) -> String {
+pub(crate) fn out(o: &std::process::Output) -> String {
     format!(
         "{}{}",
         String::from_utf8_lossy(&o.stdout),
@@ -152,7 +152,7 @@ fn out(o: &std::process::Output) -> String {
 }
 
 /// The id `dine mail send` printed.
-fn asked_id(o: &std::process::Output) -> String {
+pub(crate) fn asked_id(o: &std::process::Output) -> String {
     out(o)
         .lines()
         .find_map(|l| l.strip_prefix("approval id: "))

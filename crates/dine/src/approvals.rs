@@ -23,6 +23,8 @@ pub struct Requester {
     pub agent: Option<AgentId>,
     pub agent_title: String,
     pub owner: Option<String>,
+    /// The worker it runs on (its key), when the control plane keeps it.
+    pub machine: Option<String>,
 }
 
 pub struct Store {
@@ -72,6 +74,7 @@ impl Store {
             state: State::AwaitingApproval,
             created_ms: now_ms,
             workspace: from.workspace.clone(),
+            machine: from.machine.clone(),
             born: from.born.clone(),
             agent: from.agent.clone(),
             agent_title: from.agent_title.clone(),

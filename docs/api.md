@@ -481,7 +481,9 @@ These come only from other machines (or a joining one). Owner, devices, LanOpen 
 | `file_blob` | `sha256`, `offset` | `profile_blob` | machine |
 | `notify_relay` | `mails` | `ok` | machine |
 | `to_control_plane` | `from: Forwarded`, `machine`, `request: Request`, `proof` (the asker's signature) | the inner request's | worker to control plane |
-| `cp_credentials` | `names?`, `workspace?`, `proofs?: GrantProof[]` | `held_credentials` | worker |
+| `cp_credentials` | `names?`, `workspace?`, `proofs?: GrantProof[]`, `ask?` (granted with approval: recorded, never handed), `born?` (the sandbox's creation mark) | `held_credentials` | worker |
+| `cp_approval_ask` | `workspace`, `born?`, `action`, `credential?`, `agent?`, `agent_title` | `approval_asked`; the control plane keeps it and does it once approved, if the ledger gives the sandbox the credential with approval | worker |
+| `cp_approval_get` | `workspace`, `id` | `approval`, only of that worker's sandbox | worker |
 | `cp_grant_import` | `grants` | `ok` | worker |
 | `cp_aws_sign` | `request: Secret` | `aws_signed` | worker |
 | `cp_chrome_profile_get` | `profile`, `owner?`, `workspace`, `agent`, `started_by?` | `held_chrome_profile` | worker |

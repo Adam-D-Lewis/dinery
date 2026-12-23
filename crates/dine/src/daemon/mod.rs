@@ -2197,12 +2197,42 @@ impl Daemon {
                 workspace,
                 proofs,
                 removed,
+                ask,
+                born,
             } => {
                 let Principal::Machine(k) = p else {
                     anyhow::bail!("not allowed")
                 };
-                self.cp_credentials(&k.to_string(), names, workspace, proofs, removed)
+                let asking = crate::daemon::grants::Asking { ask, born };
+                self.cp_credentials(&k.to_string(), names, workspace, proofs, removed, asking)
                     .await?
+            }
+            Request::CpApprovalAsk {
+                workspace,
+                born,
+                action,
+                credential,
+                agent,
+                agent_title,
+            } => {
+                let Principal::Machine(k) = p else {
+                    anyhow::bail!("not allowed")
+                };
+                let from = crate::approvals::Requester {
+                    workspace,
+                    born,
+                    agent,
+                    agent_title,
+                    owner: None,
+                    machine: Some(k.to_string()),
+                };
+                self.cp_approval_ask(from, action, credential)?
+            }
+            Request::CpApprovalGet { workspace, id } => {
+                let Principal::Machine(k) = p else {
+                    anyhow::bail!("not allowed")
+                };
+                self.cp_approval_get(&k.to_string(), &workspace, &id)?
             }
             Request::CpAwsSign { request } => {
                 let r: crate::aws_proxy::Relayed = serde_json::from_str(&request.0)?;
@@ -2367,15 +2397,6 @@ impl Daemon {
         workspace: &WorkspaceId,
         change: dine_proto::PolicyChange,
     ) -> anyhow::Result<Response> {
-        if let dine_proto::PolicyChange::GrantAsk { .. } = &change
-            && !self.is_control_plane()
-        {
-            // The action is done where the sandbox runs, with a credential
-            // only the control plane holds.
-            anyhow::bail!(
-                "a credential is granted with approval only to sandboxes on the fleet's control plane, for now"
-            );
-        }
         if let dine_proto::PolicyChange::Grant { credential }
         | dine_proto::PolicyChange::GrantAsk { credential } = &change
         {
@@ -2388,11 +2409,15 @@ impl Daemon {
             self.may_lend(w.owner(), credential, &scope.shown(credential))
                 .map_err(anyhow::Error::msg)?;
             if matches!(change, dine_proto::PolicyChange::GrantAsk { .. }) {
-                self.may_grant_ask(&w, credential)?;
+                self.may_grant_ask_to(w.owner(), credential).await?;
             }
         }
         // On a worker, a new grant comes with its asker's proof.
-        if matches!(change, dine_proto::PolicyChange::Grant { .. }) && !self.is_control_plane() {
+        if matches!(
+            change,
+            dine_proto::PolicyChange::Grant { .. } | dine_proto::PolicyChange::GrantAsk { .. }
+        ) && !self.is_control_plane()
+        {
             let proof =
                 grants::current_proof().ok_or_else(|| anyhow::anyhow!(grants::NEEDS_DEVICE))?;
             self.require(workspace)?;

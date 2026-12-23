@@ -211,6 +211,10 @@ pub struct Approval {
     pub state: State,
     pub created_ms: u64,
     pub workspace: WorkspaceId,
+    /// The worker the sandbox runs on (its key), for a request kept on the
+    /// control plane; none: a sandbox of the machine that keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
     /// The sandbox as it was made when it asked (its `born`): a sandbox
     /// made later under the same id never gets it done.
     #[serde(default, skip_serializing_if = "Option::is_none")]

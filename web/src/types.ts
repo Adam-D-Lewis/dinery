@@ -773,6 +773,8 @@ export interface Approval {
 	state: ApprovalState;
 	created_ms: number;
 	workspace: string;
+	/** The worker its sandbox runs on, when the control plane keeps it. */
+	machine?: string;
 	/** The sandbox as it was made when it asked. */
 	born?: string;
 	agent: string | null;

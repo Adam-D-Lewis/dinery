@@ -1,18 +1,21 @@
-//! Credentials granted with approval (`Policy::ask`) on a running machine:
-//! an agent asks for one use (`dine mail send`), the owner's bell rings
-//! with exactly what would be done, the owner approves or declines it in
-//! the app, and only an approved action is done, here, with the credential
-//! the sandbox never holds. Built like phone calls (`daemon::calls`).
+//! Credentials granted with approval (`Policy::ask`): an agent asks for
+//! one use (`dine mail send`), the owner's bell rings with exactly what
+//! would be done, the owner approves or declines it in the app, and only
+//! an approved action is done, with the credential the sandbox never
+//! holds. A sandbox on the control plane asks there; one on a worker asks
+//! through its worker, and the control plane, which holds the credential
+//! and the grant ledger, keeps the request and does it. Built like phone
+//! calls (`daemon::calls`).
 
 use super::{Daemon, now_ms};
 use crate::approvals::Requester;
 use crate::authz::Principal;
 use crate::notify::Audience;
 use crate::vault::Credential;
-use dine_proto::Response;
 use dine_proto::approvals::{Action, Approval, Mail, State};
 use dine_proto::delegate::Caller;
 use dine_proto::notify::EventKind;
+use dine_proto::{Request, Response, WorkspaceId};
 use std::sync::Arc;
 
 /// Why nothing can be sent: no credential granted with approval can.
@@ -31,29 +34,62 @@ fn sends_mail(c: &Credential) -> bool {
         })
 }
 
+/// Whether credential `c` can do `a`.
+fn able(a: &Action, c: &Credential) -> bool {
+    match a {
+        Action::MailSend(_) => sends_mail(c),
+    }
+}
+
+/// Whether credential `c` can do anything dinery asks for with approval.
+fn grantable(c: &Credential) -> bool {
+    sends_mail(c)
+}
+
+/// The credential among `granted` (granted with approval) that does `a`:
+/// `name`, or the only one able to.
+fn pick(a: &Action, granted: Vec<Credential>, name: Option<&str>) -> anyhow::Result<Credential> {
+    let able: Vec<Credential> = granted.into_iter().filter(|c| able(a, c)).collect();
+    match (name, able.as_slice()) {
+        (Some(n), _) => able.into_iter().find(|c| c.name == n).ok_or_else(|| {
+            anyhow::anyhow!("{n} is not granted to this sandbox with approval to do that")
+        }),
+        (None, [one]) => Ok(one.clone()),
+        (None, []) => anyhow::bail!(NONE_GRANTED),
+        (None, several) => anyhow::bail!(
+            "several credentials granted with approval can do that; pick one with --cred: {}",
+            several
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
 impl Daemon {
-    /// Refuses granting `name` with approval to sandbox `w` unless it can
-    /// do something dinery asks for (send email), and the person who
-    /// approves its uses (the sandbox's owner) is the credential's own.
-    pub(super) fn may_grant_ask(
+    /// Refuses granting `name` with approval to a sandbox of `owner` unless
+    /// it can do something dinery asks for, and the person who approves its
+    /// uses (the sandbox's owner) is the credential's own.
+    pub(super) async fn may_grant_ask_to(
         &self,
-        w: &crate::model::Workspace,
+        owner: Option<&str>,
         name: &str,
     ) -> anyhow::Result<()> {
         let c = self
-            .vault
-            .list()?
+            .known_credentials()
+            .await?
             .into_iter()
             .find(|c| c.name == name)
             .ok_or_else(|| anyhow::anyhow!("no credential named {name}"))?;
-        if !sends_mail(&c) {
+        if !grantable(&c) {
             anyhow::bail!(
                 "{name} cannot be granted with approval: only a Google connection that can send email can, for now (dine mail send)"
             );
         }
-        let approver = match w.owner() {
+        let approver = match owner {
             None => self.device_scope(),
-            Some(_) => self.scope_of(&self.owner_principal(w.owner())),
+            Some(_) => self.scope_of(&self.owner_principal(owner)),
         };
         if !approver.sees(name) {
             anyhow::bail!(
@@ -67,45 +103,24 @@ impl Daemon {
         format!("/approvals/{id}")
     }
 
-    /// The credential sandbox `w` is granted with approval that sends
-    /// email: `name`, or the only one.
-    fn mail_sender(
-        &self,
-        w: &crate::model::Workspace,
-        name: Option<&str>,
-    ) -> anyhow::Result<Credential> {
-        let senders: Vec<Credential> = self
-            .vault
-            .list()?
-            .into_iter()
-            .filter(|c| w.policy.ask.contains(&c.name) && sends_mail(c))
-            .collect();
-        match (name, senders.as_slice()) {
-            (Some(n), _) => senders.into_iter().find(|c| c.name == n).ok_or_else(|| {
-                anyhow::anyhow!("{n} is not granted to this sandbox with approval to send email")
-            }),
-            (None, [one]) => Ok(one.clone()),
-            (None, []) if !self.is_control_plane() => anyhow::bail!(
-                "{NONE_GRANTED}. Granting with approval works for sandboxes on the fleet's control plane only, for now"
-            ),
-            (None, []) => anyhow::bail!(NONE_GRANTED),
-            (None, several) => anyhow::bail!(
-                "several credentials granted with approval can send email; pick one with --cred: {}",
-                several
-                    .iter()
-                    .map(|c| c.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        }
-    }
-
-    /// A sandbox asks to send an email (`dine mail send`): kept, and the
-    /// owner's bell rings with all of it. Nothing is sent here.
-    pub(super) fn mail_ask(
+    /// A sandbox asks to send an email (`dine mail send`).
+    pub(super) async fn mail_ask(
         &self,
         caller: &Caller,
         mail: Mail,
+        credential: Option<String>,
+        from: Option<String>,
+    ) -> anyhow::Result<Response> {
+        self.sandbox_ask(caller, Action::MailSend(mail), credential, from)
+            .await
+    }
+
+    /// A sandbox asks for `action`: kept here for a sandbox of the control
+    /// plane, else passed on to it. Nothing is done here.
+    async fn sandbox_ask(
+        &self,
+        caller: &Caller,
+        action: Action,
         credential: Option<String>,
         from: Option<String>,
     ) -> anyhow::Result<Response> {
@@ -113,50 +128,102 @@ impl Daemon {
             .get(&caller.workspace)
             .ok_or_else(|| anyhow::anyhow!("this sandbox is being removed"))?;
         if w.bare.is_some() {
-            anyhow::bail!("a bare agent cannot ask to send email");
+            anyhow::bail!("a bare agent cannot ask for that");
         }
-        let c = self.mail_sender(&w, credential.as_deref())?;
-        let account = c
-            .connection
-            .as_ref()
-            .map(|x| x.account.clone())
-            .unwrap_or_default();
+        if w.policy.ask.is_empty() {
+            anyhow::bail!(NONE_GRANTED);
+        }
+        // Checked before it travels: what is kept is what is shown.
+        let action = action.checked().map_err(anyhow::Error::msg)?;
         let agent = super::notify::asking_agent(&w, from);
-        let requester = Requester {
+        let from = Requester {
             workspace: w.id.clone(),
             born: w.born.clone(),
             agent: agent.map(|a| w.agent_id(a)),
             agent_title: agent.map_or_else(|| w.name.clone(), |a| super::notify::title_of(&w, a)),
             owner: w.owner().map(str::to_owned),
+            machine: None,
         };
+        if !self.is_control_plane() {
+            return self
+                .ask_cp_ok(&Request::CpApprovalAsk {
+                    workspace: from.workspace,
+                    born: from.born,
+                    action,
+                    credential,
+                    agent: from.agent,
+                    agent_title: from.agent_title,
+                })
+                .await;
+        }
+        let granted: Vec<Credential> = self
+            .vault
+            .list()?
+            .into_iter()
+            .filter(|c| w.policy.ask.contains(&c.name))
+            .collect();
+        self.keep_ask(from, action, granted, credential.as_deref())
+    }
+
+    /// On the control plane: a worker passes on what a sandbox there asks.
+    /// The grant ledger, not the worker, says what it holds with approval
+    /// and whose it is.
+    pub(super) fn cp_approval_ask(
+        &self,
+        mut from: Requester,
+        action: Action,
+        credential: Option<String>,
+    ) -> anyhow::Result<Response> {
+        let machine = from.machine.clone().unwrap_or_default();
+        let row = self
+            .grant_row(&machine, &from.workspace)?
+            .filter(|r| !r.ask.is_empty())
+            .ok_or_else(|| anyhow::anyhow!(NONE_GRANTED))?;
+        if row.born.is_some() && row.born != from.born {
+            anyhow::bail!("that sandbox is not the one granted it");
+        }
+        from.owner = row.person.clone();
+        let granted: Vec<Credential> = self
+            .vault
+            .list()?
+            .into_iter()
+            .filter(|c| row.ask.contains(&c.name))
+            .collect();
+        let action = action.checked().map_err(anyhow::Error::msg)?;
+        self.keep_ask(from, action, granted, credential.as_deref())
+    }
+
+    /// Keeps a request with the credential of `granted` that does it, and
+    /// rings its owner's bell.
+    fn keep_ask(
+        &self,
+        from: Requester,
+        action: Action,
+        granted: Vec<Credential>,
+        credential: Option<&str>,
+    ) -> anyhow::Result<Response> {
+        let c = pick(&action, granted, credential)?;
+        let account = c
+            .connection
+            .as_ref()
+            .map(|x| x.account.clone())
+            .unwrap_or_default();
         let a = self
             .approvals
-            .ask(
-                &requester,
-                Action::MailSend(mail),
-                &c.name,
-                &account,
-                now_ms(),
-            )
+            .ask(&from, action, &c.name, &account, now_ms())
             .map_err(anyhow::Error::msg)?;
-        tracing::info!("{} asks to send an email with {} ({})", w.id, c.name, a.id);
-        let Action::MailSend(m) = &a.action;
-        let cc = match m.cc.is_empty() {
-            true => String::new(),
-            false => format!(", cc {}", m.cc.join(", ")),
-        };
-        // A short notice: the email in full is on its page, which is what
-        // the owner approves.
+        tracing::info!(
+            "{} asks to use {} with approval ({})",
+            a.workspace,
+            c.name,
+            a.id
+        );
+        let (title, text) = asked_words(&a);
         let n = self.notice_now(
             format!("approval:{}:ask", a.id),
             EventKind::NeedsInput,
-            format!("Approve an email to {}?", m.to.join(", ")),
-            format!(
-                "{} asks to send an email as {account} to {}{cc}, subject \"{}\". Read it in full before you approve it; nothing is sent until you do.",
-                a.agent_title,
-                m.to.join(", "),
-                m.subject
-            ),
+            title,
+            text,
             Self::approval_link(&a.id),
         );
         self.notice(n, Audience::of(a.owner.as_deref()));
@@ -164,13 +231,45 @@ impl Daemon {
         Ok(Response::ApprovalAsked { approval: a, url })
     }
 
-    /// One of the asking sandbox's actions.
-    pub(super) fn sandbox_approval(&self, caller: &Caller, id: &str) -> anyhow::Result<Response> {
+    /// One of the asking sandbox's requests: here, or on the control plane
+    /// for a sandbox of a worker.
+    pub(super) async fn sandbox_approval(
+        &self,
+        caller: &Caller,
+        id: &str,
+    ) -> anyhow::Result<Response> {
+        if !self.is_control_plane() {
+            return self
+                .ask_cp_ok(&Request::CpApprovalGet {
+                    workspace: caller.workspace.clone(),
+                    id: id.to_owned(),
+                })
+                .await;
+        }
         self.approvals.expire(now_ms());
         let approval = self
             .approvals
             .of_sandbox(&caller.workspace, id)
-            .map_err(anyhow::Error::msg)?;
+            .ok()
+            .filter(|a| a.machine.is_none())
+            .ok_or_else(|| anyhow::anyhow!("no such action"))?;
+        Ok(Response::Approval { approval })
+    }
+
+    /// On the control plane: one of worker `machine`'s sandbox's requests.
+    pub(super) fn cp_approval_get(
+        &self,
+        machine: &str,
+        workspace: &WorkspaceId,
+        id: &str,
+    ) -> anyhow::Result<Response> {
+        self.approvals.expire(now_ms());
+        let approval = self
+            .approvals
+            .of_sandbox(workspace, id)
+            .ok()
+            .filter(|a| a.machine.as_deref() == Some(machine))
+            .ok_or_else(|| anyhow::anyhow!("no such action"))?;
         Ok(Response::Approval { approval })
     }
 
@@ -230,21 +329,42 @@ impl Daemon {
         }
     }
 
-    /// The action itself, with the credential, only while the sandbox that
-    /// asked still holds it with approval.
-    async fn perform(&self, a: &Approval) -> anyhow::Result<String> {
-        let w = self
-            .get(&a.workspace)
-            .ok_or_else(|| anyhow::anyhow!("the sandbox that asked is gone"))?;
-        if w.born != a.born {
+    /// Whether the sandbox that asked still holds `a`'s credential with
+    /// approval, as it was made: this machine's own sandbox, or the grant
+    /// ledger's row of a worker's.
+    fn still_granted(&self, a: &Approval) -> anyhow::Result<()> {
+        let (holds, born) = match &a.machine {
+            None => {
+                let w = self
+                    .get(&a.workspace)
+                    .ok_or_else(|| anyhow::anyhow!("the sandbox that asked is gone"))?;
+                (w.policy.ask.contains(&a.credential), w.born)
+            }
+            Some(m) => {
+                let r = self
+                    .grant_row(m, &a.workspace)?
+                    .ok_or_else(|| anyhow::anyhow!("the sandbox that asked is gone"))?;
+                // A worker too old to say how its sandbox was made says
+                // nothing: the request was taken from that same row.
+                (r.ask.contains(&a.credential), r.born.or(a.born.clone()))
+            }
+        };
+        if born != a.born {
             anyhow::bail!("the sandbox that asked was removed; this one only has its id");
         }
-        if !w.policy.ask.contains(&a.credential) {
+        if !holds {
             anyhow::bail!(
                 "{} is no longer granted to the sandbox with approval",
                 a.credential
             );
         }
+        Ok(())
+    }
+
+    /// The action itself, with the credential, only while the sandbox that
+    /// asked still holds it with approval.
+    async fn perform(&self, a: &Approval) -> anyhow::Result<String> {
+        self.still_granted(a)?;
         // An access token that lasts through the request.
         if self.is_control_plane() {
             self.refresh_oauth(Some(std::slice::from_ref(&a.credential)))
@@ -260,33 +380,21 @@ impl Daemon {
         // the same name since is another one.
         if c.connection.as_ref().map(|x| x.account.as_str()) != Some(a.account.as_str()) {
             anyhow::bail!(
-                "{} is no longer {}'s connection; nothing was sent",
+                "{} is no longer {}'s connection; nothing was done",
                 a.credential,
                 a.account
             );
         }
+        if !able(&a.action, &c) {
+            anyhow::bail!("{} can no longer do that", a.credential);
+        }
         match &a.action {
-            Action::MailSend(m) => {
-                if !sends_mail(&c) {
-                    anyhow::bail!("{} can no longer send email", a.credential);
-                }
-                crate::gmail::send(&self.oauth_http, &c.value, m).await
-            }
+            Action::MailSend(m) => crate::gmail::send(&self.oauth_http, &c.value, m).await,
         }
     }
 
     fn approval_ended(&self, a: &Approval) {
-        let Action::MailSend(m) = &a.action;
-        let (title, text) = match a.state {
-            State::Done => (
-                format!("Sent: {}", m.subject),
-                format!("Sent as {} to {}.", a.account, m.to.join(", ")),
-            ),
-            _ => (
-                format!("Not sent: {}", m.subject),
-                a.error.clone().unwrap_or_else(|| a.state.word().into()),
-            ),
-        };
+        let (title, text) = ended_words(a);
         let n = self.notice_now(
             format!("approval:{}:done", a.id),
             EventKind::Message,
@@ -312,5 +420,43 @@ impl Daemon {
                 self.approval_ended(&a);
             }
         }
+    }
+}
+
+/// The owner's bell for a new request: short, the request in full is on
+/// its page, which is what the owner approves.
+fn asked_words(a: &Approval) -> (String, String) {
+    match &a.action {
+        Action::MailSend(m) => {
+            let cc = match m.cc.is_empty() {
+                true => String::new(),
+                false => format!(", cc {}", m.cc.join(", ")),
+            };
+            (
+                format!("Approve an email to {}?", m.to.join(", ")),
+                format!(
+                    "{} asks to send an email as {} to {}{cc}, subject \"{}\". Read it in full before you approve it; nothing is sent until you do.",
+                    a.agent_title,
+                    a.account,
+                    m.to.join(", "),
+                    m.subject
+                ),
+            )
+        }
+    }
+}
+
+/// The owner's bell once it was done, or could not be.
+fn ended_words(a: &Approval) -> (String, String) {
+    let done = a.state == State::Done;
+    let why = || a.error.clone().unwrap_or_else(|| a.state.word().into());
+    match &a.action {
+        Action::MailSend(m) => match done {
+            true => (
+                format!("Sent: {}", m.subject),
+                format!("Sent as {} to {}.", a.account, m.to.join(", ")),
+            ),
+            false => (format!("Not sent: {}", m.subject), why()),
+        },
     }
 }

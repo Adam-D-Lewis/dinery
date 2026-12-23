@@ -1878,6 +1878,8 @@ fn cp_credentials(
         workspace: workspace.map(|w| w.parse().unwrap()),
         proofs,
         removed: false,
+        ask: vec![],
+        born: None,
     }
 }
 
@@ -1932,6 +1934,8 @@ async fn a_worker_cannot_fetch_a_credential_no_sandbox_on_it_holds() {
             workspace: None,
             proofs: vec![],
             removed: false,
+            ask: vec![],
+            born: None,
         },
         cp_credentials(&both, None, vec![]),
         cp_credentials(&both, Some("w0000000"), vec![]),

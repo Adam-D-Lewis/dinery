@@ -1122,6 +1122,8 @@ fn of_fleet_state(r: &Request) -> bool {
             r,
             ToControlPlane { .. }
                 | CpCredentials { .. }
+                | CpApprovalAsk { .. }
+                | CpApprovalGet { .. }
                 | CpGrantImport { .. }
                 | GrantLedger
                 | CpAwsSign { .. }
@@ -1541,6 +1543,8 @@ impl Daemon {
                 workspace: None,
                 proofs: vec![],
                 removed: false,
+                ask: vec![],
+                born: None,
             })
             .await?;
         held_from(r)
@@ -1559,25 +1563,31 @@ impl Daemon {
         // hands the proof on.
         let got = match (
             self.is_control_plane(),
-            names.is_empty() && w.proofs.is_empty(),
+            names.is_empty() && w.policy.ask.is_empty() && w.proofs.is_empty(),
         ) {
             (true, true) => Vec::new(),
             // On a worker, a sandbox left with no credential (a revoke of
             // its last one) tells the control plane, whose ledger would
             // otherwise still hand out what it held.
             (false, true) => {
+                // Or one granted with approval until now, which holds no value.
                 let had = self
                     .held
                     .lock()
                     .unwrap()
                     .get(&w.id)
-                    .is_some_and(|h| !h.is_empty());
+                    .is_some_and(|h| !h.is_empty())
+                    || self
+                        .get(&w.id)
+                        .is_some_and(|old| !old.policy.ask.is_empty());
                 if had {
                     self.ask_cp_ok(&Request::CpCredentials {
                         names: Some(vec![]),
                         workspace: Some(w.id.clone()),
                         proofs: vec![],
                         removed: false,
+                        ask: vec![],
+                        born: None,
                     })
                     .await?;
                 }
@@ -1596,6 +1606,8 @@ impl Daemon {
                         workspace: Some(w.id.clone()),
                         proofs: w.proofs.clone(),
                         removed: false,
+                        ask: w.policy.ask.clone(),
+                        born: w.born.clone(),
                     })
                     .await?,
                 )?;

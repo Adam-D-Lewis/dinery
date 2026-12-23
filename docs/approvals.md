@@ -53,19 +53,22 @@ Google lets `gmail.modify` and `gmail.compose` send email too, and no Gmail scop
 
 **What you should see:** `dine approvals show ID` after sending says `done` and the Gmail message id; the email is in your Sent folder.
 
+## Sandboxes on a worker
+
+A worker never holds a credential granted with approval. A sandbox there asks through its worker; the control plane checks its grant ledger (which records the grant with approval like any other, opened only by your device's signed request), keeps the request, and sends what you approve, from the control plane. Approve it there: the app lists every machine's requests together. A worker cannot ask for a sandbox the ledger gives no such grant, nor read another sandbox's requests.
+
 ## What is sent is what you approved
 
 - dinery builds the email from the fields you saw: To, Cc, Subject and a plain-text body of at most 16 KiB. No Bcc, no HTML part, no attachment, no other header can be added. Addresses are plain `name@example.com` (no display names, commas or quotes), at most 20; the subject is one line.
 - Text that shows other than it reads is refused: carriage returns (which write over a line in a terminal), bidi overrides, zero-width and invisible tag characters, line separators. Line feeds and tabs are fine.
 - It is sent only from the account you saw: if the connection was replaced since under the same name, nothing is sent.
-- The action is done only once, and only while the sandbox still holds the grant with approval: revoking it or removing the sandbox before you approve stops it. A revoke that lands while the email is already being sent does not recall it.
+- The action is done only once, and only while the sandbox still holds the grant with approval: revoking it or removing the sandbox before you approve stops it. A request belongs to the sandbox as it was made: a sandbox made later that happens to get the same id never gets it done. A revoke that lands while the email is already being sent does not recall it.
 - If `dined` restarts between your approval and the send finishing, the email is marked failed and not sent again (it may or may not have gone out); check your Sent folder before asking again.
 - Who approved and when is kept with the action.
 
 ## Not yet
 
 - Only Gmail sending. Slack messages, texts and other providers are to come.
-- Only sandboxes on the fleet's control plane: a grant with approval is refused for a sandbox on a worker.
 - No remembered approvals ("this recipient is fine for an hour"): every email asks.
 - Where a provider cannot split the risky action off (Google Calendar invites, Drive sharing), a credential that can do it lets the agent do it freely; grant only read-only access to those.
 

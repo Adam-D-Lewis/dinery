@@ -333,6 +333,8 @@ pub fn authorize(p: &Principal, r: &Request, now: u64) -> bool {
             Principal::Machine(_),
             ToControlPlane { .. }
             | CpCredentials { .. }
+            | CpApprovalAsk { .. }
+            | CpApprovalGet { .. }
             | CpGrantImport { .. }
             | CpAwsSign { .. }
             | CpChromeProfileGet { .. }
@@ -378,6 +380,8 @@ pub fn authorize(p: &Principal, r: &Request, now: u64) -> bool {
             | NotifyRelay { .. }
             | ToControlPlane { .. }
             | CpCredentials { .. }
+            | CpApprovalAsk { .. }
+            | CpApprovalGet { .. }
             | CpGrantImport { .. }
             | CpAwsSign { .. }
             | CpChromeProfileGet { .. }

@@ -392,8 +392,8 @@ impl Daemon {
                 mail,
                 credential,
                 from,
-            } => self.mail_ask(caller, mail, credential, from),
-            SandboxRequest::ApprovalGet { id } => self.sandbox_approval(caller, &id),
+            } => self.mail_ask(caller, mail, credential, from).await,
+            SandboxRequest::ApprovalGet { id } => self.sandbox_approval(caller, &id).await,
         }
     }
 

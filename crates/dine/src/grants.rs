@@ -133,6 +133,10 @@ pub fn verify_signature(
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Allowance {
     pub credentials: BTreeSet<String>,
+    /// Credentials it may hold with approval (`Policy::ask`): never handed
+    /// to the worker, only asked for one use at a time.
+    #[serde(default)]
+    pub ask: BTreeSet<String>,
     /// Chrome profile ids.
     pub chrome: BTreeSet<String>,
     /// The person whose rights it was granted with: an email, `None` the
@@ -151,6 +155,13 @@ pub struct Allowance {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Row {
     pub credentials: BTreeSet<String>,
+    /// Granted with approval: no value is ever handed for these; the
+    /// control plane does each use its owner approves.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub ask: BTreeSet<String>,
+    /// The sandbox as it was made (`Workspace::born`), as its worker said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub born: Option<String>,
     #[serde(default)]
     pub chrome: BTreeSet<String>,
     #[serde(default)]
@@ -273,11 +284,25 @@ impl Ledger {
         a: &Allowance,
         now_ms: u64,
     ) -> Vec<String> {
+        self.open_asking(machine, w, asked, &[], a, now_ms)
+    }
+
+    /// `open`, also opening `ask` ∩ what `a` allows with approval.
+    pub fn open_asking(
+        &mut self,
+        machine: &str,
+        w: &WorkspaceId,
+        asked: &[String],
+        ask: &[String],
+        a: &Allowance,
+        now_ms: u64,
+    ) -> Vec<String> {
         let granted: Vec<String> = asked
             .iter()
             .filter(|n| a.credentials.contains(*n))
             .cloned()
             .collect();
+        let asking: Vec<String> = ask.iter().filter(|n| a.ask.contains(*n)).cloned().collect();
         let row = self
             .rows
             .entry(machine.to_owned())
@@ -291,12 +316,57 @@ impl Ledger {
                 ..Row::default()
             });
         row.credentials.extend(granted.iter().cloned());
+        row.ask.extend(asking.iter().cloned());
         row.chrome.extend(a.chrome.iter().cloned());
         row.delegate = row.delegate.max(a.delegate);
         row.imported = false;
         let detail = format!("asked by {}", a.asked_by);
         self.log(now_ms, machine, Some(w), "granted", &granted, &detail);
+        if !asking.is_empty() {
+            let detail = format!("with approval, asked by {}", a.asked_by);
+            self.log(now_ms, machine, Some(w), "granted", &asking, &detail);
+        }
         granted
+    }
+
+    /// Keeps only `ask` of `w`'s grants with approval on `machine`.
+    pub fn narrow_asking(&mut self, machine: &str, w: &WorkspaceId, ask: &[String], now_ms: u64) {
+        let Some(row) = self.rows.get_mut(machine).and_then(|ws| ws.get_mut(w)) else {
+            return;
+        };
+        let gone: Vec<String> = row
+            .ask
+            .iter()
+            .filter(|c| !ask.contains(c))
+            .cloned()
+            .collect();
+        row.ask.retain(|c| ask.contains(c));
+        if !gone.is_empty() {
+            self.log(
+                now_ms,
+                machine,
+                Some(w),
+                "narrowed",
+                &gone,
+                "no longer granted with approval",
+            );
+        }
+    }
+
+    /// The sandbox `w` on `machine` says it was made as `born`: a row of
+    /// one made otherwise under that id is closed, so a new sandbox never
+    /// inherits an older one's grants. A mark not given changes nothing.
+    pub fn born_as(&mut self, machine: &str, w: &WorkspaceId, born: Option<&str>, now_ms: u64) {
+        let Some(born) = born else { return };
+        let stale = self
+            .row(machine, w)
+            .is_some_and(|r| r.born.as_deref().is_some_and(|b| b != born));
+        if stale {
+            self.close(machine, w, now_ms);
+        }
+        if let Some(row) = self.rows.get_mut(machine).and_then(|ws| ws.get_mut(w)) {
+            row.born = Some(born.to_owned());
+        }
     }
 
     /// `w` on `machine` is gone: its grants end.

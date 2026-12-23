@@ -274,8 +274,15 @@ impl Daemon {
                 if !p.sees_owner(&self.profile().users, owner.as_deref()) {
                     return Err("that agent belongs to someone else".into());
                 }
-                if let dine_proto::PolicyChange::Grant { credential } = change {
+                if let dine_proto::PolicyChange::Grant { credential }
+                | dine_proto::PolicyChange::GrantAsk { credential } = change
+                {
                     self.may_lend(owner.as_deref(), credential, &scope.shown(credential))?;
+                }
+                if let dine_proto::PolicyChange::GrantAsk { credential } = change {
+                    self.may_grant_ask_to(owner.as_deref(), credential)
+                        .await
+                        .map_err(|e| format!("{e:#}"))?;
                 }
             }
             r => self.member_scope(&p, r)?,
@@ -318,10 +325,16 @@ impl Daemon {
                 a.delegate = delegate;
             }
             Request::UpdatePolicy { workspace, change } => {
-                if let dine_proto::PolicyChange::Grant { credential } = change
-                    && scope.sees(&credential)
-                {
-                    a.credentials.insert(credential);
+                match change {
+                    dine_proto::PolicyChange::Grant { credential } if scope.sees(&credential) => {
+                        a.credentials.insert(credential);
+                    }
+                    dine_proto::PolicyChange::GrantAsk { credential }
+                        if scope.sees(&credential) =>
+                    {
+                        a.ask.insert(credential);
+                    }
+                    _ => {}
                 }
                 a.workspace = Some(workspace);
             }
@@ -473,6 +486,7 @@ impl Daemon {
         workspace: Option<WorkspaceId>,
         proofs: Vec<GrantProof>,
         removed: bool,
+        asking: Asking,
     ) -> anyhow::Result<Response> {
         let all = self.vault.list()?;
         let Some(names) = names else {
@@ -529,10 +543,13 @@ impl Daemon {
                     Vec::new()
                 }
                 Some(w) => {
+                    l.born_as(machine, w, asking.born.as_deref(), now);
                     for (a, _) in &opened {
-                        l.open(machine, w, &names, a, now);
+                        l.open_asking(machine, w, &names, &asking.ask, a, now);
                     }
                     l.narrow(machine, w, &names, now);
+                    l.narrow_asking(machine, w, &asking.ask, now);
+                    l.born_as(machine, w, asking.born.as_deref(), now);
                     let row = l.row(machine, w).cloned().unwrap_or_default();
                     names
                         .iter()
@@ -667,12 +684,22 @@ impl Daemon {
                 workspace: Some(w.clone()),
                 proofs: vec![],
                 removed: true,
+                ask: vec![],
+                born: None,
             })
             .await;
         if let Err(e) = r {
             tracing::info!("{w}: telling the control plane its grants end: {e:#}");
         }
     }
+}
+
+/// What a worker says of a sandbox besides its credentials
+/// (`Request::CpCredentials`): those granted with approval, and how it was made.
+#[derive(Debug, Default)]
+pub(crate) struct Asking {
+    pub ask: Vec<String>,
+    pub born: Option<String>,
 }
 
 fn held(out: &[Credential]) -> anyhow::Result<Response> {

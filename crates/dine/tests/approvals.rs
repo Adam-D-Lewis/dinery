@@ -20,6 +20,7 @@ fn bobs_sandbox() -> Requester {
     Requester {
         workspace: "bob00001".parse().unwrap(),
         born: None,
+        machine: None,
         agent: None,
         agent_title: "Inbox".into(),
         owner: Some("bob@example.com".into()),
