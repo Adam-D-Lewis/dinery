@@ -21,7 +21,7 @@ import type { ConnectorClient, ConnectorPreset, ConnectorProvider, CredInfo, Git
 import { Button, ButtonLink, Command, CredFace, Icon, toast } from "./ui";
 import { useMe } from "./use-me";
 import { copyText, domFallback } from "./copy";
-import { beyondDefault, capBadge, chatgptBegin, codeBlockReason, codeLeft, deviceBlockReason, deviceFlow, flowState, modelServices, needsClient, pollOutcome, tokenBlockReason, blockReason, callbackUri, clientChoice, clientUse, initialPick, pickedLabel, presetOn, rememberFlow, rememberInstall, renewalLine, takeCallback, takeFlow, takeInstall, takeInstalled, togglePreset, toggleScope, writesIn, type DeviceFlow } from "./connectors-view";
+import { callbackBlockReason, capBadge, chatgptBegin, chatgptStart, codeBlockReason, flowState, modelServices, needsClient, tokenBlockReason, blockReason, callbackUri, clientChoice, clientUse, initialPick, pickedLabel, presetOn, rememberFlow, rememberInstall, renewalLine, takeCallback, takeFlow, takeInstall, takeInstalled, togglePreset, toggleScope, writesIn } from "./connectors-view";
 import "./connectors.css";
 import { CredEditProvider, useCredEdit } from "./cred-edit";
 import { allTags } from "./cred-tags";
@@ -94,8 +94,8 @@ export function Connectors({ dine, machine }: { dine: Dine; machine: MachineInfo
 			{providers.map((s) =>
 				needsClient(s.provider) ? (
 					<ProviderSection key={s.provider.id} dine={dine} machine={machine} s={s} owner={owner} connections={creds.filter((c) => c.connection?.provider === s.provider.id)} token={tokenProviders.find((t) => t.id === s.provider.id)} reload={load} />
-				) : s.provider.device_code ? (
-					<DeviceCodeSection key={s.provider.id} dine={dine} machine={machine} p={s.provider} connections={creds.filter((c) => c.connection?.provider === s.provider.id)} reload={load} />
+				) : s.provider.token_sharing ? (
+					<TokenSharingSection key={s.provider.id} dine={dine} machine={machine} p={s.provider} connections={creds.filter((c) => c.connection?.provider === s.provider.id)} reload={load} />
 				) : (
 					<SignInSection key={s.provider.id} dine={dine} machine={machine} p={s.provider} connections={creds.filter((c) => c.connection?.provider === s.provider.id)} reload={load} />
 				),
@@ -317,90 +317,52 @@ function SignInSection({ dine, machine, p, connections, reload }: { dine: Dine; 
 	);
 }
 
-/** A provider that signs in with a device code (ChatGPT, for Codex): no OAuth client, nothing to paste back. The person
- * picks what agents may use, the machine asks OpenAI for a code, the person enters it on OpenAI's page, and this card asks
- * the machine every few seconds until it is approved, refused or 15 minutes old. The code lives only in this card's state. */
-function DeviceCodeSection({ dine, machine, p, connections, reload }: { dine: Dine; machine: MachineInfo; p: ConnectorProvider; connections: CredInfo[]; reload: () => Promise<void> }) {
+/** ChatGPT, for Codex: OpenAI's Sign in with ChatGPT token sharing (a preview), with a client each person registers on
+ * their first sign-in, so no OAuth client to set. The machine makes the sign-in and keeps its PKCE verifier; OpenAI then
+ * sends the browser to a 127.0.0.1 address, which nothing here serves: the person pastes that address, and the machine
+ * finishes the flow. The browser never sees a token. */
+function TokenSharingSection({ dine, machine, p, connections, reload }: { dine: Dine; machine: MachineInfo; p: ConnectorProvider; connections: CredInfo[]; reload: () => Promise<void> }) {
 	const [busy, act] = useAct(machine);
-	const [picking, setPicking] = useState(false);
-	const [preset, setPreset] = useState(p.default_preset);
-	const [sure, setSure] = useState(false);
-	// The sign-in under way and the access it asks for, kept to ask for the same again once a code expires.
-	const [flow, setFlow] = useState<(DeviceFlow & { scopes: string[] }) | null>(null);
-	const [stopped, setStopped] = useState<{ why: string; expired: boolean; scopes: string[] } | null>(null);
-	const [now, setNow] = useState(() => Date.now() / 1000);
+	const [flow, setFlow] = useState<{ url: string; state: string } | null>(null);
+	const [pasted, setPasted] = useState("");
+	const [error, setError] = useState<string | null>(null);
+	const [finishing, setFinishing] = useState(false);
 	const stale = connections.filter((c) => c.connection?.needs_reconnect).length;
-	const scopesOf = (id: string) => p.presets.find((x) => x.id === id)?.scopes ?? [];
-	const why = deviceBlockReason(p, preset, sure);
-	const more = beyondDefault(p, preset);
-	// Until the code is approved, refused or expired: asked every `interval` seconds, one ask at a time. Cancel, or leaving the page, stops it.
-	useEffect(() => {
-		if (!flow) return;
-		let gone = false;
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		const finish = () => {
-			gone = true;
-			clearTimeout(timer);
-			clearTimeout(end);
-			setFlow(null);
-		};
-		const stop = (s: { why: string; expired: boolean }) => {
-			finish();
-			setStopped({ ...s, scopes: flow.scopes });
-		};
-		const ask = async () => {
-			const r = await dine.request(machine, { op: "chatgpt_connect_poll", state: flow.state }).catch(() => null);
-			if (gone) return;
-			const t = Date.now() / 1000;
-			setNow(t);
-			const o = pollOutcome(r, flow, t);
-			if (o.next === "wait") {
-				timer = setTimeout(() => void ask(), flow.interval * 1000);
-				return;
-			}
-			if (o.next === "stop") return stop({ why: o.expired ? o.why : inPlainWords(o.why, machine.name), expired: o.expired });
-			finish();
-			toast(`Connected ${o.credential.connection?.label ?? o.credential.name}`);
-			await reload();
-		};
-		// The code stops working after 15 minutes, also when the machine stops answering.
-		const end = setTimeout(() => !gone && stop({ why: "The code expired before it was approved.", expired: true }), Math.max(0, flow.until - Date.now() / 1000) * 1000);
-		timer = setTimeout(() => void ask(), flow.interval * 1000);
-		return () => {
-			gone = true;
-			clearTimeout(timer);
-			clearTimeout(end);
-		};
-	}, [flow?.state]);
-	const begin = (scopes: string[]) =>
-		void act(async () => {
-			const f = deviceFlow(await dine.request(machine, chatgptBegin(scopes)), Date.now() / 1000);
-			setPicking(false);
-			setSure(false);
-			setStopped(null);
-			setNow(Date.now() / 1000);
-			setFlow({ ...f, scopes });
-		});
-	const start = () => {
-		setStopped(null);
-		// One way to connect: straight to the code. Several: the person picks, starting on the default.
-		if (p.presets.length > 1) {
-			setPreset(p.default_preset);
-			setSure(false);
-			setPicking(true);
-		} else begin(scopesOf(p.default_preset));
-	};
-	const open = () => {
-		if (!flow) return;
-		// Opened blank inside the click, so no popup blocker stops it and OpenAI's page cannot reach back into this one.
+	const why = flow ? callbackBlockReason(pasted, flow.state) : null;
+	const begin = (reconnect?: string) => {
+		// Opened now, inside the click, so no popup blocker stops it; OpenAI's page loads once the machine answers.
 		const tab = window.open("", "_blank");
-		if (tab) {
-			tab.opener = null;
-			tab.location.href = flow.url;
+		if (tab) tab.opener = null;
+		void act(async () => {
+			try {
+				const f = chatgptStart(await dine.request(machine, chatgptBegin(reconnect)));
+				if (tab) tab.location.href = f.url;
+				else window.open(f.url, "_blank", "noopener");
+				setPasted("");
+				setError(null);
+				setFlow(f);
+			} catch (e) {
+				tab?.close();
+				throw e;
+			}
+		});
+	};
+	const finish = async () => {
+		if (!flow || why) return;
+		setFinishing(true);
+		setError(null);
+		try {
+			const r = await dine.request(machine, { op: "chatgpt_connect_finish", callback: pasted.trim() });
+			if (r.result === "error") throw new Error(r.message);
+			setPasted("");
+			if (r.result === "connected") toast(`Connected ${r.credential.connection?.label ?? r.credential.name}`);
+			setFlow(null);
+			await reload();
+		} catch (e) {
+			setError(inPlainWords(e instanceof Error ? e.message : String(e), machine.name));
+		} finally {
+			setFinishing(false);
 		}
-		void copyText(flow.code, { clipboard: navigator.clipboard, fallback: domFallback }).then((ok) =>
-			!tab ? toast("The browser blocked the new tab: open OpenAI's page from the link here", "bad") : ok ? toast("Copied the code: enter it on OpenAI's page") : toast("Could not copy: type the code on OpenAI's page", "bad"),
-		);
 	};
 	return (
 		<SettingsCard
@@ -408,13 +370,13 @@ function DeviceCodeSection({ dine, machine, p, connections, reload }: { dine: Di
 			title={p.name}
 			badges={<TagBadges tags={allTags(connections)} />}
 			summary={accounts(connections.length)}
-			status={flow ? <Status tone="needs">Waiting for approval</Status> : stale ? <Status tone="bad">{stale === 1 ? "1 needs reconnecting" : `${stale} need reconnecting`}</Status> : connections.length ? <Status tone="ok">Connected</Status> : <Status tone="off">Not connected</Status>}
+			status={flow ? <Status tone="needs">Waiting for the address</Status> : stale ? <Status tone="bad">{stale === 1 ? "1 needs reconnecting" : `${stale} need reconnecting`}</Status> : connections.length ? <Status tone="ok">Connected</Status> : <Status tone="off">Not connected</Status>}
 			remember={{ page: "connectors", group: p.id }}
 		>
 			{connections.length > 0 && (
 				<SettingsRows tree label={`${p.name} accounts`}>
 					{connections.map((c) => (
-						<ConnectionRow key={c.id ?? c.name} c={c} mark={<ProviderMark p={p} />} busy={busy} canReconnect models={modelServices(p)} onReconnect={() => begin(c.connection?.scopes.length ? c.connection.scopes : scopesOf(p.default_preset))} onDisconnect={() => void act(async () => {
+						<ConnectionRow key={c.id ?? c.name} c={c} mark={<ProviderMark p={p} />} busy={busy} canReconnect models={modelServices(p)} onReconnect={() => begin(c.id ?? c.name)} onDisconnect={() => void act(async () => {
 							const r = await dine.request(machine, { op: "cred_remove", name: c.id ?? c.name });
 							if (r.result === "error") throw new Error(r.message);
 							toast(`Disconnected ${c.connection?.label ?? c.name}`);
@@ -425,116 +387,51 @@ function DeviceCodeSection({ dine, machine, p, connections, reload }: { dine: Di
 			)}
 			<div class="scard-pad">
 				{flow ? (
-					<div class="panel conn-picker" role="status">
+					<form
+						class="panel conn-picker"
+						onSubmit={(e) => {
+							e.preventDefault();
+							void finish();
+						}}
+					>
 						<h3 class="panel-title">
 							<ProviderMark p={p} size={16} />
-							Enter the code at OpenAI
+							Finish signing in
 						</h3>
-						<p class="hint">Open OpenAI's page, sign in to the ChatGPT account agents will use, and enter this code:</p>
-						<p class="device-code">
-							<span class="az-code mono">
-								{flow.code}
-							</span>
-							<CopyId text={flow.code} label="Copy the code" said="Copied the code" />
-						</p>
-						<p class="hint">
-							OpenAI's page:{" "}
-							<a class="link" href={flow.url} target="_blank" rel="noopener noreferrer">
-								{flow.url}
-							</a>
-						</p>
+						<p class="hint">Sign in on OpenAI's page in the new tab, with the ChatGPT account agents will use, and approve. Your browser then goes to an address starting with http://127.0.0.1:1455/auth/callback, which may show an error page: copy that whole address from the address bar and paste it here.</p>
+						<div class="field">
+							<label for={`callback-${p.id}`}>Paste the address your browser shows</label>
+							<input id={`callback-${p.id}`} class="input mono" type="text" autoComplete="off" autoCapitalize="off" spellcheck={false} autoFocus value={pasted} onInput={(e) => setPasted(e.currentTarget.value)} />
+							<p class="hint">It works once, and only for the sign-in this machine started.</p>
+						</div>
+						{error && (
+							<p class="error-text" role="alert">
+								{error}
+							</p>
+						)}
 						<div class="panel-actions">
-							<Button class="btn-primary" icon={Icon.open} onClick={open}>
-								Copy the code and open OpenAI
-							</Button>
+							<span class="conn-paste-go">
+								<Button type="submit" class="btn-primary" icon={Icon.check} busy={finishing} why={why ?? undefined}>
+									Connect
+								</Button>
+								<ButtonLink class="btn-quiet" href={flow.url} icon={Icon.open}>
+									Open OpenAI again
+								</ButtonLink>
+							</span>
 							<Button class="btn-quiet" onClick={() => setFlow(null)}>
 								Cancel
 							</Button>
 						</div>
-						<p class="hint conn-caution conn-waiting">
-							<span class="spinner" aria-hidden="true" />
-							<span>Waiting for you to approve. The code works for 15 minutes ({codeLeft(flow, now)}); this card turns to Connected by itself.</span>
-						</p>
-					</div>
-				) : stopped ? (
-					<div class="panel conn-picker" role="alert">
-						<h3 class="panel-title">
-							<ProviderMark p={p} size={16} />
-							{stopped.expired ? "The code expired" : `${p.name} did not connect`}
-						</h3>
-						<p class="row-note cred-note is-invalid">
-							<Icon.alert size={14} />
-							{stopped.why}
-						</p>
-						<div class="panel-actions">
-							<Button class="btn-primary" icon={Icon.refresh} busy={busy} onClick={() => begin(stopped.scopes)}>
-								Get a new code
-							</Button>
-							<Button class="btn-quiet" onClick={() => setStopped(null)}>
-								Close
-							</Button>
-						</div>
-					</div>
-				) : picking ? (
-					<div class="panel conn-picker">
-						<h3 class="panel-title">
-							<ProviderMark p={p} size={16} />
-							What may agents use?
-						</h3>
-						<ul class="toggles" aria-label="What agents may use">
-							{p.presets.map((x) => (
-								<li key={x.id}>
-									<ToggleRow
-										title={
-											<>
-												{x.label} {x.id === p.default_preset ? <span class="badge cred-ro">Recommended</span> : beyondDefault(p, x.id).length > 0 && <span class="badge cred-bad">Reaches your apps</span>}
-											</>
-										}
-										detail={<>{(x.id === p.default_preset || !beyondDefault(p, x.id).length ? p.scopes.filter((s) => x.scopes.includes(s.id)) : beyondDefault(p, x.id)).map((s) => s.description).join(" ")}</>}
-										type="radio"
-										name={`device-preset-${p.id}`}
-										aria-label={x.label}
-										checked={preset === x.id}
-										onChange={() => {
-											setPreset(x.id);
-											setSure(false);
-										}}
-									/>
-								</li>
-							))}
-						</ul>
-						{more.length > 0 && (
-							<div class="conn-warn" role="alert">
-								<p>
-									<Icon.alert size={16} />
-									<strong>This reaches every app connected to your ChatGPT account.</strong>
-								</p>
-								<p class="hint">Every sandbox this connection is granted to can use them as you, not only Codex's models. An agent that reads email or web pages can be talked into using them by what it reads. Choose Codex alone unless agents need the apps.</p>
-								<label class="conn-sure">
-									<input type="checkbox" checked={sure} onChange={(e) => setSure(e.currentTarget.checked)} />
-									<span>I understand every sandbox given this connection can use the apps connected to my ChatGPT account</span>
-								</label>
-							</div>
-						)}
-						{!why && <p class="hint">It will be called “{p.name} · the account you sign in with · {pickedLabel(p, new Set(scopesOf(preset)))}”. OpenAI shows a code to enter on its own page; this machine keeps the sign-in, the browser never sees a token.</p>}
-						<div class="panel-actions">
-							<Button class="btn-primary" icon={Icon.key} busy={busy} why={why ?? undefined} onClick={() => begin(scopesOf(preset))}>
-								Get a code
-							</Button>
-							<Button class="btn-quiet" onClick={() => setPicking(false)}>
-								Cancel
-							</Button>
-						</div>
-					</div>
+					</form>
 				) : (
 					<>
-						<p class="hint">Runs Codex on your ChatGPT plan instead of an OpenAI API key. You enter a code on OpenAI's page; the machine keeps the sign-in and refreshes it, and a sandbox gets only a placeholder.</p>
+						<p class="hint">Runs Codex on your ChatGPT plan instead of an OpenAI API key, through OpenAI's Sign in with ChatGPT for open-source apps. The machine keeps the sign-in and refreshes it; a sandbox gets only a placeholder, which goes only to api.openai.com.</p>
 						<p class="hint conn-caution">
 							<Icon.alert size={14} />
-							<span>The machine signs in as Codex's own app, which OpenAI has not registered for dinery and could object to. OpenAI's terms say an account is for its owner, so grant it only to your own sandboxes. It needs a ChatGPT plan, with device code sign-in allowed for the account.</span>
+							<span>A preview from OpenAI: what it allows (models, tools, limits) may change. Usage counts against your plan's limits, shown in ChatGPT's settings. Grant it only to your own sandboxes.</span>
 						</p>
 						<ButtonGroup>
-							<Button class={connections.length ? "btn-quiet" : "btn-primary"} icon={connections.length ? Icon.plus : Icon.plug} busy={busy} onClick={start}>
+							<Button class={connections.length ? "btn-quiet" : "btn-primary"} icon={connections.length ? Icon.plus : Icon.plug} busy={busy} onClick={() => begin()}>
 								{connections.length ? "Add another ChatGPT account" : `Connect ${p.name}`}
 							</Button>
 						</ButtonGroup>

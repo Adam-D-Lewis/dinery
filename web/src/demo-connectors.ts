@@ -56,9 +56,9 @@ const antigravityConnection = (account: string): CredInfo => {
 	};
 };
 
-/** A ChatGPT account Codex signs in with, by device code: Codex alone, or with the ChatGPT apps; renewed by the machine. */
-const chatgptConnection = (account: string, apps: boolean): CredInfo => {
-	const preset = chatgpt.presets.find((p) => p.scopes.includes("apps") === apps) ?? chatgpt.presets[0];
+/** A ChatGPT account Codex runs on, through OpenAI's token sharing; renewed by the machine. */
+const chatgptConnection = (account: string): CredInfo => {
+	const preset = chatgpt.presets.find((p) => p.id === chatgpt.default_preset)!;
 	const defs = chatgpt.scopes.filter((s) => preset.scopes.includes(s.id));
 	const id = `chatgpt-${account.replace(/[^a-z0-9]+/g, "-")}-${preset.id}`;
 	const now = Math.floor(Date.now() / 1000);
@@ -74,8 +74,8 @@ const chatgptConnection = (account: string, apps: boolean): CredInfo => {
 	};
 };
 
-/** The ChatGPT sign-in waiting for its code, and how often it was asked about. */
-let chatgptFlow: { state: string; apps: boolean; asks: number } | null = null;
+/** The ChatGPT sign-in waiting for its pasted address. */
+let chatgptState: string | null = null;
 
 /** A Cloudflare account signed in through the owner's OAuth client: its read-only preset, renewed by the machine. */
 const cloudflareSignIn = (account: string): CredInfo => {
@@ -274,14 +274,14 @@ export function demoConnectors(req: Request): Response | null {
 			return { result: "connected", credential: c };
 		}
 		case "chatgpt_connect_begin":
-			chatgptFlow = { state: `demo-chatgpt-${Date.now()}`, apps: req.apps, asks: 0 };
-			return { result: "chatgpt_device_code", state: chatgptFlow.state, verification_url: "https://auth.openai.com/codex/device", user_code: "DEMO-C0DE", interval: 2 };
-		case "chatgpt_connect_poll": {
-			if (chatgptFlow?.state !== req.state) return { result: "error", message: "no ChatGPT sign-in is waiting under this state: start again" };
-			// Approved on the third ask, as by a person who entered the code.
-			if (++chatgptFlow.asks < 3) return { result: "chatgpt_pending" };
-			const c = chatgptConnection("carol@example.net", chatgptFlow.apps);
-			chatgptFlow = null;
+			chatgptState = `demo-chatgpt-${Date.now()}`;
+			return { result: "connect_start", url: `https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client&state=${chatgptState}` };
+		case "chatgpt_connect_finish": {
+			// As dined reads the pasted address (codex.rs): its state must be the waiting sign-in's.
+			const state = new URL(req.callback).searchParams.get("state");
+			if (!chatgptState || state !== chatgptState) return { result: "error", message: "this sign-in is not one this machine started, or it is finished; start again" };
+			chatgptState = null;
+			const c = chatgptConnection("carol@example.net");
 			connections = [...connections!.filter((x) => x.id !== c.id), c];
 			return { result: "connected", credential: c };
 		}

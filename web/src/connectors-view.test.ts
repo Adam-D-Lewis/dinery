@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { beyondDefault, capBadge, chatgptBegin, codeBlockReason, codeLeft, deviceBlockReason, deviceFlow, flowState, modelServices, needsClient, pollOutcome, accountChoice, blockReason, installedParam, rememberInstall, renewalLine, takeInstall, clientChoice, clientUse, tokenBlockReason, callbackParams, callbackUri, capabilityLine, initialPick, pickedLabel, rememberFlow, takeFlow, togglePreset, writesIn } from "./connectors-view.ts";
-import type { ConnectionInfo, ConnectorProvider, CredInfo, Response, TokenProvider } from "./types.ts";
+import { callbackBlockReason, capBadge, chatgptBegin, chatgptStart, codeBlockReason, flowState, modelServices, needsClient, accountChoice, blockReason, installedParam, rememberInstall, renewalLine, takeInstall, clientChoice, clientUse, tokenBlockReason, callbackParams, callbackUri, capabilityLine, initialPick, pickedLabel, rememberFlow, takeFlow, togglePreset, writesIn } from "./connectors-view.ts";
+import type { ConnectionInfo, ConnectorProvider, Response, TokenProvider } from "./types.ts";
 
 // The same catalogue dined serves: crates/dine-proto/src/connectors.json.
 const catalogue = JSON.parse(readFileSync(new URL("../../crates/dine-proto/src/connectors.json", import.meta.url), "utf8"));
@@ -171,60 +171,44 @@ test("a model sign-in's access reads as a sign-in, not as read and write", () =>
 
 const chatgpt: ConnectorProvider = catalogue.providers.find((p: ConnectorProvider) => p.id === "chatgpt");
 
-test("ChatGPT signs in with a device code: no OAuth client, and Codex alone unless the apps are chosen and confirmed", () => {
-	assert.equal(chatgpt.device_code, true);
+test("ChatGPT signs in through OpenAI's token sharing: no OAuth client of the owner's, a new sign-in or one again with a connection's own client", () => {
+	assert.equal(chatgpt.token_sharing, true);
 	assert.equal(needsClient(chatgpt), false);
-	const scopes = (id: string) => chatgpt.presets.find((x) => x.id === id)!.scopes;
-	assert.deepEqual(chatgptBegin(scopes(chatgpt.default_preset)), { op: "chatgpt_connect_begin", apps: false });
-	assert.deepEqual(chatgptBegin(scopes("codex-apps")), { op: "chatgpt_connect_begin", apps: true });
-	// Reconnecting keeps the access the connection has.
-	assert.deepEqual(chatgptBegin(["codex", "apps"]), { op: "chatgpt_connect_begin", apps: true });
-	// The apps reach further than signing Codex in: they are named, and confirmed first.
-	assert.deepEqual(beyondDefault(chatgpt, "codex"), []);
-	assert.deepEqual(beyondDefault(chatgpt, "codex-apps").map((s) => s.id), ["apps"]);
-	assert.equal(deviceBlockReason(chatgpt, "codex", false), null);
-	assert.equal(deviceBlockReason(chatgpt, "codex-apps", false), "Confirm first: ChatGPT apps can reach everything connected to the account.");
-	assert.equal(deviceBlockReason(chatgpt, "codex-apps", true), null);
-	assert.match(deviceBlockReason(chatgpt, "gone", true) ?? "", /Choose/);
-	assert.equal(pickedLabel(chatgpt, new Set(scopes("codex-apps"))), "Codex and ChatGPT apps");
+	assert.deepEqual(chatgptBegin(), { op: "chatgpt_connect_begin" });
+	assert.deepEqual(chatgptBegin("chatgpt-alice-example-com-codex"), { op: "chatgpt_connect_begin", reconnect: "chatgpt-alice-example-com-codex" });
 });
 
-const code = (more: Partial<Extract<Response, { result: "chatgpt_device_code" }>> = {}): Response => ({ result: "chatgpt_device_code", state: "st-1", verification_url: "https://auth.openai.com/codex/device", user_code: "ABCD-1234", interval: 5, ...more });
+const start = (url: string): Response => ({ result: "connect_start", url });
 
-test("a device-code sign-in shows the machine's https page and code, asks as often as it says, for 15 minutes", () => {
-	assert.deepEqual(deviceFlow(code(), 1000), { state: "st-1", url: "https://auth.openai.com/codex/device", code: "ABCD-1234", interval: 5, until: 1900 });
-	// An interval it cannot use: every 5 seconds; never slower than once a minute.
-	assert.equal(deviceFlow(code({ interval: 0 }), 0).interval, 5);
-	assert.equal(deviceFlow(code({ interval: 600 }), 0).interval, 60);
-	assert.throws(() => deviceFlow({ result: "error", message: "OpenAI refused: device code sign-in is off for this account" }, 0), /device code sign-in is off/);
+test("the sign-in opens the machine's https page at OpenAI, and its state is kept to check the pasted address", () => {
+	const url = "https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client&state=st-1";
+	assert.deepEqual(chatgptStart(start(url)), { url, state: "st-1" });
+	assert.throws(() => chatgptStart({ result: "error", message: "too many ChatGPT sign-ins are in progress" }), /too many/);
 	// A machine from before the request: what to do instead.
-	assert.throws(() => deviceFlow({ result: "error", message: "unknown variant `chatgpt_connect_begin`, expected one of …" }, 0), /dine connect chatgpt/);
-	assert.throws(() => deviceFlow(code({ verification_url: "javascript:alert(1)" }), 0), /not https/);
-	assert.throws(() => deviceFlow(code({ verification_url: "http://auth.openai.com/codex/device" }), 0), /not https/);
-	assert.throws(() => deviceFlow(code({ verification_url: "" }), 0), /no address/);
-	assert.throws(() => deviceFlow({ result: "ok" }, 0), /unexpected reply/);
+	assert.throws(() => chatgptStart({ result: "error", message: "unknown variant `chatgpt_connect_begin`, expected one of …" }), /dine connect chatgpt/);
+	assert.throws(() => chatgptStart(start("javascript:alert(1)")), /not https/);
+	assert.throws(() => chatgptStart(start("http://auth.openai.com/api/accounts/authorize?state=st-1")), /not https/);
+	assert.throws(() => chatgptStart(start("https://auth.openai.com/api/accounts/authorize")), /no state/);
+	assert.throws(() => chatgptStart(start("")), /no address/);
+	assert.throws(() => chatgptStart({ result: "ok" }), /unexpected reply/);
 });
 
-test("each ask's answer: wait while not approved or unanswered, then connected, refused, or expired at 15 minutes", () => {
-	const f = deviceFlow(code(), 1000);
-	const cred: CredInfo = { name: "chatgpt-alice-example-com-codex", env: "CODEX_CHATGPT_OAUTH_TOKEN", hosts: ["chatgpt.com"] };
-	assert.deepEqual(pollOutcome({ result: "chatgpt_pending" }, f, 1005), { next: "wait" });
-	assert.deepEqual(pollOutcome(null, f, 1005), { next: "wait" });
-	assert.deepEqual(pollOutcome({ result: "chatgpt_pending" }, f, 1900), { next: "stop", why: "The code expired before it was approved.", expired: true });
-	// Approved at the last moment still counts.
-	assert.deepEqual(pollOutcome({ result: "connected", credential: cred }, f, 1900), { next: "done", credential: cred });
-	assert.deepEqual(pollOutcome({ result: "error", message: "OpenAI refused the sign-in (access_denied)" }, f, 1005), { next: "stop", why: "OpenAI refused the sign-in (access_denied)", expired: false });
-	assert.deepEqual(pollOutcome({ result: "ok" }, f, 1005), { next: "stop", why: "unexpected reply", expired: false });
-	assert.equal(codeLeft(f, 1000), "15 min left");
-	assert.equal(codeLeft(f, 1001), "15 min left");
-	assert.equal(codeLeft(f, 1841), "under a minute left");
-	assert.equal(codeLeft(f, 1900), "expired");
+test("only OpenAI's loopback address for this sign-in, with a code or OpenAI's answer, is sent", () => {
+	const back = "http://127.0.0.1:1455/auth/callback?code=c-1&scope=openid&state=st-1&client_id=oaiapp_1";
+	assert.equal(callbackBlockReason(back, "st-1"), null);
+	assert.equal(callbackBlockReason(`  ${back}\n`, "st-1"), null);
+	assert.equal(callbackBlockReason("http://127.0.0.1:1455/auth/callback?error=access_denied&state=st-1", "st-1"), null);
+	assert.match(callbackBlockReason("", "st-1") ?? "", /Paste/);
+	assert.match(callbackBlockReason("c-1", "st-1") ?? "", /whole address/);
+	assert.match(callbackBlockReason("https://evil.example/auth/callback?code=c-1&state=st-1", "st-1") ?? "", /127\.0\.0\.1/);
+	assert.match(callbackBlockReason("http://localhost:1455/auth/callback?code=c-1&state=st-1", "st-1") ?? "", /127\.0\.0\.1/);
+	assert.match(callbackBlockReason(back.replace("st-1", "st-2"), "st-1") ?? "", /another sign-in/);
+	assert.match(callbackBlockReason("http://127.0.0.1:1455/auth/callback?state=st-1", "st-1") ?? "", /no sign-in code/);
 });
 
-test("only what signs an agent in to its model reads as a model sign-in: ChatGPT apps read as access", () => {
+test("a model sign-in's badge says so: Antigravity, and Codex on a ChatGPT plan", () => {
 	const antigravity: ConnectorProvider = catalogue.providers.find((p: ConnectorProvider) => p.id === "antigravity");
 	assert.deepEqual([...modelServices(antigravity)], ["Antigravity"]);
 	assert.deepEqual([...modelServices(chatgpt)], ["Codex"]);
-	const caps = [{ service: "Codex", read_only: false }, { service: "ChatGPT apps", read_only: false }];
-	assert.deepEqual(caps.map((c) => capBadge(c, modelServices(chatgpt).has(c.service)).text), ["Codex: model sign-in", "ChatGPT apps: read and write"]);
+	assert.equal(capBadge({ service: "Codex", read_only: false }, modelServices(chatgpt).has("Codex")).text, "Codex: model sign-in");
 });

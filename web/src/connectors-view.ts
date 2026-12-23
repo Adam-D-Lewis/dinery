@@ -6,15 +6,15 @@
 
 import { masked } from "./cloud-view.ts";
 import { expiry } from "./cloudflare-view.ts";
-import type { OauthInfo, ConnectionInfo, ConnectorClient, ConnectorPreset, ConnectorProvider, ConnectorScope, CredInfo, Response, TokenProvider } from "./types.ts";
+import type { OauthInfo, ConnectionInfo, ConnectorClient, ConnectorPreset, ConnectorProvider, ConnectorScope, Response, TokenProvider } from "./types.ts";
 
 export const CALLBACK_PATH = "/connectors/callback";
 
 /** The redirect URI for this app: register exactly it with the OAuth client. */
 export const callbackUri = (origin: string) => `${origin}${CALLBACK_PATH}`;
 
-/** Whether a provider needs the owner's own OAuth client: not one dine has its own client for (Google Antigravity). */
-export const needsClient = (p: ConnectorProvider) => !p.builtin_client;
+/** Whether a provider needs the owner's own OAuth client: not one dine has its own client for (Google Antigravity), nor one each person registers through OpenAI's token sharing (ChatGPT). */
+export const needsClient = (p: ConnectorProvider) => !p.builtin_client && !p.token_sharing;
 
 /** The scopes picked when the picker opens: the provider's read-only default preset. */
 export function initialPick(p: ConnectorProvider): Set<string> {
@@ -159,75 +159,49 @@ export function codeBlockReason(code: string): string | null {
 	return null;
 }
 
-/** The services a sign-in provider's default preset signs an agent in to its model with: Antigravity, Codex. Another
- * scope it can carry (ChatGPT apps) is access to more than a model, and its badge says so. */
+/** The services a sign-in provider's default preset signs an agent in to its model with: Antigravity, Codex. Any other
+ * scope it carried would be access to more than a model, and its badge would say so. */
 export function modelServices(p: ConnectorProvider): Set<string> {
 	const base = p.presets.find((x) => x.id === p.default_preset)?.scopes ?? [];
 	return new Set(p.scopes.filter((s) => base.includes(s.id)).map((s) => s.service));
 }
 
-/** How long a device code works: OpenAI's stop after 15 minutes. */
-export const DEVICE_CODE_SECS = 15 * 60;
+/** What begins a ChatGPT sign-in: a new one, or `reconnect` a connection again with its own issued client. */
+export const chatgptBegin = (reconnect?: string): { op: "chatgpt_connect_begin"; reconnect?: string } => ({ op: "chatgpt_connect_begin", ...(reconnect ? { reconnect } : {}) });
 
-/** A device-code sign-in under way (ChatGPT): the page to open, the code to enter there, how often to ask the machine, and when the code stops working. */
-export interface DeviceFlow {
-	state: string;
-	url: string;
-	code: string;
-	/** Seconds between asks. */
-	interval: number;
-	/** Unix seconds. */
-	until: number;
-}
-
-/** What begins ChatGPT's device-code sign-in for `scopes`: Codex, and the ChatGPT apps only when they are among them. */
-export const chatgptBegin = (scopes: string[]): { op: "chatgpt_connect_begin"; apps: boolean } => ({ op: "chatgpt_connect_begin", apps: scopes.includes("apps") });
-
-/** The scopes of preset `id` beyond the provider's default preset: what reaches further than signing in (ChatGPT apps), so it is confirmed first. */
-export function beyondDefault(p: ConnectorProvider, id: string): ConnectorScope[] {
-	const base = p.presets.find((x) => x.id === p.default_preset)?.scopes ?? [];
-	const chosen = p.presets.find((x) => x.id === id)?.scopes ?? [];
-	return p.scopes.filter((s) => chosen.includes(s.id) && !base.includes(s.id));
-}
-
-/** Why a device-code sign-in cannot begin with preset `id` yet, or null. */
-export function deviceBlockReason(p: ConnectorProvider, id: string, confirmed: boolean): string | null {
-	if (!p.presets.some((x) => x.id === id)) return "Choose what agents may use.";
-	const more = beyondDefault(p, id);
-	if (more.length && !confirmed) return `Confirm first: ${inWords(more.map((s) => s.service))} can reach everything connected to the account.`;
-	return null;
-}
-
-/** The sign-in the machine began, from its answer. Throws the machine's refusal, or on an answer that is not one (a page that is not https). */
-export function deviceFlow(r: Response, now: number): DeviceFlow {
+/** OpenAI's sign-in page from the machine's answer, and the sign-in's state, to check the pasted address against.
+ * Throws the machine's refusal, or on an answer that is not one (a page that is not https). */
+export function chatgptStart(r: Response): { url: string; state: string } {
 	// A machine from before the web could sign ChatGPT in does not know the request.
 	if (r.result === "error") throw new Error(r.message.includes("unknown variant") ? "this machine's dine signs ChatGPT in only with dine connect chatgpt; update dine there to connect it from here" : r.message);
-	if (r.result !== "chatgpt_device_code" || !r.state || !r.user_code) throw new Error("unexpected reply");
+	if (r.result !== "connect_start") throw new Error("unexpected reply");
 	let url: URL;
 	try {
-		url = new URL(r.verification_url);
+		url = new URL(r.url);
 	} catch {
 		throw new Error("the machine sent no address to sign in at");
 	}
 	if (url.protocol !== "https:") throw new Error("the machine sent a sign-in address that is not https");
-	const interval = Number.isFinite(r.interval) && r.interval >= 1 ? Math.min(Math.round(r.interval), 60) : 5;
-	return { state: r.state, url: url.href, code: r.user_code, interval, until: now + DEVICE_CODE_SECS };
+	const state = url.searchParams.get("state");
+	if (!state) throw new Error("the sign-in address has no state");
+	return { url: url.href, state };
 }
 
-/** What one ask's answer means: wait (not approved yet, or the machine did not answer this time), connected, or stopped and why. Past the code's 15 minutes it stops. */
-export function pollOutcome(r: Response | null, flow: DeviceFlow, now: number): { next: "wait" } | { next: "done"; credential: CredInfo } | { next: "stop"; why: string; expired: boolean } {
-	if (r?.result === "connected") return { next: "done", credential: r.credential };
-	if (r?.result === "error") return { next: "stop", why: r.message, expired: false };
-	if (r && r.result !== "chatgpt_pending") return { next: "stop", why: "unexpected reply", expired: false };
-	if (now >= flow.until) return { next: "stop", why: "The code expired before it was approved.", expired: true };
-	return { next: "wait" };
-}
-
-/** The code's time left, in words: "14 min left". */
-export function codeLeft(flow: DeviceFlow, now: number): string {
-	const left = flow.until - now;
-	if (left <= 0) return "expired";
-	return left < 60 ? "under a minute left" : `${Math.ceil(left / 60)} min left`;
+/** Why a pasted address cannot finish ChatGPT sign-in `state` yet, or null: it must be the 127.0.0.1 address OpenAI sends
+ * the browser back to, for this sign-in, with its code or OpenAI's answer. */
+export function callbackBlockReason(pasted: string, state: string): string | null {
+	const t = pasted.trim();
+	if (!t) return "Paste the address your browser shows after you approve.";
+	let u: URL;
+	try {
+		u = new URL(t);
+	} catch {
+		return "Paste the whole address, starting with http://127.0.0.1";
+	}
+	if (u.protocol !== "http:" || u.hostname !== "127.0.0.1" || u.pathname !== "/auth/callback") return "That is not the address OpenAI sends you back to: it starts with http://127.0.0.1 and has /auth/callback in it.";
+	if (u.searchParams.get("state") !== state) return "That address is for another sign-in: approve this one and paste its address.";
+	if (!u.searchParams.get("code") && !u.searchParams.get("error")) return "That address holds no sign-in code.";
+	return null;
 }
 
 /** One service's badge on a connection. A model sign-in (Google Antigravity) is a sign-in: there is no read-only way to use a model. */

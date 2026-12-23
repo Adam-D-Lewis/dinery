@@ -159,7 +159,7 @@ test("a switch the person set survives the list being worked out again, as after
 test("a sign-in that is a connection is held on when it is the only one; with several, one starts on and none is held", () => {
 	const ENV = "CODEX_CHATGPT_OAUTH_TOKEN";
 	// A connection is off by default and a group of its own, keyed by its name.
-	const chatgpt = (name: string) => ({ name, env: ENV, hosts: ["chatgpt.com"], grant_by_default: false, connection: { label: `ChatGPT (Codex) · ${name}@example.com · Codex` } });
+	const chatgpt = (name: string) => ({ name, env: ENV, hosts: ["api.openai.com"], grant_by_default: false, connection: { label: `ChatGPT (Codex) · ${name}@example.com · Codex` } });
 	const key = { name: "openai", env: "OPENAI_API_KEY", hosts: ["api.openai.com"], grant_by_default: true };
 	const one = startAccess(groupCreds([chatgpt("alice"), key]), { required: ENV, last: () => undefined });
 	assert.deepEqual(one[`${ENV}/alice`], { account: "alice", on: true, required: true });
