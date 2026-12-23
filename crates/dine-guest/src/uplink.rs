@@ -8,8 +8,8 @@ use dine_proto::Response;
 use dine_proto::delegate::{Down, SandboxRequest, Up};
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
@@ -30,9 +30,7 @@ type Pending = Arc<Mutex<HashMap<u32, mpsc::Sender<Response>>>>;
 /// still this uplink's.
 pub fn serve() -> io::Result<()> {
     let path = socket_path();
-    let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path)?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    let listener = crate::listen_private(&path)?;
     let ino = std::fs::metadata(&path)?.ino();
     let pending: Pending = Arc::default();
     let up = Arc::new(Mutex::new(io::stdout()));

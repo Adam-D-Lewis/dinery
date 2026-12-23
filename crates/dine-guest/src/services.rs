@@ -253,10 +253,7 @@ pub fn keep(ports: &[String], listen: Vec<(u16, u16)>) -> io::Result<()> {
         }
     }
     let path = socket_path();
-    let _ = std::fs::remove_file(&path);
-    let sock = std::os::unix::net::UnixListener::bind(&path)?;
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    let sock = crate::listen_private(&path)?;
     std::fs::write(ports_path(), ports.join(" "))?;
     std::fs::write(pid_path(), std::process::id().to_string())?;
     let k = Keeper::new(listeners, WAIT);

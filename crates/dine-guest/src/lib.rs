@@ -35,6 +35,21 @@ pub fn run_dir() -> PathBuf {
         .unwrap_or_else(|| "/run/dine".into())
 }
 
+/// A Unix socket at `path`, listening and private (0600) before it is
+/// there: made under another name and moved into place. Before, a socket
+/// appeared at bind, a moment before it listened and was made private, and
+/// a client that found it then was refused ("Connection refused").
+pub fn listen_private(path: &std::path::Path) -> std::io::Result<std::os::unix::net::UnixListener> {
+    use std::os::unix::fs::PermissionsExt;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("sock");
+    let made = path.with_file_name(format!(".{name}.{}", std::process::id()));
+    let _ = std::fs::remove_file(&made);
+    let l = std::os::unix::net::UnixListener::bind(&made)?;
+    std::fs::set_permissions(&made, std::fs::Permissions::from_mode(0o600))?;
+    std::fs::rename(&made, path)?;
+    Ok(l)
+}
+
 /// Session ids become socket file names, so they are restricted.
 pub fn valid_session_id(id: &str) -> bool {
     !id.is_empty()
