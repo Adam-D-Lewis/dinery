@@ -44,6 +44,9 @@ pub const USAGE: &str = "dine inside a sandbox: delegate work to agents in new s
                              body of - is read from stdin), sent as their account
                              with a credential granted with approval; waits
   dine mail show ID          how an email asked for stands
+  dine slack post --channel ID|#NAME [--cred NAME] [--no-wait] \"text\"
+                             ask your owner to approve one Slack message (plain
+                             text; - reads stdin); posted once they approve
 
 Only your owner's orchestrator (docs/design/orchestrator.md):
   dine ls [--json]           every sandbox of your owner, on every machine
@@ -56,7 +59,7 @@ Only your owner's orchestrator (docs/design/orchestrator.md):
   dine pause|stop|start SANDBOX, dine kill|interrupt AGENT
 
 new, ls, show, wait, send and agent work only where the sandbox's owner turned on
-\"Allow agents to start other agents\"; notify, artifact, call and mail work everywhere.
+\"Allow agents to start other agents\"; notify, artifact, call, mail and slack work everywhere.
 REPO is an https:// git URL. --agent takes a preset id (claude, codex, ...)
 or a command line. Children get those of the machine's default credentials
 this sandbox holds too, and this sandbox's network. They cannot be removed from here: the owner
@@ -251,6 +254,7 @@ fn run(args: &[&str]) -> Result<ExitCode, String> {
         "artifact" => artifact(a),
         "call" => call(a),
         "mail" => mail(a),
+        "slack" => slack(a),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             Ok(ExitCode::SUCCESS)
@@ -358,7 +362,8 @@ impl Args {
                 }
                 "--agent" | "-a" | "--machine" | "--lines" | "--timeout" | "--title" | "--to"
                 | "--business" | "--for" | "--source" | "--why" | "--cred" | "--remove"
-                | "--grant" | "--answer" | "--send" | "--model" | "--cc" | "--subject" => {
+                | "--grant" | "--answer" | "--send" | "--model" | "--cc" | "--subject"
+                | "--channel" => {
                     let v = it.next().ok_or_else(|| format!("{a} needs a value"))?;
                     let name = if *a == "-a" { "--agent" } else { a };
                     flags.push((name.to_owned(), v.to_string()));
@@ -840,7 +845,7 @@ const MAIL_USAGE: &str = "usage: dine mail send --to ADDRESS [--to ...] [--cc AD
 /// `dine mail`: asks the owner to approve one email, which dined sends
 /// once they do; then waits for how it went.
 fn mail(mut a: Args) -> Result<ExitCode, String> {
-    use dine_proto::approvals::{Mail, State};
+    use dine_proto::approvals::Mail;
     match a.rest.first().map(String::as_str) {
         Some("show") if a.rest.len() == 2 => {
             let x = get_approval(&a.rest[1])?;
@@ -871,12 +876,50 @@ fn mail(mut a: Args) -> Result<ExitCode, String> {
         credential: a.take("--cred")?,
         from: std::env::var("DINE_SESSION").ok(),
     };
-    let (x, url) = match ask(&req)? {
+    asked_and_wait(&a, &req)
+}
+
+const SLACK_USAGE: &str = "usage: dine slack post --channel ID|#NAME [--cred NAME] [--no-wait] \"text\" (- reads it from stdin)\n       dine slack show ID";
+
+/// `dine slack post`: asks the owner to approve one message, which dined
+/// posts once they do; then waits for how it went.
+fn slack(mut a: Args) -> Result<ExitCode, String> {
+    use dine_proto::approvals::{Action, SlackMessage};
+    match a.rest.first().map(String::as_str) {
+        Some("show") if a.rest.len() == 2 => {
+            print_approval(&get_approval(&a.rest[1])?);
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some("post") if a.rest.len() == 2 => {}
+        _ => return Err(SLACK_USAGE.into()),
+    }
+    let Some(channel) = a.take("--channel")? else {
+        return Err(SLACK_USAGE.into());
+    };
+    let text = match a.rest[1].as_str() {
+        "-" => read_stdin()?,
+        t => t.to_owned(),
+    }
+    .replace("\r\n", "\n");
+    let req = SandboxRequest::ApprovalAsk {
+        action: Action::SlackPost(SlackMessage { channel, text }),
+        credential: a.take("--cred")?,
+        from: std::env::var("DINE_SESSION").ok(),
+    };
+    asked_and_wait(&a, &req)
+}
+
+/// Sends what the agent asks its owner to approve, says where they
+/// approve it, and (without --no-wait) waits for how it went.
+fn asked_and_wait(a: &Args, req: &SandboxRequest) -> Result<ExitCode, String> {
+    use dine_proto::approvals::State;
+    let (x, url) = match ask(req)? {
         Response::ApprovalAsked { approval, url } => (approval, url),
         other => return unexpected(other),
     };
     println!(
-        "Asked your user to approve this email from {}. Nothing is sent until they approve it at {url}",
+        "Asked your user to approve this ({}, as {}). Nothing is done until they approve it at {url}",
+        x.action.title(),
         x.account
     );
     println!("approval id: {}", x.id);
@@ -914,18 +957,24 @@ fn get_approval(id: &str) -> Result<dine_proto::approvals::Approval, String> {
 }
 
 fn print_approval(x: &dine_proto::approvals::Approval) {
-    let dine_proto::approvals::Action::MailSend(m) = &x.action;
-    println!("email {} from {}: {}", x.id, x.account, x.state.word());
-    println!("to: {}", m.to.join(", "));
-    if !m.cc.is_empty() {
-        println!("cc: {}", m.cc.join(", "));
+    use dine_proto::approvals::Action;
+    println!("{} {}: {}", x.id, x.action.title(), x.state.word());
+    println!("as: {}", x.account);
+    match &x.action {
+        Action::MailSend(m) => {
+            println!("to: {}", m.to.join(", "));
+            if !m.cc.is_empty() {
+                println!("cc: {}", m.cc.join(", "));
+            }
+            println!("subject: {}", m.subject);
+        }
+        Action::SlackPost(m) => println!("channel: {}", m.channel),
     }
-    println!("subject: {}", m.subject);
     if let Some(r) = &x.result {
-        println!("sent: message {r}");
+        println!("done: {r}");
     }
     if let Some(e) = &x.error {
-        println!("not sent: {e}");
+        println!("not done: {e}");
     }
 }
 

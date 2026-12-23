@@ -151,6 +151,17 @@ pub enum SandboxRequest {
         #[serde(default)]
         from: Option<String>,
     },
+    /// Asks the sandbox's owner to approve `action` (a Slack message, a
+    /// text) with a credential granted to the sandbox with approval:
+    /// `credential`, or the only one able to (`dine slack post`, `dine
+    /// sms`). Nothing is done until they approve it. Replies `ApprovalAsked`.
+    ApprovalAsk {
+        action: crate::approvals::Action,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        credential: Option<String>,
+        #[serde(default)]
+        from: Option<String>,
+    },
     /// One of this sandbox's actions asked for with approval. Replies `Approval`.
     ApprovalGet { id: String },
     /// The orchestrator says something in its chat (`dine say`). Replies `Ok`.

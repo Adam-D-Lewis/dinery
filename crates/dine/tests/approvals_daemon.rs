@@ -263,7 +263,9 @@ async fn an_email_an_agent_asks_to_send_goes_only_once_its_owner_approves_it() {
     assert_eq!(a.state, State::AwaitingApproval);
     assert_eq!(a.account, "alice@example.com");
     assert_eq!(a.credential, SEND);
-    let Action::MailSend(m) = &a.action;
+    let Action::MailSend(m) = &a.action else {
+        panic!("{a:?}")
+    };
     assert_eq!(m.to, ["bob@example.com"]);
     assert_eq!(m.cc, ["carol@example.com"]);
     assert_eq!(m.subject, "Dinner on Friday");

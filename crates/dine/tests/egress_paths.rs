@@ -66,6 +66,8 @@ const DINED_OWN: &[&str] = &[
     "push.rs",
     "relay_host.rs",
     "rolesanywhere.rs",
+    // A Slack message its owner approved, sent by dined (docs/approvals.md).
+    "slack.rs",
     "speech.rs",
     // The Sprites API (dined making and driving Sprites). A Sprite's own
     // traffic leaves from Fly.io, not through dined (docs/design/sprites.md).

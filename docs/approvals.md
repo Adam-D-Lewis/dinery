@@ -8,7 +8,7 @@ description: Grant a credential with approval, so an agent asks you before each 
 
 At the end of this guide an agent can read and triage your Gmail with its own read-only access, and asks you before it sends anything: you see the whole email in the app, approve or decline it, and only then does dinery send it, from your account. The sandbox never holds the credential that sends, not even as a placeholder.
 
-A credential is granted to a sandbox one of three ways: not granted, granted (the sandbox gets a placeholder and uses it freely), or **granted with approval** (the sandbox gets nothing; its agents ask for each use with a dinery command, and the machine does what you approved). Phone calls already work this way ([calls.md](calls.md)). Email through Gmail is the first credential that can be granted with approval.
+Slack works the same way ([Slack](#slack) below). A credential is granted to a sandbox one of three ways: not granted, granted (the sandbox gets a placeholder and uses it freely), or **granted with approval** (the sandbox gets nothing; its agents ask for each use with a dinery command, and the machine does what you approved). Phone calls already work this way ([calls.md](calls.md)). Email through Gmail and Slack messages can be granted with approval.
 
 ## Why a separate credential
 
@@ -53,6 +53,14 @@ Google lets `gmail.modify` and `gmail.compose` send email too, and no Gmail scop
 
 **What you should see:** `dine approvals show ID` after sending says `done` and the Gmail message id; the email is in your Sent folder.
 
+## Slack
+
+1. Make a Slack app for your workspace ([api.slack.com/apps](https://api.slack.com/apps), From scratch). For messages agents post only with your approval, give it only the `chat:write` scope (a bot token, `xoxb-`, posts as the app; a user token scope, `xoxp-`, posts as you). Install it and invite the bot to the channels it may post in. Reading takes other scopes: put them in a second app or token, granted the ordinary way.
+2. Connect it in **Settings**, **Connectors**, Slack, or `dine connect slack < token.txt`. dinery asks Slack whose token it is (`auth.test`) and names the connection after the workspace and the bot or person.
+3. `dine cred grant SANDBOX slack-... --ask`. Agents run `dine slack post --channel '#releases' "text"`; you approve it as an email.
+
+The message is posted as plain text exactly as shown: Slack's markup (`*bold*`, `<url|text>`) is shown as written, links get no previews, and names do not become mentions.
+
 ## Sandboxes on a worker
 
 A worker never holds a credential granted with approval. A sandbox there asks through its worker; the control plane checks its grant ledger (which records the grant with approval like any other, opened only by your device's signed request), keeps the request, and sends what you approve, from the control plane. Approve it there: the app lists every machine's requests together. A worker cannot ask for a sandbox the ledger gives no such grant, nor read another sandbox's requests.
@@ -68,7 +76,7 @@ A worker never holds a credential granted with approval. A sandbox there asks th
 
 ## Not yet
 
-- Only Gmail sending. Slack messages, texts and other providers are to come.
+- Gmail sending and Slack posting only. Texts are to come.
 - No remembered approvals ("this recipient is fine for an hour"): every email asks.
 - Where a provider cannot split the risky action off (Google Calendar invites, Drive sharing), a credential that can do it lets the agent do it freely; grant only read-only access to those.
 

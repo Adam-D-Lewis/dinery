@@ -40,6 +40,7 @@ import { NetworkPage } from "./net-page";
 import { DevicePage } from "./device-page";
 import { useCalls } from "./calls-store";
 import { useApprovals } from "./approvals-store";
+import { heading } from "./approvals-view";
 import { useAgentDefs } from "./agent-defs-store";
 import { ownerZone, showTime } from "./schedules-view";
 import { Schedules, useSchedules } from "./schedules";
@@ -184,7 +185,10 @@ function App({ dine }: { dine: Dine }) {
 		workflow: (id) => workflows.defs.find((d) => d.id === id)?.name,
 		artifact: (id) => artifacts.list.find((k) => k.artifact.id === id)?.artifact.title,
 		call: (id) => calls.list.find((k) => k.call.id === id)?.call.ask.business,
-		approval: (id) => approvals.list.find((k) => k.approval.id === id)?.approval.action.subject,
+		approval: (id) => {
+			const k = approvals.list.find((x) => x.approval.id === id);
+			return k && heading(k.approval);
+		},
 		run: (id) => {
 			const r = schedules.runs.find((x) => x.id === id) ?? workflows.runs.find((x) => x.id === id);
 			return r && showTime(Math.floor((r.started_ms ?? r.created_ms) / 1000) || r.due, ownerZone(), Math.floor(Date.now() / 1000));

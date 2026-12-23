@@ -192,6 +192,7 @@ impl Daemon {
             | SandboxRequest::CallGet { .. }
             | SandboxRequest::CallList
             | SandboxRequest::MailSend { .. }
+            | SandboxRequest::ApprovalAsk { .. }
             | SandboxRequest::ApprovalGet { .. } => None,
         };
         // A custom agent that may not start agents is refused here, on the
@@ -385,7 +386,11 @@ impl Daemon {
             SandboxRequest::CallGet { id } => self.sandbox_call(caller, &id),
             SandboxRequest::CallList => Ok(self.sandbox_calls(caller)),
             // Kept, and done, where the sandbox runs.
-            SandboxRequest::MailSend { .. } | SandboxRequest::ApprovalGet { .. } if !origin => {
+            SandboxRequest::MailSend { .. }
+            | SandboxRequest::ApprovalAsk { .. }
+            | SandboxRequest::ApprovalGet { .. }
+                if !origin =>
+            {
                 anyhow::bail!("an email is asked for from the sandbox's own machine")
             }
             SandboxRequest::MailSend {
@@ -393,6 +398,11 @@ impl Daemon {
                 credential,
                 from,
             } => self.mail_ask(caller, mail, credential, from).await,
+            SandboxRequest::ApprovalAsk {
+                action,
+                credential,
+                from,
+            } => self.sandbox_ask(caller, action, credential, from).await,
             SandboxRequest::ApprovalGet { id } => self.sandbox_approval(caller, &id).await,
         }
     }

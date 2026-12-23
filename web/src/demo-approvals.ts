@@ -31,6 +31,16 @@ let kept: Approval[] = [
 	},
 	{
 		...base,
+		id: "6d7e8f9a0b1c2d3e",
+		credential: "slack-example-dine-bot-token",
+		account: "Example · dine-bot",
+		action: { kind: "slack_post", channel: "#releases", text: "Deploy of v2.4.1 is done.\nAll checks are green; the release notes are in the PR." },
+		state: "awaiting_approval",
+		created_ms: now - 60_000,
+		agent_title: "Ship the release",
+	},
+	{
+		...base,
 		id: "0a1b2c3d4e5f6a7b",
 		action: mail("Unsubscribe", ["news@example.com"], "Please remove me from this list."),
 		state: "declined",

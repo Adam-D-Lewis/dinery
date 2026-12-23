@@ -399,9 +399,9 @@ async fn the_machine_offers_the_built_in_services_and_those_its_owner_added() {
     let w = World::start();
     let list = token_providers_of(&w.d).await;
     let ids: Vec<&str> = list.iter().map(|p| p.id.as_str()).collect();
-    assert_eq!(ids, ["cloudflare", "wiki"]);
-    assert_eq!(list[1].hosts, ["wiki.example.com"]);
-    assert!(list[1].lan);
+    assert_eq!(ids, ["cloudflare", "slack", "wiki"]);
+    assert_eq!(list[2].hosts, ["wiki.example.com"]);
+    assert!(list[2].lan);
 }
 
 /// A dined on a machine with a fleet, whose data directory `change` edits
@@ -499,8 +499,11 @@ async fn the_owner_adds_and_removes_a_service_of_their_own_from_the_command_line
     );
     d.cli(&["connect", "provider", "rm", "ledger", "--force"]);
     d.restart();
-    assert_eq!(ids(token_providers_of(&d).await), ["cloudflare", "wiki"]);
-    assert_eq!(&token_providers_of(&d).await[1], common::wiki());
+    assert_eq!(
+        ids(token_providers_of(&d).await),
+        ["cloudflare", "slack", "wiki"]
+    );
+    assert_eq!(&token_providers_of(&d).await[2], common::wiki());
 }
 
 #[tokio::test]
@@ -512,7 +515,7 @@ async fn a_bad_token_providers_file_never_stops_the_machine() {
         .into_iter()
         .map(|p| p.id)
         .collect();
-    assert_eq!(ids, ["cloudflare"]);
+    assert_eq!(ids, ["cloudflare", "slack"]);
     assert!(d.log().contains("token-providers.json"), "{}", d.log());
 }
 

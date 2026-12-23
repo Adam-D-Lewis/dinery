@@ -34,16 +34,30 @@ fn sends_mail(c: &Credential) -> bool {
         })
 }
 
+/// Whether credential `c` is a Slack connection.
+fn posts_to_slack(c: &Credential) -> bool {
+    c.connection.as_ref().is_some_and(|x| x.provider == "slack")
+}
+
 /// Whether credential `c` can do `a`.
 fn able(a: &Action, c: &Credential) -> bool {
     match a {
         Action::MailSend(_) => sends_mail(c),
+        Action::SlackPost(_) => posts_to_slack(c),
     }
 }
 
 /// Whether credential `c` can do anything dinery asks for with approval.
 fn grantable(c: &Credential) -> bool {
-    sends_mail(c)
+    sends_mail(c) || posts_to_slack(c)
+}
+
+/// Why `a` cannot be asked for: nothing granted with approval does it.
+fn none_granted(a: &Action) -> String {
+    match a {
+        Action::MailSend(_) => NONE_GRANTED.to_owned(),
+        Action::SlackPost(_) => "no Slack connection is granted to this sandbox with approval: ask your user to connect Slack with a token that may post (chat:write) and grant it with dine cred grant SANDBOX NAME --ask".to_owned(),
+    }
 }
 
 /// The credential among `granted` (granted with approval) that does `a`:
@@ -55,7 +69,7 @@ fn pick(a: &Action, granted: Vec<Credential>, name: Option<&str>) -> anyhow::Res
             anyhow::anyhow!("{n} is not granted to this sandbox with approval to do that")
         }),
         (None, [one]) => Ok(one.clone()),
-        (None, []) => anyhow::bail!(NONE_GRANTED),
+        (None, []) => anyhow::bail!(none_granted(a)),
         (None, several) => anyhow::bail!(
             "several credentials granted with approval can do that; pick one with --cred: {}",
             several
@@ -84,7 +98,7 @@ impl Daemon {
             .ok_or_else(|| anyhow::anyhow!("no credential named {name}"))?;
         if !grantable(&c) {
             anyhow::bail!(
-                "{name} cannot be granted with approval: only a Google connection that can send email can, for now (dine mail send)"
+                "{name} cannot be granted with approval: only a Google connection that can send email (dine mail send) or a Slack connection (dine slack post) can"
             );
         }
         let approver = match owner {
@@ -117,7 +131,7 @@ impl Daemon {
 
     /// A sandbox asks for `action`: kept here for a sandbox of the control
     /// plane, else passed on to it. Nothing is done here.
-    async fn sandbox_ask(
+    pub(super) async fn sandbox_ask(
         &self,
         caller: &Caller,
         action: Action,
@@ -131,7 +145,7 @@ impl Daemon {
             anyhow::bail!("a bare agent cannot ask for that");
         }
         if w.policy.ask.is_empty() {
-            anyhow::bail!(NONE_GRANTED);
+            anyhow::bail!(none_granted(&action));
         }
         // Checked before it travels: what is kept is what is shown.
         let action = action.checked().map_err(anyhow::Error::msg)?;
@@ -178,7 +192,7 @@ impl Daemon {
         let row = self
             .grant_row(&machine, &from.workspace)?
             .filter(|r| !r.ask.is_empty())
-            .ok_or_else(|| anyhow::anyhow!(NONE_GRANTED))?;
+            .ok_or_else(|| anyhow::anyhow!(none_granted(&action)))?;
         if row.born.is_some() && row.born != from.born {
             anyhow::bail!("that sandbox is not the one granted it");
         }
@@ -390,6 +404,7 @@ impl Daemon {
         }
         match &a.action {
             Action::MailSend(m) => crate::gmail::send(&self.oauth_http, &c.value, m).await,
+            Action::SlackPost(m) => crate::slack::post(&self.oauth_http, &c.value, m).await,
         }
     }
 
@@ -443,6 +458,13 @@ fn asked_words(a: &Approval) -> (String, String) {
                 ),
             )
         }
+        Action::SlackPost(m) => (
+            format!("Approve a Slack message to {}?", m.channel),
+            format!(
+                "{} asks to post to {} on Slack as {}. Read it in full before you approve it; nothing is posted until you do.",
+                a.agent_title, m.channel, a.account
+            ),
+        ),
     }
 }
 
@@ -457,6 +479,13 @@ fn ended_words(a: &Approval) -> (String, String) {
                 format!("Sent as {} to {}.", a.account, m.to.join(", ")),
             ),
             false => (format!("Not sent: {}", m.subject), why()),
+        },
+        Action::SlackPost(m) => match done {
+            true => (
+                format!("Posted to {} on Slack", m.channel),
+                format!("Posted as {}.", a.account),
+            ),
+            false => (format!("Not posted to {}", m.channel), why()),
         },
     }
 }

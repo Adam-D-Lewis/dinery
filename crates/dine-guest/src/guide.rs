@@ -9,13 +9,14 @@ use std::io;
 use std::path::Path;
 
 /// Each guide, by skill name.
-pub const GUIDES: [(&str, &str); 7] = [
+pub const GUIDES: [(&str, &str); 8] = [
     (ORCHESTRATE, include_str!("orchestrate-guide.md")),
     ("dine-delegate", include_str!("delegate-guide.md")),
     ("dine-notify", include_str!("notify-guide.md")),
     ("dine-artifact", include_str!("artifact-guide.md")),
     ("dine-call", include_str!("call-guide.md")),
     (MAIL, include_str!("mail-guide.md")),
+    (SLACK, include_str!("slack-guide.md")),
     (PREVIEW, include_str!("preview-guide.md")),
 ];
 
@@ -80,6 +81,8 @@ const NOTIFY: &str = "dine-notify";
 const CALL: &str = "dine-call";
 /// Email sent after the owner approves it: never in a bare sandbox either.
 const MAIL: &str = "dine-mail";
+/// Slack messages sent after the owner approves them: the same.
+const SLACK: &str = "dine-slack";
 /// Only for the owner's orchestrator (docs/design/orchestrator.md).
 const ORCHESTRATE: &str = "dine-orchestrate";
 
@@ -101,7 +104,7 @@ pub fn install(
         for (name, body) in GUIDES {
             let dest = home.join(place).join(name).join("SKILL.md");
             if (name == DELEGATE && !delegate)
-                || ((name == NOTIFY || name == CALL || name == MAIL) && !notify)
+                || ((name == NOTIFY || name == CALL || name == MAIL || name == SLACK) && !notify)
                 || (name == ORCHESTRATE && !orchestrator)
             {
                 match std::fs::remove_file(&dest) {

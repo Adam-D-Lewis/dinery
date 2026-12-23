@@ -214,6 +214,7 @@ Put the same definition on every machine that runs agents granted it. `dine conn
 - **Databases**: [Databases](databases.md).
 - **Speech** for voice: [Speech services](speech-services.md).
 - **Phone calls** (a Vapi key, which never reaches a sandbox): [Phone calls](calls.md).
+- **Slack** (a bot or user token): granted the ordinary way it reads; granted with approval, agents post only messages you approve: [Approve each use](approvals.md#slack).
 - **Email an agent sends only after you approve it** (a send-only Google connection granted with `--ask`, which never reaches a sandbox): [Approve each use](approvals.md).
 
 ## Related

@@ -1104,6 +1104,18 @@ pub async fn token_connection(
     }
     let reach = match p.id.as_str() {
         "cloudflare" => crate::cloudflare::reach(http, p, token, now).await?,
+        // Whose token it is, which Slack says only to its own method.
+        "slack" => {
+            let (team, words) = crate::slack::whose(http, token).await?;
+            crate::cloudflare::Reach {
+                accounts: vec![dine_proto::connectors::Reached {
+                    id: team,
+                    name: words,
+                    account: None,
+                }],
+                ..Default::default()
+            }
+        }
         _ => Default::default(),
     };
     let account = match &p.check {

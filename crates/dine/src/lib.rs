@@ -105,6 +105,7 @@ pub mod scope;
 pub mod scrub;
 pub mod service_tls;
 pub mod services;
+pub mod slack;
 pub mod speech;
 pub mod sprites;
 pub mod ssh_agent;

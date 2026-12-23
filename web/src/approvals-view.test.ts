@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { answerable, hasPending, mergedApprovals, recipients, stateTone } from "./approvals-view.ts";
+import { answerable, hasPending, heading, mergedApprovals, recipients, stateTone, text } from "./approvals-view.ts";
 import type { Approval } from "./types";
 
 const at = (id: string, state: Approval["state"], created_ms: number, cc?: string[]): Approval => ({
@@ -41,4 +41,12 @@ test("only a waiting action can be answered, and only by someone who may act", (
 test("every recipient is shown, Cc too", () => {
 	assert.equal(recipients(at("a", "done", 1)), "bob@example.com");
 	assert.equal(recipients(at("a", "done", 1, ["carol@example.com"])), "bob@example.com; cc carol@example.com");
+});
+
+test("a Slack message names its channel where an email names its recipients", () => {
+	const a: Approval = { ...at("s", "awaiting_approval", 1), action: { kind: "slack_post", channel: "#releases", text: "Deploy done" } };
+	assert.equal(recipients(a), "#releases");
+	assert.equal(heading(a), "Slack message to #releases");
+	assert.equal(text(a), "Deploy done");
+	assert.equal(heading(at("m", "done", 1)), "Hi");
 });

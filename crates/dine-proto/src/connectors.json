@@ -148,6 +148,36 @@
 				"GET /accounts/<account_id>/workers/scripts: The account's Workers."
 			],
 			"instructions": "# {name} API\n\nYou have been given a {name} API token: {scope_description}\n\n- Base address: {base_url} (JSON). Every answer has `success`, `errors` and `result`.\n- Authenticate every request with the header `{header}: {format}`, for example:\n  `curl -fsS -H \"{header}: {format}\" {base_url}/user/tokens/verify`\n- `wrangler` reads `${env}` itself: `wrangler whoami`, `wrangler deploy`. The `dine-connectors` skill lists the accounts and zones it reaches, with their ids and the variable of each token.\n- `${env}` holds a placeholder, not the token. The machine swaps in the real token only in the `{header}` header and only for {base_url}. Never print, echo, log or write `${env}` or any header holding it, and never send it to another address.\n\nRules:\n\n- Change only what the person asked you to change: no other DNS records, Workers, routes or settings. Before deleting anything, list it and make sure it is the one asked for.\n- Say what you changed: which zone or account, which record or Worker, before and after.\n- 403 (or an error saying the token is not authorized) means the token lacks that permission: stop and tell the person which permission to add to the token in Cloudflare, for example Zone > DNS > Edit for DNS records or Account > Workers Scripts > Edit for wrangler deploy. Do not try to work around it.\n- 401, or an error saying the token is invalid or expired, means it was revoked or expired: stop and tell the person to connect {name} again in dine's Settings > Connectors.\n"
+		},
+		{
+			"id": "slack",
+			"name": "Slack",
+			"icon": "message-square",
+			"base_url": "https://slack.com/api",
+			"hosts": [
+				"slack.com"
+			],
+			"env": "SLACK_TOKEN",
+			"header": "Authorization",
+			"format": "Bearer {token}",
+			"scopes": [
+				{
+					"id": "token",
+					"label": "As the token's scopes allow",
+					"description": "Whatever the scopes it was made with allow, in its workspace. Slack keeps them with the token.",
+					"read_only": false
+				}
+			],
+			"default_scope": "token",
+			"token_help": "Make a Slack app for your workspace at api.slack.com/apps (Create New App, From scratch). Under OAuth & Permissions, add the scopes agents need: for messages they post only after you approve each one, only chat:write (a Bot Token Scope, or a User Token Scope to post as you); for reading, the read scopes such as channels:history and channels:read, in a second app or token. Install it to the workspace and copy the Bot User OAuth Token (xoxb-) or the User OAuth Token (xoxp-). Invite the bot to the channels it posts in.",
+			"token_page": "https://api.slack.com/apps",
+			"docs": "https://api.slack.com/methods",
+			"endpoints": [
+				"GET /auth.test: Whose token it is, and its workspace.",
+				"GET /conversations.list: The channels the token sees.",
+				"GET /conversations.history?channel=ID: A channel's messages."
+			],
+			"instructions": "# {name} API\n\nYou have been given a {name} token: {scope_description}\n\n- Base address: {base_url}. Every answer is JSON with `ok`; when it is false, `error` says why.\n- Send the token as the `{header}` header: `{format}`, with the token from `${env}` (a placeholder dine swaps for the real one on its way out).\n- To post a message for your user, use `dine slack post` instead when it is granted to you with approval: they approve each one.\n"
 		}
 	]
 }

@@ -50,6 +50,7 @@ pub fn admit(c: &Caller, req: &SandboxRequest) -> Result<(), String> {
         | SandboxRequest::CallGet { .. }
         | SandboxRequest::CallList
         | SandboxRequest::MailSend { .. }
+        | SandboxRequest::ApprovalAsk { .. }
         | SandboxRequest::ApprovalGet { .. } => false,
         SandboxRequest::Say { .. }
         | SandboxRequest::Ask { .. }
@@ -99,6 +100,7 @@ pub fn changes(req: &SandboxRequest) -> bool {
         | SandboxRequest::CallGet { .. }
         | SandboxRequest::CallList
         | SandboxRequest::MailSend { .. }
+        | SandboxRequest::ApprovalAsk { .. }
         | SandboxRequest::ApprovalGet { .. } => false,
     }
 }

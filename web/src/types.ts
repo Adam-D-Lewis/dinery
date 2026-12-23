@@ -760,8 +760,14 @@ export interface Mail {
 	body: string;
 }
 
+/** A Slack message as the owner approves it and as it is posted, plain text (dine_proto::approvals::SlackMessage). */
+export interface SlackMessage {
+	channel: string;
+	text: string;
+}
+
 /** What an agent asks to do (dine_proto::approvals::Action). */
-export type ApprovalAction = { kind: "mail_send" } & Mail;
+export type ApprovalAction = ({ kind: "mail_send" } & Mail) | ({ kind: "slack_post" } & SlackMessage);
 
 /** An action an agent asked its owner to approve, with a credential granted with approval (dine_proto::approvals::Approval). */
 export interface Approval {

@@ -29,7 +29,24 @@ pub const KEEP_MS: u64 = 7 * 24 * 3600 * 1000;
 pub enum Action {
     /// Send a plain-text email as the account of the credential.
     MailSend(Mail),
+    /// Post a plain-text message to a Slack channel as the token's bot or
+    /// person.
+    SlackPost(SlackMessage),
 }
+
+/// A Slack message, as the owner sees it and as it is posted: plain text
+/// (Slack's markup is shown as written, never rendered).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlackMessage {
+    /// A channel's id (`C0123ABC`) or name (`#releases`), or a person's id
+    /// for a direct message.
+    pub channel: String,
+    pub text: String,
+}
+
+/// The longest Slack message, in characters (Slack's own limit for one
+/// message's text is 4,000).
+pub const MAX_SLACK_TEXT: usize = 4000;
 
 /// An email, as the owner sees it and as it is sent: plain text, no
 /// attachment, no Bcc, no other header.
@@ -47,6 +64,7 @@ impl Action {
     pub fn title(&self) -> String {
         match self {
             Action::MailSend(m) => format!("Send an email to {}", m.to.join(", ")),
+            Action::SlackPost(m) => format!("Post to {} on Slack", m.channel),
         }
     }
 
@@ -54,8 +72,50 @@ impl Action {
     pub fn checked(self) -> Result<Action, String> {
         match self {
             Action::MailSend(m) => checked_mail(m).map(Action::MailSend),
+            Action::SlackPost(m) => checked_slack(m).map(Action::SlackPost),
         }
     }
+}
+
+/// Text the owner reads as it is sent: not empty, at most `max`
+/// characters, no control character but line feeds and tabs, nothing that
+/// shows other than it reads.
+fn plain_text(text: &str, max: usize, what: &str) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err(format!("the {what} is empty"));
+    }
+    if text.chars().count() > max {
+        return Err(format!("the {what} is over {max} characters"));
+    }
+    if text
+        .chars()
+        .any(|c| (c.is_control() && !matches!(c, '\n' | '\t')) || hides(c))
+    {
+        return Err(format!(
+            "the {what} holds control or invisible characters (a carriage return, a bidi override, a zero-width or tag character); send plain text with line feeds"
+        ));
+    }
+    Ok(())
+}
+
+fn checked_slack(m: SlackMessage) -> Result<SlackMessage, String> {
+    let channel = m.channel.trim().to_owned();
+    let name = channel.strip_prefix('#').unwrap_or(&channel);
+    let ok = !name.is_empty()
+        && name.len() <= 80
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if !ok {
+        return Err(format!(
+            "{channel:?} is not a Slack channel: give its id (C0123ABC) or its name (#releases)"
+        ));
+    }
+    plain_text(&m.text, MAX_SLACK_TEXT, "message")?;
+    Ok(SlackMessage {
+        channel,
+        text: m.text,
+    })
 }
 
 fn checked_mail(m: Mail) -> Result<Mail, String> {
@@ -252,6 +312,25 @@ mod tests {
     }
 
     #[test]
+    fn a_slack_message_goes_to_one_channel_named_plainly() {
+        let msg = |channel: &str, text: &str| {
+            Action::SlackPost(SlackMessage {
+                channel: channel.into(),
+                text: text.into(),
+            })
+            .checked()
+        };
+        assert!(msg("#releases", "Deploy done\nAll green").is_ok());
+        assert!(msg("C0123ABC", "hi").is_ok());
+        for bad in ["#a b", "", "#", "C1,C2", "#x\ty"] {
+            assert!(msg(bad, "hi").is_err(), "{bad:?}");
+        }
+        assert!(msg("#releases", "").is_err());
+        assert!(msg("#releases", "hi\u{202e}there").is_err());
+        assert!(msg("#releases", &"x".repeat(MAX_SLACK_TEXT + 1)).is_err());
+    }
+
+    #[test]
     fn an_address_that_could_add_a_recipient_or_a_header_is_refused() {
         for bad in [
             "alice@example.com, bob@example.com",
@@ -317,7 +396,9 @@ mod tests {
         )
         .checked()
         .unwrap();
-        let Action::MailSend(m) = ok;
+        let Action::MailSend(m) = ok else {
+            panic!("an email")
+        };
         assert_eq!(m.to, vec!["alice@example.com".to_owned()]);
         assert_eq!(m.subject, "Hi");
     }

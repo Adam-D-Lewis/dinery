@@ -42,18 +42,32 @@ export const STATE_WORDS: Record<ApprovalState, string> = {
 	awaiting_approval: "Waiting for your approval",
 	declined: "Declined",
 	expired: "Expired",
-	approved: "Sending",
-	done: "Sent",
-	failed: "Not sent",
+	approved: "Being done",
+	done: "Done",
+	failed: "Not done",
 };
 
 /** What it asks, in a few words: "Email to bob@example.com". */
 export function title(a: Approval): string {
-	return `Email to ${a.action.to.join(", ")}`;
+	const x = a.action;
+	return x.kind === "mail_send" ? `Email to ${x.to.join(", ")}` : `Slack message to ${x.channel}`;
 }
 
-/** Every recipient, To then Cc, as one line. */
+/** Its own name, as a list row and the page's heading show it: an email's subject, a message's channel. */
+export function heading(a: Approval): string {
+	const x = a.action;
+	return x.kind === "mail_send" ? x.subject : `Slack message to ${x.channel}`;
+}
+
+/** Where it goes, as one line: every recipient (To then Cc), or the channel. */
 export function recipients(a: Approval): string {
-	const cc = a.action.cc ?? [];
-	return cc.length ? `${a.action.to.join(", ")}; cc ${cc.join(", ")}` : a.action.to.join(", ");
+	const x = a.action;
+	if (x.kind === "slack_post") return x.channel;
+	const cc = x.cc ?? [];
+	return cc.length ? `${x.to.join(", ")}; cc ${cc.join(", ")}` : x.to.join(", ");
+}
+
+/** The text the owner approves: an email's body, a message's text. */
+export function text(a: Approval): string {
+	return a.action.kind === "mail_send" ? a.action.body : a.action.text;
 }

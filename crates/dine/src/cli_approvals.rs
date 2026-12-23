@@ -69,6 +69,12 @@ fn full(a: &Approval) {
             println!();
             println!("{}", m.body);
         }
+        Action::SlackPost(m) => {
+            println!("as:      {} ({})", a.account, a.credential);
+            println!("channel: {}", m.channel);
+            println!();
+            println!("{}", m.text);
+        }
     }
     if let Some(r) = &a.result {
         println!("done: {r}");
