@@ -552,6 +552,7 @@ impl Daemon {
             proofs: proof.into_iter().collect(),
             grant_notices: Vec::new(),
             granted,
+            born: Some(born()),
         };
         let agent_id = w.agent_id(&w.agents[0]);
         {
@@ -2496,6 +2497,13 @@ fn check_host_path(host: &str) -> anyhow::Result<()> {
         anyhow::bail!(why);
     }
     Ok(())
+}
+
+/// A new sandbox's `Workspace::born`.
+fn born() -> String {
+    let mut b = [0u8; 8];
+    getrandom::fill(&mut b).expect("the OS has randomness");
+    data_encoding::HEXLOWER.encode(&b)
 }
 
 #[cfg(test)]

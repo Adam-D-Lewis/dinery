@@ -19,6 +19,7 @@ pub const MAX_WAITING: usize = 5;
 /// The sandbox that asks, as its own machine knows it.
 pub struct Requester {
     pub workspace: WorkspaceId,
+    pub born: Option<String>,
     pub agent: Option<AgentId>,
     pub agent_title: String,
     pub owner: Option<String>,
@@ -71,6 +72,7 @@ impl Store {
             state: State::AwaitingApproval,
             created_ms: now_ms,
             workspace: from.workspace.clone(),
+            born: from.born.clone(),
             agent: from.agent.clone(),
             agent_title: from.agent_title.clone(),
             owner: from.owner.clone(),

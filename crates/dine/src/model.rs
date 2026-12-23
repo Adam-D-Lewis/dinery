@@ -138,6 +138,11 @@ pub struct Workspace {
     /// removes both.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub granted: BTreeMap<String, GrantRecord>,
+    /// 16 random hex characters given when it was made: what it asked for
+    /// with approval is done only for it, never for a sandbox made later
+    /// under the same id (`daemon::approvals`). None: made before this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub born: Option<String>,
 }
 
 /// Who made a grant and as whom.

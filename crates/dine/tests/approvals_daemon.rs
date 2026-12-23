@@ -512,3 +512,79 @@ async fn an_email_an_agent_asks_to_send_goes_only_once_its_owner_approves_it() {
     assert_eq!(swapped.state, State::Failed, "{swapped:?}");
     assert_eq!(sends(&seen).len(), 1, "sent from another account");
 }
+
+/// A request is bound to the sandbox that asked, as it was made: one made
+/// again under the same id (removed, then a new one that happens to get
+/// it) never gets the old request approved.
+#[tokio::test]
+async fn a_request_is_never_done_for_a_newer_sandbox_of_the_same_id() {
+    let (gmail, seen) = fake_gmail().await;
+    let mut w = World::start_with(vec![
+        ("DINE_GMAIL_API".into(), gmail),
+        (
+            "DINE_TEST_GUEST".into(),
+            common::guest_bin().display().to_string(),
+        ),
+    ]);
+    connect_send_only(&w);
+    let id = w.d.new_agent(&["--agent", common::SHELL, "hello"]);
+    running(&w, &id).await;
+    match w
+        .d
+        .request(Request::UpdatePolicy {
+            workspace: id.workspace.clone(),
+            change: PolicyChange::GrantAsk {
+                credential: SEND.into(),
+            },
+        })
+        .await
+    {
+        Response::Ok => {}
+        other => panic!("{other:?}\n{}", w.d.log()),
+    }
+    let o = w.inside(
+        &id,
+        &[
+            "mail",
+            "send",
+            "--to",
+            "bob@example.com",
+            "--subject",
+            "Old",
+            "--no-wait",
+            "Hi",
+        ],
+    );
+    let asked = asked_id(&o);
+    // The sandbox record is now another sandbox's, under the same id and
+    // with the same grant.
+    w.d.crash_and_restart_with(|ws| {
+        ws["born"] = serde_json::json!("0123456789abcdef");
+    });
+    match w
+        .d
+        .request(Request::ApprovalDecide {
+            id: asked.clone(),
+            approve: true,
+        })
+        .await
+    {
+        Response::Approval { .. } | Response::Error { .. } => {}
+        other => panic!("{other:?}"),
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let a = loop {
+        let a = approvals(&w)
+            .await
+            .into_iter()
+            .find(|a| a.id == asked)
+            .unwrap();
+        if a.state != State::AwaitingApproval && a.state != State::Approved {
+            break a;
+        }
+        assert!(Instant::now() < deadline, "{a:?}\n{}", w.d.log());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_ne!(a.state, State::Done, "{a:?}");
+    assert!(sends(&seen).is_empty(), "sent for another sandbox");
+}

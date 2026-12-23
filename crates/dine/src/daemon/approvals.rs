@@ -124,6 +124,7 @@ impl Daemon {
         let agent = super::notify::asking_agent(&w, from);
         let requester = Requester {
             workspace: w.id.clone(),
+            born: w.born.clone(),
             agent: agent.map(|a| w.agent_id(a)),
             agent_title: agent.map_or_else(|| w.name.clone(), |a| super::notify::title_of(&w, a)),
             owner: w.owner().map(str::to_owned),
@@ -235,6 +236,9 @@ impl Daemon {
         let w = self
             .get(&a.workspace)
             .ok_or_else(|| anyhow::anyhow!("the sandbox that asked is gone"))?;
+        if w.born != a.born {
+            anyhow::bail!("the sandbox that asked was removed; this one only has its id");
+        }
         if !w.policy.ask.contains(&a.credential) {
             anyhow::bail!(
                 "{} is no longer granted to the sandbox with approval",

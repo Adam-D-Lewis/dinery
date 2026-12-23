@@ -211,6 +211,10 @@ pub struct Approval {
     pub state: State,
     pub created_ms: u64,
     pub workspace: WorkspaceId,
+    /// The sandbox as it was made when it asked (its `born`): a sandbox
+    /// made later under the same id never gets it done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub born: Option<String>,
     pub agent: Option<AgentId>,
     pub agent_title: String,
     /// Whose it is: the sandbox's owner, who alone approves it. None: the
