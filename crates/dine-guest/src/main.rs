@@ -186,7 +186,12 @@ fn main() -> ExitCode {
         }
         // Any other form (a config from another build): it fails no one,
         // as an agent may take a failed prompt hook as blocking the prompt.
-        ["hook", "prompt", ..] => Ok(()),
+        // It still reads what it was handed: gone before the agent wrote
+        // it, it failed the agent's write ("Broken pipe").
+        ["hook", "prompt", ..] => {
+            let _ = hook_input();
+            Ok(())
+        }
         // Every harness's turn-end hook: done, waiting for the person, or
         // waiting for its own background work, from what it gives on stdin.
         ["hook", "idle"] => session::hook(dine_guest::turn_end::status(&hook_input())),
