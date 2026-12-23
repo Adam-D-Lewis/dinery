@@ -10,6 +10,7 @@ fn agent(status: AgentStatus) -> AgentInfo {
         id: "ab12cd34".parse().unwrap(),
         harness: Harness::Claude,
         prompt: None,
+        name: None,
         status,
         activity: None,
         since: None,

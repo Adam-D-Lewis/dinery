@@ -261,6 +261,27 @@ pub struct PresetInfo {
 /// How many terminal lines `Request::Screen` returns when it does not say.
 pub const SCREEN_LINES: u32 = 40;
 
+/// The longest name, in characters, an owner may give an agent or a group
+/// (`Request::RenameAgent`, `Request::RenameGroup`).
+pub const MAX_NAME: usize = 80;
+
+/// The name to keep for `raw`: trimmed, `None` when blank (which clears
+/// it), refused when it is longer than `MAX_NAME` characters or holds a
+/// control character (a line break, a terminal escape) or one that hides
+/// or reorders text (`approvals::hides`).
+pub fn given_name(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(name) = raw.map(str::trim).filter(|n| !n.is_empty()) else {
+        return Ok(None);
+    };
+    if name.chars().count() > MAX_NAME {
+        return Err(format!("a name is at most {MAX_NAME} characters"));
+    }
+    if name.chars().any(|c| c.is_control() || approvals::hides(c)) {
+        return Err("a name is one line of text, with no control or invisible characters".into());
+    }
+    Ok(Some(name.to_owned()))
+}
+
 fn screen_lines() -> u32 {
     SCREEN_LINES
 }
@@ -444,6 +465,10 @@ pub struct AgentInfo {
     pub id: AgentId,
     pub harness: Harness,
     pub prompt: Option<String>,
+    /// The name its owner gave it (`RenameAgent`), shown in place of the
+    /// first line of its prompt. None: it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub status: AgentStatus,
     /// The last line of text the agent's terminal shows, cleaned by
     /// `activity::clean`. `None` until the screen shows any.
@@ -576,6 +601,10 @@ pub struct OomEvent {
 pub struct WorkspaceInfo {
     pub id: WorkspaceId,
     pub name: String,
+    /// The name its owner gave its group of agents (`RenameGroup`), shown
+    /// in place of its repositories or project folder. None: it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     pub state: SandboxState,
     /// Why the sandbox is `Failed`, or what it is doing while `Creating`.
     pub detail: Option<String>,
@@ -2642,6 +2671,23 @@ pub enum Request {
     /// is typed. Only on request; dine never does it on its own. Replies `Ok`.
     Interrupt {
         agent: AgentId,
+    },
+    /// Gives an agent a name of its owner's, shown in place of the first
+    /// line of its prompt in lists, notifications and transcripts. A blank
+    /// or missing name clears it. Starts nothing: a stopped or paused
+    /// sandbox stays so. Replies `Ok`.
+    RenameAgent {
+        agent: AgentId,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Gives a sandbox the name of its group of agents in the app, in
+    /// place of its repositories or project folder (whose own name stays).
+    /// A blank or missing name clears it. Starts nothing. Replies `Ok`.
+    RenameGroup {
+        workspace: WorkspaceId,
+        #[serde(default)]
+        name: Option<String>,
     },
     /// Brings back a sandbox that failed or stopped, or the agents in it
     /// that crashed, with their files and conversations: starts it again,

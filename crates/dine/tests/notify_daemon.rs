@@ -41,8 +41,8 @@ fn home(name: &str) -> PathBuf {
 }
 
 /// A workspace left half-created: dined tries to create it again when it
-/// starts, and the stand-in msb fails that.
-fn half_created(home: &Path) {
+/// starts, and the stand-in msb fails that. Its agent has `name`, if given.
+fn half_created(home: &Path, name: Option<&str>) {
     let w: Workspace = serde_json::from_value(serde_json::json!({
         "id": WS,
         "name": WS,
@@ -53,6 +53,7 @@ fn half_created(home: &Path) {
             "index": 0,
             "harness": Harness::Claude,
             "prompt": "Fix the login page\nIt breaks on Safari.",
+            "name": name,
             "session_id": "s",
             "cwd": "/workspace",
             "status": AgentStatus::Starting,
@@ -111,7 +112,7 @@ async fn inbox(home: &Path) -> Vec<dine_proto::notify::InboxItem> {
 #[tokio::test]
 async fn a_failed_sandbox_reaches_the_owners_bell_once_even_across_a_restart() {
     let home = home("bell");
-    half_created(&home);
+    half_created(&home, None);
     let d = start(&home);
     let deadline = Instant::now() + Duration::from_secs(20);
     let items = loop {
@@ -139,6 +140,24 @@ async fn a_failed_sandbox_reaches_the_owners_bell_once_even_across_a_restart() {
     let items = inbox(&home).await;
     assert_eq!(items.len(), 1, "not again after a restart: {items:?}");
     assert!(items[0].read, "and still read");
+}
+
+/// A notice names an agent by the name its owner gave it, not its prompt.
+#[tokio::test]
+async fn a_named_agent_s_notice_is_titled_by_its_name() {
+    let home = home("named");
+    half_created(&home, Some("Login fixes"));
+    let _d = start(&home);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let items = loop {
+        let items = inbox(&home).await;
+        if !items.is_empty() || Instant::now() > deadline {
+            break items;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0].notice.title, "Login fixes");
 }
 
 #[tokio::test]

@@ -8,6 +8,7 @@ fn agent(index: u32, harness: Harness, by: Option<&str>) -> Agent {
         index,
         harness,
         prompt: None,
+        name: None,
         session_id: format!("s{index}"),
         cwd: "/workspace".into(),
         status: AgentStatus::Starting,
@@ -45,6 +46,7 @@ fn workspace(agents: Vec<Agent>) -> Workspace {
     Workspace {
         id: "abcd1234".parse().unwrap(),
         name: "w".into(),
+        group: None,
         state: SandboxState::Running,
         detail: None,
         projects: vec![],

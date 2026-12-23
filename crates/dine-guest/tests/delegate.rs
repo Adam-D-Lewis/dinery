@@ -68,6 +68,7 @@ fn agent(id: &str, status: AgentStatus, since: u64) -> AgentInfo {
         id: id.parse().unwrap(),
         harness: Harness::Claude,
         prompt: Some("fix the login form".into()),
+        name: None,
         status,
         activity: None,
         since: Some(since),

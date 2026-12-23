@@ -290,7 +290,10 @@ pub fn wakes(r: &Request) -> Option<&WorkspaceId> {
         // Reading a screen is no reason to boot a sandbox, and a paused
         // sandbox's agent has nothing to interrupt.
         | Screen { .. }
-        | Interrupt { .. } => None,
+        | Interrupt { .. }
+        // A name is the record's; the sandbox stays as it is.
+        | RenameAgent { .. }
+        | RenameGroup { .. } => None,
         r => crate::authz::named_workspace(r),
     }
 }

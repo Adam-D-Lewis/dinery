@@ -12,6 +12,9 @@ use std::collections::{BTreeMap, HashMap};
 pub struct Workspace {
     pub id: WorkspaceId,
     pub name: String,
+    /// The name its owner gave its group of agents (`RenameGroup`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
     pub state: SandboxState,
     pub detail: Option<String>,
     pub projects: Vec<Project>,
@@ -214,6 +217,9 @@ pub struct Agent {
     pub index: u32,
     pub harness: Harness,
     pub prompt: Option<String>,
+    /// The name its owner gave it (`RenameAgent`), shown in place of its prompt's first line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Claude Code takes this up front, so resume is exact.
     pub session_id: String,
     /// The project directory the agent starts in.
@@ -444,6 +450,7 @@ impl Workspace {
         WorkspaceInfo {
             id: self.id.clone(),
             name: self.name.clone(),
+            group: self.group.clone(),
             state: self.state,
             detail: self.detail.clone(),
             projects: self.projects.iter().map(|p| p.name.clone()).collect(),
@@ -457,6 +464,7 @@ impl Workspace {
                     id: self.agent_id(a),
                     harness: a.harness.clone(),
                     prompt: a.prompt.as_deref().map(|p| clip(p, 500)),
+                    name: a.name.clone(),
                     status: a.status,
                     stopped: a.stopped,
                     started_by: a.started_by.clone(),

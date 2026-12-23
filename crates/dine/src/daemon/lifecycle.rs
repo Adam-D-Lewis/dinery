@@ -491,6 +491,7 @@ impl Daemon {
             index: 0,
             harness: spec.harness,
             prompt,
+            name: None,
             session_id: resumed.unwrap_or_else(random_uuid),
             cwd: agent_cwd(&projects),
             status: AgentStatus::Starting,
@@ -515,6 +516,7 @@ impl Daemon {
         let unprepared = projects_names(&projects);
         let w = Workspace {
             id: id.clone(),
+            group: None,
             name: match &signin {
                 Some(s) => format!("Sign-in: {}", s.name),
                 None => projects[0].name.clone(),
@@ -1793,6 +1795,7 @@ impl Daemon {
             index: w.next_agent_index(),
             harness: spec.harness,
             prompt: spec.prompt,
+            name: None,
             session_id: random_uuid(),
             cwd: agent_cwd(&w.projects),
             status: AgentStatus::Starting,

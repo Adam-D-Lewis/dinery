@@ -51,6 +51,7 @@ mod previews;
 mod profile;
 mod recover;
 mod relay;
+mod rename;
 mod resize;
 mod rollout;
 mod rules;
@@ -1601,6 +1602,10 @@ impl Daemon {
             },
             Request::Screen { agent, lines } => self.show(&agent, lines).await?,
             Request::Interrupt { agent } => self.interrupt(&agent).await?,
+            Request::RenameAgent { agent, name } => self.rename_agent(&agent, name.as_deref())?,
+            Request::RenameGroup { workspace, name } => {
+                self.rename_group(&workspace, name.as_deref())?
+            }
             Request::StopAgent { agent } => self.stop_agent(&agent).await?,
             Request::RemoveAgent { agent } => self.remove_agent(&agent).await?,
             Request::UpdatePolicy { workspace, change } => {

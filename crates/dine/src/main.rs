@@ -238,6 +238,18 @@ enum Cmd {
     /// Send Esc to an agent's terminal, as you would press it: stops what it
     /// does now (a hung tool), and types nothing else.
     Interrupt { agent: AgentId },
+    /// Give an agent a name of your own, listed (in `dine ls`, the app,
+    /// notifications and transcripts) in place of its first message. An
+    /// empty name ("") clears it. Starts nothing.
+    Rename {
+        /// The agent; with --group, its sandbox or any agent in it.
+        agent: AgentId,
+        name: String,
+        /// Name the group the sandbox's agents are listed under in the app
+        /// instead, in place of its repositories or folder.
+        #[arg(long)]
+        group: bool,
+    },
     /// Stop a workspace's sandbox. Agents resume on `dine start`.
     Stop { workspace: WorkspaceId },
     /// Start a stopped workspace and resume its agents.
@@ -958,6 +970,7 @@ fn reaches_another_machine(cmd: &Cmd) -> bool {
         | Cmd::Api { .. }
         | Cmd::Screen { .. }
         | Cmd::Interrupt { .. }
+        | Cmd::Rename { .. }
         | Cmd::Stop { .. }
         | Cmd::Start { .. }
         | Cmd::Pause { .. }
@@ -1209,6 +1222,19 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Cmd::Api { request } => return cli_api::run(&paths, request).await,
         Cmd::Screen { agent, lines } => cli_messages::screen(&paths, agent, lines).await?,
         Cmd::Interrupt { agent } => cli_messages::interrupt(&paths, agent).await?,
+        Cmd::Rename { agent, name, group } => {
+            let req = match group {
+                true => Request::RenameGroup {
+                    workspace: agent.workspace,
+                    name: Some(name),
+                },
+                false => Request::RenameAgent {
+                    agent,
+                    name: Some(name),
+                },
+            };
+            ok(connect().await?.request(&req).await?)?
+        }
         Cmd::Model { cmd } => cli_models::model(connect().await?, cmd).await?,
         Cmd::Provider { cmd } => cli_models::provider(async || connect().await, cmd).await?,
         Cmd::Kill { agent } => ok(connect()
@@ -2086,7 +2112,12 @@ fn print_table(
                 s if w.paused.is_some() && s == "stopped" && !a.stopped => "paused".to_owned(),
                 s => s,
             };
-            row(a.id.to_string(), status, &harness);
+            // A name its owner gave it stands first.
+            let agent = match &a.name {
+                Some(name) => format!("{name} ({harness})"),
+                None => harness,
+            };
+            row(a.id.to_string(), status, &agent);
         }
     }
 }

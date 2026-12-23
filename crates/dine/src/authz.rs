@@ -214,6 +214,7 @@ pub fn named_workspace(r: &Request) -> Option<&WorkspaceId> {
         | RemoveAgent { agent }
         | SendMessage { agent, .. }
         | Interrupt { agent }
+        | RenameAgent { agent, .. }
         | AgentAnswer { agent, .. }
         | Messages { agent } => &agent.workspace,
         Stop { workspace }
@@ -233,6 +234,7 @@ pub fn named_workspace(r: &Request) -> Option<&WorkspaceId> {
         | AddAgent { workspace, .. }
         | FilePlace { workspace, .. }
         | Recover { workspace }
+        | RenameGroup { workspace, .. }
         | Checkpoints { workspace }
         | FailureLog { workspace }
         | Vitals { workspace, .. }
@@ -471,6 +473,9 @@ pub fn authorize(p: &Principal, r: &Request, now: u64) -> bool {
             | SendMessage { .. }
             // One Esc into its terminal, as an attached person would press.
             | Interrupt { .. }
+            // A name of the owner's in the record: nothing runs or changes in the sandbox.
+            | RenameAgent { .. }
+            | RenameGroup { .. }
             | Messages { .. }
             | Watch { .. }
             | Fleet

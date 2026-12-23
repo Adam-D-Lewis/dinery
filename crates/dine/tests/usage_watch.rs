@@ -31,6 +31,7 @@ fn workspace(id: &str, state: SandboxState, memory_mib: u32) -> Workspace {
         reads_untrusted: false,
         id: id.parse().unwrap(),
         name: id.into(),
+        group: None,
         state,
         detail: None,
         projects: vec![],

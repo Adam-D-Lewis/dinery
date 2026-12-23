@@ -193,6 +193,8 @@ Fields: `name: type`. `?` marks a field that may be left out (it has a default o
 | `attach` | `agent: AgentId` | `ok`, then terminal frames | edit | `dine attach AGENT` |
 | `screen` | `agent: AgentId`, `lines?: u32` (default 40) | `screen {status, text, stalled?}`: `stalled` says why while the agent is stalled | edit (anyone who may attach) | `dine screen AGENT [--lines N]` |
 | `interrupt` | `agent` | `ok`: one Esc sent into its terminal, nothing else typed. Refused for an exited agent or a sandbox not running. dine never sends it on its own | edit (anyone who may attach) | `dine interrupt AGENT` |
+| `rename_agent` | `agent`, `name?` | `ok`: the agent is listed by `name` (its `AgentInfo.name`) in place of its prompt's first line, in lists, notifications and transcripts. Trimmed; at most 80 characters, one line. Blank or left out: cleared. Never starts a stopped or paused sandbox | edit | `dine rename AGENT "NAME"` |
+| `rename_group` | `workspace`, `name?` | `ok`: the app lists the sandbox's agents under `name` (its `WorkspaceInfo.group`) in place of its repositories or project folder, whose names stay. Same rules as `rename_agent` | edit | `dine rename --group AGENT "NAME"` |
 | `stop` | `workspace` | `ok` | edit | `dine stop WS` |
 | `start` | `workspace` | `ok` | edit | `dine start WS` |
 | `remove` | `workspace`, `force?: bool` | `ok` once its transcript is stored a last time; refused, deleting nothing, when that fails, unless `force` ([transcripts](transcripts.md)) | edit | `dine rm WS [--force]` |

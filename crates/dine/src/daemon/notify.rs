@@ -318,6 +318,9 @@ pub(super) fn asking_agent(w: &Workspace, from: Option<String>) -> Option<&crate
 }
 
 pub(super) fn title_of(w: &Workspace, a: &crate::model::Agent) -> String {
+    if let Some(name) = &a.name {
+        return name.clone();
+    }
     let projects: Vec<&str> = w.projects.iter().map(|p| p.name.as_str()).collect();
     crate::notify::agent_title(a.prompt.as_deref(), &projects, &w.name)
 }

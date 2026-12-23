@@ -191,6 +191,7 @@ mod relay_daemon;
 mod relay_host;
 mod relay_live;
 mod remove_agent;
+mod rename;
 mod resize;
 mod restart;
 mod restart_invariants;

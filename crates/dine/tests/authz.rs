@@ -20,6 +20,15 @@ fn every_request() -> Vec<Request> {
             tune: Default::default(),
         },
         Request::List,
+        // Names of the owner's in the record: edits, so never a viewer's.
+        Request::RenameAgent {
+            agent: "abcd1234".parse().unwrap(),
+            name: Some("Billing fixes".into()),
+        },
+        Request::RenameGroup {
+            workspace: "abcd1234".parse().unwrap(),
+            name: None,
+        },
         // The orchestrator chat: a person's own, so a member's too, never a viewer's.
         Request::ChatStart {
             harness: Harness::Claude,
