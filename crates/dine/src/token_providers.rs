@@ -202,6 +202,7 @@ impl Simple {
             id: self.id,
             name,
             icon: "key-round".into(),
+            ask_only: false,
             base_url,
             hosts: self.hosts,
             lan: self.lan,

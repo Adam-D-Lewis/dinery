@@ -54,6 +54,7 @@ export const pages = [
 	{ name: "approval", open: (p) => go(p, { name: "approval", id: "5c1e9a7b20d4f6e3" }) },
 	{ name: "approval-sent", open: (p) => go(p, { name: "approval", id: "9f20b3c4d5e6a718" }) },
 	{ name: "approval-slack", open: (p) => go(p, { name: "approval", id: "6d7e8f9a0b1c2d3e" }) },
+	{ name: "approval-sms", open: (p) => go(p, { name: "approval", id: "7a8b9c0d1e2f3a4b" }) },
 	{ name: "agents", open: async () => {} },
 	// The orchestrator chat sits in the shell like every page: its text box at the panel's foot.
 	{ name: "chat", open: (p) => go(p, { name: "chat" }), foot: true },

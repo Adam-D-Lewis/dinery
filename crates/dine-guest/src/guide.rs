@@ -9,7 +9,7 @@ use std::io;
 use std::path::Path;
 
 /// Each guide, by skill name.
-pub const GUIDES: [(&str, &str); 8] = [
+pub const GUIDES: [(&str, &str); 9] = [
     (ORCHESTRATE, include_str!("orchestrate-guide.md")),
     ("dine-delegate", include_str!("delegate-guide.md")),
     ("dine-notify", include_str!("notify-guide.md")),
@@ -17,6 +17,7 @@ pub const GUIDES: [(&str, &str); 8] = [
     ("dine-call", include_str!("call-guide.md")),
     (MAIL, include_str!("mail-guide.md")),
     (SLACK, include_str!("slack-guide.md")),
+    (SMS, include_str!("sms-guide.md")),
     (PREVIEW, include_str!("preview-guide.md")),
 ];
 
@@ -83,6 +84,8 @@ const CALL: &str = "dine-call";
 const MAIL: &str = "dine-mail";
 /// Slack messages sent after the owner approves them: the same.
 const SLACK: &str = "dine-slack";
+/// Texts sent after the owner approves them: the same.
+const SMS: &str = "dine-sms";
 /// Only for the owner's orchestrator (docs/design/orchestrator.md).
 const ORCHESTRATE: &str = "dine-orchestrate";
 
@@ -104,7 +107,12 @@ pub fn install(
         for (name, body) in GUIDES {
             let dest = home.join(place).join(name).join("SKILL.md");
             if (name == DELEGATE && !delegate)
-                || ((name == NOTIFY || name == CALL || name == MAIL || name == SLACK) && !notify)
+                || ((name == NOTIFY
+                    || name == CALL
+                    || name == MAIL
+                    || name == SLACK
+                    || name == SMS)
+                    && !notify)
                 || (name == ORCHESTRATE && !orchestrator)
             {
                 match std::fs::remove_file(&dest) {

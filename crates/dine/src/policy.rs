@@ -31,6 +31,10 @@ pub enum PolicyError {
     Unenforceable(&'static str),
     #[error("{0} is the Fly.io token dined makes Sprites with; it is never given to a sandbox")]
     Reserved(String),
+    #[error(
+        "{0} is granted only with approval, and never reaches a sandbox: grant it with dine cred grant SANDBOX NAME --ask"
+    )]
+    AskOnly(String),
     #[error("{0}")]
     BadNetwork(&'static str),
     #[error(
@@ -1077,6 +1081,13 @@ fn generate_all(p: &Policy, vault: &[Credential]) -> Result<(SecretRules, Secret
         let Some(c) = vault.iter().find(|c| &c.name == name) else {
             continue;
         };
+        if c.connection
+            .as_ref()
+            .and_then(|x| dine_proto::connectors::token_provider(&x.provider))
+            .is_some_and(|p| p.ask_only)
+        {
+            return Err(PolicyError::AskOnly(plain_name(name)));
+        }
         // A cloud account's tokens, minted on the control plane, go
         // through msb; the account's own secret never does.
         if let Some(spec) = &c.cloud {

@@ -121,6 +121,7 @@ pub mod token_providers;
 pub mod transcripts;
 #[cfg(target_os = "linux")]
 pub mod trim;
+pub mod twilio;
 pub mod units;
 pub mod update;
 pub mod usage;

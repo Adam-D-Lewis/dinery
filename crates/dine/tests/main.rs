@@ -27,6 +27,7 @@ mod approvals;
 mod approvals_daemon;
 mod approvals_fleet;
 mod approvals_slack;
+mod approvals_sms;
 mod artifacts;
 mod authz;
 mod avatar;

@@ -473,6 +473,11 @@ pub struct TokenProvider {
     /// its LAN hosts, reachable only by sandboxes granted the connection.
     #[serde(default)]
     pub lan: bool,
+    /// Granted only with approval (`Policy::ask`): its token is never
+    /// given to a sandbox, not even as a placeholder (Twilio, whose
+    /// credentials go in a header only dined can make).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask_only: bool,
     /// The variable a sandbox gets, holding a placeholder for the token.
     pub env: String,
     /// The one request header the token may go in.

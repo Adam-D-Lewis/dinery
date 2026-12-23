@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { answerable, hasPending, heading, mergedApprovals, recipients, stateTone, text } from "./approvals-view.ts";
+import { answerable, hasPending, heading, mergedApprovals, noun, recipients, stateTone, text } from "./approvals-view.ts";
 import type { Approval } from "./types";
 
 const at = (id: string, state: Approval["state"], created_ms: number, cc?: string[]): Approval => ({
@@ -49,4 +49,12 @@ test("a Slack message names its channel where an email names its recipients", ()
 	assert.equal(heading(a), "Slack message to #releases");
 	assert.equal(text(a), "Deploy done");
 	assert.equal(heading(at("m", "done", 1)), "Hi");
+});
+
+test("a text names its number", () => {
+	const a: Approval = { ...at("t", "awaiting_approval", 1), action: { kind: "sms_send", to: "+447700900123", text: "Late" } };
+	assert.equal(recipients(a), "+447700900123");
+	assert.equal(heading(a), "Text to +447700900123");
+	assert.equal(noun(a), "text");
+	assert.equal(text(a), "Late");
 });

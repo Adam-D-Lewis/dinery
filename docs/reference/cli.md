@@ -184,6 +184,7 @@ Every credential is stored once on the fleet's control plane. A sandbox gets onl
 | `dine cred rm NAME` | Delete a stored credential. |
 | `dine cred default NAME on\|off` | Whether new agents get it when none are chosen (`dine new` without `--cred`, schedules, agents started from inside a sandbox). |
 | `dine cred grant WS NAME` | Give a running sandbox a placeholder for it. Restarts the sandbox. `--ask` grants it with approval instead: the sandbox gets nothing of it, its agents ask you before each use (`dine mail send`), and nothing restarts. [approvals.md](../approvals.md) |
+| `dine connect slack`, `dine connect twilio` | Connect Slack (a bot or user token) or Twilio (`ACCOUNT_SID:AUTH_TOKEN` or `ACCOUNT_SID:API_KEY_SID:API_KEY_SECRET`) from stdin, for `dine slack post` and `dine sms` with approval. [approvals.md](../approvals.md) |
 | `dine approvals` | What agents asked to do with a credential granted with approval. `show ID` shows one in full; `approve ID` does it, as shown; `decline ID`. |
 | `dine cred revoke WS NAME` | Take it away from a sandbox. Restarts the sandbox. |
 | `dine cred tag NAME [TAG...]` | Replace its tags (lowercase words of letters, digits, `-` and `_`). No tags clears them. |

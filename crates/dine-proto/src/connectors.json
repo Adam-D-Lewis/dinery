@@ -198,6 +198,33 @@
 				"GET /conversations.history?channel=ID: A channel's messages."
 			],
 			"instructions": "# {name} API\n\nYou have been given a {name} token: {scope_description}\n\n- Base address: {base_url}. Every answer is JSON with `ok`; when it is false, `error` says why.\n- Send the token as the `{header}` header: `{format}`, with the token from `${env}` (a placeholder dine swaps for the real one on its way out).\n- To post a message for your user, use `dine slack post` instead when it is granted to you with approval: they approve each one.\n"
+		},
+		{
+			"id": "twilio",
+			"name": "Twilio",
+			"icon": "message-circle",
+			"base_url": "https://api.twilio.com/2010-04-01",
+			"hosts": [
+				"api.twilio.com"
+			],
+			"ask_only": true,
+			"env": "TWILIO_SECRET",
+			"header": "Authorization",
+			"format": "Basic {token}",
+			"scopes": [
+				{
+					"id": "send",
+					"label": "Send texts you approve",
+					"description": "Send a text message from the account's number, once you approve it in the app (dine sms). No sandbox ever holds it.",
+					"read_only": false
+				}
+			],
+			"default_scope": "send",
+			"token_help": "In Twilio's Console, copy the Account SID, then make an API key (Account, API keys & tokens, Create API key, Standard) and copy its SID and secret, or use the account's Auth Token. Paste them joined by colons: ACCOUNT_SID:API_KEY_SID:API_KEY_SECRET, or ACCOUNT_SID:AUTH_TOKEN. The account needs a phone number that can send SMS. It is only ever granted with approval: agents ask for each text with dine sms.",
+			"token_page": "https://console.twilio.com/",
+			"docs": "https://www.twilio.com/docs/messaging/api/message-resource",
+			"endpoints": [],
+			"instructions": "# {name}\n\n{name} is granted to you only with approval: you hold nothing of it. Send a text with `dine sms --to NUMBER \"text\"`; your user approves each one.\n"
 		}
 	]
 }

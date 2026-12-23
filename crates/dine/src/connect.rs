@@ -1119,6 +1119,27 @@ pub async fn token_connection(
                 ..Default::default()
             }
         }
+        // The account, and the numbers it can send texts from: the first is
+        // the one texts go from.
+        "twilio" => {
+            let (sid, name, numbers) = crate::twilio::whose(http, token).await?;
+            crate::cloudflare::Reach {
+                accounts: vec![dine_proto::connectors::Reached {
+                    id: sid,
+                    name,
+                    account: None,
+                }],
+                zones: numbers
+                    .into_iter()
+                    .map(|n| dine_proto::connectors::Reached {
+                        id: n,
+                        name: "SMS".into(),
+                        account: None,
+                    })
+                    .collect(),
+                ..Default::default()
+            }
+        }
         _ => Default::default(),
     };
     let account = match &p.check {

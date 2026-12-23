@@ -69,6 +69,12 @@ fn full(a: &Approval) {
             println!();
             println!("{}", m.body);
         }
+        Action::SmsSend(m) => {
+            println!("from:    {} ({})", a.account, a.credential);
+            println!("to:      {}", m.to);
+            println!();
+            println!("{}", m.text);
+        }
         Action::SlackPost(m) => {
             println!("as:      {} ({})", a.account, a.credential);
             println!("channel: {}", m.channel);

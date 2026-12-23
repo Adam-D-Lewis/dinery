@@ -11,7 +11,7 @@ import { Link } from "./link";
 import { useMe } from "./use-me";
 import { ownerZone, showTime } from "./schedules-view";
 import { useApprovals, type ApprovalStore } from "./approvals-store";
-import { answerable, heading, recipients, STATE_WORDS, stateTone, text, title, type KeptApproval } from "./approvals-view";
+import { answerable, heading, noun, recipients, STATE_WORDS, stateTone, text, title, type KeptApproval } from "./approvals-view";
 import "./run-page.css";
 import "./run-strip.css";
 import "./calls.css";
@@ -37,8 +37,8 @@ function Answer({ dine, store, k }: { dine: Dine; store: ApprovalStore; k: KeptA
 	};
 	return (
 		<div class="call-actions">
-			<Button class="btn-primary" icon={k.approval.action.kind === "mail_send" ? Icon.mail : Icon.comment} busy={busy} onClick={() => run(true, "Doing it")}>
-				{k.approval.action.kind === "mail_send" ? "Approve and send" : "Approve and post"}
+			<Button class="btn-primary" icon={k.approval.action.kind === "mail_send" ? Icon.mail : k.approval.action.kind === "sms_send" ? Icon.smartphone : Icon.comment} busy={busy} onClick={() => run(true, "Doing it")}>
+				{k.approval.action.kind === "slack_post" ? "Approve and post" : "Approve and send"}
 			</Button>
 			<Button class="btn-quiet" icon={Icon.close} busy={busy} onClick={() => run(false, "Declined")}>
 				Decline
@@ -70,14 +70,15 @@ export function ApprovalPage({ dine, id }: { dine: Dine; id: string }) {
 	// The machine its sandbox runs on: a worker's, when the control plane keeps it.
 	const ranOn = a.machine ?? k.machine;
 	const facts: [string, string][] = [
-		[mail ? "From" : "As", a.account],
+		[m.kind === "slack_post" ? "As" : "From", a.account],
 		["Asked by", a.agent_title],
 		["Asked", when(a.created_ms)],
 		["Machine", dine.states.get(ranOn)?.machine.name ?? ranOn],
 	];
 	if (a.decided_by) facts.push([a.state === "declined" ? "Declined by" : "Approved by", a.decided_by === "owner" ? "the owner" : a.decided_by]);
-	if (a.done_ms) facts.push([a.state === "done" ? (mail ? "Sent" : "Posted") : "Ended", when(a.done_ms)]);
-	const what = mail ? "email" : "Slack message";
+	if (a.done_ms) facts.push([a.state === "done" ? (m.kind === "slack_post" ? "Posted" : "Sent") : "Ended", when(a.done_ms)]);
+	const what = noun(a);
+	const verb = { mail_send: "send", slack_post: "post", sms_send: "send" }[m.kind];
 	return (
 		<main class="content run-page call-page">
 			<header class="run-head">
@@ -95,7 +96,7 @@ export function ApprovalPage({ dine, id }: { dine: Dine; id: string }) {
 			<section class={`panel${a.state === "awaiting_approval" ? " call-approve" : ""}`} aria-labelledby="approval-mail-h">
 				<h2 class="panel-title" id="approval-mail-h">
 					{a.state === "awaiting_approval" && <Icon.alert size={16} />}
-					{a.state === "awaiting_approval" ? (mail ? "Send this email?" : "Post this message?") : `The ${what}`}
+					{a.state === "awaiting_approval" ? `${verb === "post" ? "Post" : "Send"} this ${what}?` : `The ${what}`}
 				</h2>
 				<dl class="run-facts">
 					{m.kind === "mail_send" ? (
@@ -113,8 +114,8 @@ export function ApprovalPage({ dine, id }: { dine: Dine; id: string }) {
 						</>
 					) : (
 						<div>
-							<dt>Channel</dt>
-							<dd>{m.channel}</dd>
+							<dt>{m.kind === "slack_post" ? "Channel" : "To"}</dt>
+							<dd>{recipients(a)}</dd>
 						</div>
 					)}
 				</dl>
@@ -123,7 +124,9 @@ export function ApprovalPage({ dine, id }: { dine: Dine; id: string }) {
 					<p class="hint">
 						{mail
 							? `Sent from ${a.account} exactly as shown: plain text, these recipients and no others.`
-							: `Posted as ${a.account} exactly as shown: plain text, Slack's markup and links not turned into anything.`}{" "}
+							: m.kind === "slack_post"
+								? `Posted as ${a.account} exactly as shown: plain text, Slack's markup and links not turned into anything.`
+								: `Sent from ${a.account} exactly as shown, to this number only.`}{" "}
 						Unanswered, this request expires 30 minutes after it was asked.
 					</p>
 				)}
@@ -132,12 +135,12 @@ export function ApprovalPage({ dine, id }: { dine: Dine; id: string }) {
 			{(a.result || a.error) && (
 				<section class={`panel call-outcome tone-${a.state === "done" ? "ok" : "bad"}`} aria-labelledby="approval-outcome-h">
 					<h2 class="panel-title" id="approval-outcome-h">
-						{a.state === "done" ? (mail ? "Gmail receipt" : "Slack receipt") : "Why it was not done"}
+						{a.state === "done" ? `${{ mail_send: "Gmail", slack_post: "Slack", sms_send: "Twilio" }[m.kind]} receipt` : "Why it was not done"}
 					</h2>
 					<p>
 						{a.state === "done" ? (
 							<>
-								{mail ? "Gmail took it as message" : "Slack posted it as"} <code>{a.result}</code>.
+								{m.kind === "slack_post" ? "Slack posted it as" : `${mail ? "Gmail" : "Twilio"} took it as message`} <code>{a.result}</code>.
 							</>
 						) : (
 							a.error
@@ -155,7 +158,7 @@ function Row({ k }: { k: KeptApproval }) {
 		<li class="run-history-row">
 			<Link to={{ name: "approval", id: a.id }} class="run-history-main" label={`${title(a)}, ${STATE_WORDS[a.state]}`}>
 				<span class="run-history-icon" aria-hidden="true">
-					{a.action.kind === "mail_send" ? <Icon.mail size={18} /> : <Icon.comment size={18} />}
+					{a.action.kind === "mail_send" ? <Icon.mail size={18} /> : a.action.kind === "sms_send" ? <Icon.smartphone size={18} /> : <Icon.comment size={18} />}
 				</span>
 				<span class="run-history-text">
 					<span class="run-history-line">
@@ -182,7 +185,7 @@ export function ApprovalsPage({ dine }: { dine: Dine }) {
 					Approvals
 				</h1>
 				<p class="sub">
-					Emails and messages your agents asked to send (<code>dine mail send</code>, <code>dine slack post</code>) with an account you granted them with approval. Each is done only after you approve it here, exactly as shown.
+					Emails, Slack messages and texts your agents asked to send (<code>dine mail send</code>, <code>dine slack post</code>, <code>dine sms</code>) with an account you granted them with approval. Each is done only after you approve it here, exactly as shown.
 				</p>
 			</div>
 			{data.error && <p class="tone-bad">{data.error}</p>}
@@ -197,7 +200,7 @@ export function ApprovalsPage({ dine }: { dine: Dine }) {
 					</div>
 				) : (
 					<p class="hint">
-						Nothing asked yet. Grant an agent's sandbox a Gmail send or Slack connection with approval (<code>dine cred grant SANDBOX NAME --ask</code>), and it asks here before each use.
+						Nothing asked yet. Grant an agent's sandbox a Gmail send, Slack or Twilio connection with approval (<code>dine cred grant SANDBOX NAME --ask</code>), and it asks here before each use.
 					</p>
 				)
 			) : (

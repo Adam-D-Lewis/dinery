@@ -39,23 +39,46 @@ fn posts_to_slack(c: &Credential) -> bool {
     c.connection.as_ref().is_some_and(|x| x.provider == "slack")
 }
 
+/// The number a Twilio connection sends texts from: the first that could
+/// when it was connected.
+fn sms_from(c: &Credential) -> Option<&str> {
+    let conn = c.connection.as_ref().filter(|x| x.provider == "twilio")?;
+    conn.zones.first().map(|z| z.id.as_str())
+}
+
 /// Whether credential `c` can do `a`.
 fn able(a: &Action, c: &Credential) -> bool {
     match a {
         Action::MailSend(_) => sends_mail(c),
         Action::SlackPost(_) => posts_to_slack(c),
+        Action::SmsSend(_) => sms_from(c).is_some(),
     }
 }
 
 /// Whether credential `c` can do anything dinery asks for with approval.
 fn grantable(c: &Credential) -> bool {
-    sends_mail(c) || posts_to_slack(c)
+    sends_mail(c) || posts_to_slack(c) || sms_from(c).is_some()
+}
+
+/// Who `a` is done as with `c`, as the owner is shown it: the account,
+/// and for a text the number it goes from.
+fn account_of(a: &Action, c: &Credential) -> String {
+    let account = c
+        .connection
+        .as_ref()
+        .map(|x| x.account.clone())
+        .unwrap_or_default();
+    match (a, sms_from(c)) {
+        (Action::SmsSend(_), Some(from)) => format!("{from} ({account})"),
+        _ => account,
+    }
 }
 
 /// Why `a` cannot be asked for: nothing granted with approval does it.
 fn none_granted(a: &Action) -> String {
     match a {
         Action::MailSend(_) => NONE_GRANTED.to_owned(),
+        Action::SmsSend(_) => "no Twilio connection is granted to this sandbox with approval: ask your user to connect Twilio and grant it with dine cred grant SANDBOX NAME --ask".to_owned(),
         Action::SlackPost(_) => "no Slack connection is granted to this sandbox with approval: ask your user to connect Slack with a token that may post (chat:write) and grant it with dine cred grant SANDBOX NAME --ask".to_owned(),
     }
 }
@@ -98,7 +121,7 @@ impl Daemon {
             .ok_or_else(|| anyhow::anyhow!("no credential named {name}"))?;
         if !grantable(&c) {
             anyhow::bail!(
-                "{name} cannot be granted with approval: only a Google connection that can send email (dine mail send) or a Slack connection (dine slack post) can"
+                "{name} cannot be granted with approval: only a Google connection that can send email (dine mail send), a Slack connection (dine slack post) or a Twilio connection (dine sms) can"
             );
         }
         let approver = match owner {
@@ -225,11 +248,7 @@ impl Daemon {
         credential: Option<&str>,
     ) -> anyhow::Result<Response> {
         let c = pick(&action, granted, credential)?;
-        let account = c
-            .connection
-            .as_ref()
-            .map(|x| x.account.clone())
-            .unwrap_or_default();
+        let account = account_of(&action, &c);
         let a = self
             .approvals
             .ask(&from, action, &c.name, &account, now_ms())
@@ -407,7 +426,7 @@ impl Daemon {
             .ok_or_else(|| anyhow::anyhow!("{} was removed", a.credential))?;
         // The account the owner saw: a credential put in its place under
         // the same name since is another one.
-        if c.connection.as_ref().map(|x| x.account.as_str()) != Some(a.account.as_str()) {
+        if account_of(&a.action, &c) != a.account {
             anyhow::bail!(
                 "{} is no longer {}'s connection; nothing was done",
                 a.credential,
@@ -420,6 +439,10 @@ impl Daemon {
         match &a.action {
             Action::MailSend(m) => crate::gmail::send(&self.oauth_http, &c.value, m).await,
             Action::SlackPost(m) => crate::slack::post(&self.oauth_http, &c.value, m).await,
+            Action::SmsSend(m) => {
+                let from = sms_from(&c).unwrap_or_default();
+                crate::twilio::send(&self.oauth_http, &c.value, from, m).await
+            }
         }
     }
 
@@ -473,6 +496,13 @@ fn asked_words(a: &Approval) -> (String, String) {
                 ),
             )
         }
+        Action::SmsSend(m) => (
+            format!("Approve a text to {}?", m.to),
+            format!(
+                "{} asks to text {} from {}. Read it before you approve it; nothing is sent until you do.",
+                a.agent_title, m.to, a.account
+            ),
+        ),
         Action::SlackPost(m) => (
             format!("Approve a Slack message to {}?", m.channel),
             format!(
@@ -494,6 +524,13 @@ fn ended_words(a: &Approval) -> (String, String) {
                 format!("Sent as {} to {}.", a.account, m.to.join(", ")),
             ),
             false => (format!("Not sent: {}", m.subject), why()),
+        },
+        Action::SmsSend(m) => match done {
+            true => (
+                format!("Texted {}", m.to),
+                format!("Sent from {}.", a.account),
+            ),
+            false => (format!("Not texted {}", m.to), why()),
         },
         Action::SlackPost(m) => match done {
             true => (

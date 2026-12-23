@@ -44,6 +44,10 @@ pub const USAGE: &str = "dine inside a sandbox: delegate work to agents in new s
                              body of - is read from stdin), sent as their account
                              with a credential granted with approval; waits
   dine mail show ID          how an email asked for stands
+  dine sms --to NUMBER [--cred NAME] [--no-wait] \"text\"
+                             ask your owner to approve one text message, sent
+                             from their Twilio number once they approve it
+  dine sms show ID           how a text asked for stands
   dine slack post --channel ID|#NAME [--cred NAME] [--no-wait] \"text\"
                              ask your owner to approve one Slack message (plain
                              text; - reads stdin); posted once they approve
@@ -59,7 +63,7 @@ Only your owner's orchestrator (docs/design/orchestrator.md):
   dine pause|stop|start SANDBOX, dine kill|interrupt AGENT
 
 new, ls, show, wait, send and agent work only where the sandbox's owner turned on
-\"Allow agents to start other agents\"; notify, artifact, call, mail and slack work everywhere.
+\"Allow agents to start other agents\"; notify, artifact, call, mail, slack and sms work everywhere.
 REPO is an https:// git URL. --agent takes a preset id (claude, codex, ...)
 or a command line. Children get those of the machine's default credentials
 this sandbox holds too, and this sandbox's network. They cannot be removed from here: the owner
@@ -255,6 +259,7 @@ fn run(args: &[&str]) -> Result<ExitCode, String> {
         "call" => call(a),
         "mail" => mail(a),
         "slack" => slack(a),
+        "sms" => sms(a),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             Ok(ExitCode::SUCCESS)
@@ -879,6 +884,35 @@ fn mail(mut a: Args) -> Result<ExitCode, String> {
     asked_and_wait(&a, &req)
 }
 
+const SMS_USAGE: &str = "usage: dine sms --to NUMBER [--cred NAME] [--no-wait] \"text\" (- reads it from stdin)\n       dine sms show ID";
+
+/// `dine sms`: asks the owner to approve one text, which dined sends once
+/// they do; then waits for how it went.
+fn sms(mut a: Args) -> Result<ExitCode, String> {
+    use dine_proto::approvals::{Action, Sms};
+    match a.rest.first().map(String::as_str) {
+        Some("show") if a.rest.len() == 2 => {
+            print_approval(&get_approval(&a.rest[1])?);
+            return Ok(ExitCode::SUCCESS);
+        }
+        _ => {}
+    }
+    let (Some(to), [text]) = (a.take("--to")?, a.rest.as_slice()) else {
+        return Err(SMS_USAGE.into());
+    };
+    let text = match text.as_str() {
+        "-" => read_stdin()?,
+        t => t.to_owned(),
+    }
+    .replace("\r\n", "\n");
+    let req = SandboxRequest::ApprovalAsk {
+        action: Action::SmsSend(Sms { to, text }),
+        credential: a.take("--cred")?,
+        from: std::env::var("DINE_SESSION").ok(),
+    };
+    asked_and_wait(&a, &req)
+}
+
 const SLACK_USAGE: &str = "usage: dine slack post --channel ID|#NAME [--cred NAME] [--no-wait] \"text\" (- reads it from stdin)\n       dine slack show ID";
 
 /// `dine slack post`: asks the owner to approve one message, which dined
@@ -969,6 +1003,7 @@ fn print_approval(x: &dine_proto::approvals::Approval) {
             println!("subject: {}", m.subject);
         }
         Action::SlackPost(m) => println!("channel: {}", m.channel),
+        Action::SmsSend(m) => println!("to: {}", m.to),
     }
     if let Some(r) = &x.result {
         println!("done: {r}");

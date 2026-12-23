@@ -770,8 +770,15 @@ export interface SlackMessage {
 	text: string;
 }
 
+/** A text message as the owner approves it and as it is sent (dine_proto::approvals::Sms). */
+export interface Sms {
+	/** E.164. */
+	to: string;
+	text: string;
+}
+
 /** What an agent asks to do (dine_proto::approvals::Action). */
-export type ApprovalAction = ({ kind: "mail_send" } & Mail) | ({ kind: "slack_post" } & SlackMessage);
+export type ApprovalAction = ({ kind: "mail_send" } & Mail) | ({ kind: "slack_post" } & SlackMessage) | ({ kind: "sms_send" } & Sms);
 
 /** An action an agent asked its owner to approve, with a credential granted with approval (dine_proto::approvals::Approval). */
 export interface Approval {

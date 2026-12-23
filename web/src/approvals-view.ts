@@ -50,19 +50,21 @@ export const STATE_WORDS: Record<ApprovalState, string> = {
 /** What it asks, in a few words: "Email to bob@example.com". */
 export function title(a: Approval): string {
 	const x = a.action;
-	return x.kind === "mail_send" ? `Email to ${x.to.join(", ")}` : `Slack message to ${x.channel}`;
+	if (x.kind === "mail_send") return `Email to ${x.to.join(", ")}`;
+	return x.kind === "slack_post" ? `Slack message to ${x.channel}` : `Text to ${x.to}`;
 }
 
 /** Its own name, as a list row and the page's heading show it: an email's subject, a message's channel. */
 export function heading(a: Approval): string {
 	const x = a.action;
-	return x.kind === "mail_send" ? x.subject : `Slack message to ${x.channel}`;
+	return x.kind === "mail_send" ? x.subject : title(a);
 }
 
 /** Where it goes, as one line: every recipient (To then Cc), or the channel. */
 export function recipients(a: Approval): string {
 	const x = a.action;
 	if (x.kind === "slack_post") return x.channel;
+	if (x.kind === "sms_send") return x.to;
 	const cc = x.cc ?? [];
 	return cc.length ? `${x.to.join(", ")}; cc ${cc.join(", ")}` : x.to.join(", ");
 }
@@ -70,4 +72,9 @@ export function recipients(a: Approval): string {
 /** The text the owner approves: an email's body, a message's text. */
 export function text(a: Approval): string {
 	return a.action.kind === "mail_send" ? a.action.body : a.action.text;
+}
+
+/** What kind it is, in a word, as its page names it: "email". */
+export function noun(a: Approval): string {
+	return { mail_send: "email", slack_post: "Slack message", sms_send: "text" }[a.action.kind];
 }

@@ -1,14 +1,14 @@
 ---
 title: Approve each use
 weight: 22
-description: Grant a credential with approval, so an agent asks you before each email it sends, and the sandbox never holds the credential.
+description: Grant a credential with approval, so an agent asks you before each email, Slack message or text it sends, and the sandbox never holds the credential.
 ---
 
 # Approve each use
 
 At the end of this guide an agent can read and triage your Gmail with its own read-only access, and asks you before it sends anything: you see the whole email in the app, approve or decline it, and only then does dinery send it, from your account. The sandbox never holds the credential that sends, not even as a placeholder.
 
-Slack works the same way ([Slack](#slack) below). A credential is granted to a sandbox one of three ways: not granted, granted (the sandbox gets a placeholder and uses it freely), or **granted with approval** (the sandbox gets nothing; its agents ask for each use with a dinery command, and the machine does what you approved). Phone calls already work this way ([calls.md](calls.md)). Email through Gmail and Slack messages can be granted with approval.
+Slack and texts work the same way ([Slack](#slack), [Texts](#texts) below). A credential is granted to a sandbox one of three ways: not granted, granted (the sandbox gets a placeholder and uses it freely), or **granted with approval** (the sandbox gets nothing; its agents ask for each use with a dinery command, and the machine does what you approved). Phone calls already work this way ([calls.md](calls.md)). Email through Gmail, Slack messages and texts through Twilio can be granted with approval.
 
 ## Why a separate credential
 
@@ -61,6 +61,14 @@ Google lets `gmail.modify` and `gmail.compose` send email too, and no Gmail scop
 
 The message is posted as plain text exactly as shown: Slack's markup (`*bold*`, `<url|text>`) is shown as written, links get no previews, and names do not become mentions.
 
+## Texts
+
+Vapi, which places [phone calls](calls.md), sends texts only from inside a call, so texts go through [Twilio](https://www.twilio.com) directly.
+
+1. In Twilio's Console, note the Account SID, and make an API key (Account, **API keys & tokens**, **Create API key**, Standard) or use the account's Auth Token. The account needs a number that can send SMS.
+2. Connect it in **Settings**, **Connectors**, Twilio, or `dine connect twilio < creds.txt`, with the credentials joined by colons: `ACCOUNT_SID:API_KEY_SID:API_KEY_SECRET` or `ACCOUNT_SID:AUTH_TOKEN`. dinery checks them with Twilio and lists the numbers that can send SMS; texts go from the first.
+3. `dine cred grant SANDBOX twilio-... --ask`. A Twilio connection can be granted only with approval: a plain grant is refused, so no sandbox ever holds it. Agents run `dine sms --to "+44 7700 900123" "text"`; you approve it as an email, and see the number it goes from.
+
 ## Sandboxes on a worker
 
 A worker never holds a credential granted with approval. A sandbox there asks through its worker; the control plane checks its grant ledger (which records the grant with approval like any other, opened only by your device's signed request), keeps the request, and sends what you approve, from the control plane. Approve it there: the app lists every machine's requests together. A worker cannot ask for a sandbox the ledger gives no such grant, nor read another sandbox's requests. Its sandboxes together have at most 20 requests waiting. A sandbox removed while the control plane is away is told to it again every 30 seconds until it hears, and a request of a machine that left the fleet is never done.
@@ -78,7 +86,7 @@ A compromised worker can still keep asking for its sandboxes' grants with approv
 
 ## Not yet
 
-- Gmail sending and Slack posting only. Texts are to come.
+- Gmail sending, Slack posting and texts through Twilio only (Outlook, Teams and others are not built).
 - No remembered approvals ("this recipient is fine for an hour"): every email asks.
 - Where a provider cannot split the risky action off (Google Calendar invites, Drive sharing), a credential that can do it lets the agent do it freely; grant only read-only access to those.
 

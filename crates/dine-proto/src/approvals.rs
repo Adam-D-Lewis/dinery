@@ -32,7 +32,20 @@ pub enum Action {
     /// Post a plain-text message to a Slack channel as the token's bot or
     /// person.
     SlackPost(SlackMessage),
+    /// Send a text message from the account's number.
+    SmsSend(Sms),
 }
+
+/// A text message, as the owner sees it and as it is sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sms {
+    /// The number, E.164 (`+447700900123`).
+    pub to: String,
+    pub text: String,
+}
+
+/// The longest text, in characters (Twilio sends at most 1,600).
+pub const MAX_SMS_TEXT: usize = 1600;
 
 /// A Slack message, as the owner sees it and as it is posted: plain text
 /// (Slack's markup is shown as written, never rendered).
@@ -65,6 +78,7 @@ impl Action {
         match self {
             Action::MailSend(m) => format!("Send an email to {}", m.to.join(", ")),
             Action::SlackPost(m) => format!("Post to {} on Slack", m.channel),
+            Action::SmsSend(m) => format!("Text {}", m.to),
         }
     }
 
@@ -73,6 +87,7 @@ impl Action {
         match self {
             Action::MailSend(m) => checked_mail(m).map(Action::MailSend),
             Action::SlackPost(m) => checked_slack(m).map(Action::SlackPost),
+            Action::SmsSend(m) => checked_sms(m).map(Action::SmsSend),
         }
     }
 }
@@ -96,6 +111,17 @@ fn plain_text(text: &str, max: usize, what: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+fn checked_sms(m: Sms) -> Result<Sms, String> {
+    let to = crate::calls::normalize_number(&m.to).ok_or_else(|| {
+        format!(
+            "{:?} is not a phone number with its country code; write it as +44 7700 900123",
+            m.to
+        )
+    })?;
+    plain_text(&m.text, MAX_SMS_TEXT, "text")?;
+    Ok(Sms { to, text: m.text })
 }
 
 fn checked_slack(m: SlackMessage) -> Result<SlackMessage, String> {
@@ -309,6 +335,27 @@ mod tests {
             subject: subject.into(),
             body: body.into(),
         })
+    }
+
+    #[test]
+    fn a_text_goes_to_one_number_in_e164() {
+        let sms = |to: &str, text: &str| {
+            Action::SmsSend(Sms {
+                to: to.into(),
+                text: text.into(),
+            })
+            .checked()
+        };
+        let Ok(Action::SmsSend(ok)) = sms("+44 7700 900123", "late") else {
+            panic!("a number")
+        };
+        assert_eq!(ok.to, "+447700900123");
+        for bad in ["07700 900123", "12345", "+44 7700 900123, +44 7700 900124"] {
+            assert!(sms(bad, "hi").is_err(), "{bad:?}");
+        }
+        assert!(sms("+447700900123", "").is_err());
+        assert!(sms("+447700900123", "a\rb").is_err());
+        assert!(sms("+447700900123", &"x".repeat(MAX_SMS_TEXT + 1)).is_err());
     }
 
     #[test]

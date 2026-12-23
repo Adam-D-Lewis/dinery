@@ -73,6 +73,8 @@ const DINED_OWN: &[&str] = &[
     // The Sprites API (dined making and driving Sprites). A Sprite's own
     // traffic leaves from Fly.io, not through dined (docs/design/sprites.md).
     "sprites/mod.rs",
+    // A text its owner approved, sent by dined (docs/approvals.md).
+    "twilio.rs",
     "update/mod.rs",
     "vapi.rs",
 ];
