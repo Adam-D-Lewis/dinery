@@ -1032,9 +1032,22 @@ fn bind(paths: &Paths) -> anyhow::Result<UnixListener> {
         .recursive(true)
         .mode(0o700)
         .create(dir)?;
-    let _ = std::fs::remove_file(&paths.socket);
-    let l = UnixListener::bind(&paths.socket)?;
-    std::fs::set_permissions(&paths.socket, std::fs::Permissions::from_mode(0o600))?;
+    // Made under another name and moved into place once it listens and
+    // is private, so a client that finds the socket is answered. Before,
+    // it appeared at bind, a moment before dined listened (and before its
+    // mode was set): a client starting with dined could be refused.
+    let name = paths
+        .socket
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("dined.sock");
+    let made = paths
+        .socket
+        .with_file_name(format!(".{name}.{}", std::process::id()));
+    let _ = std::fs::remove_file(&made);
+    let l = UnixListener::bind(&made)?;
+    std::fs::set_permissions(&made, std::fs::Permissions::from_mode(0o600))?;
+    std::fs::rename(&made, &paths.socket)?;
     Ok(l)
 }
 
