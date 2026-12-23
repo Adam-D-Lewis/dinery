@@ -2222,11 +2222,20 @@ impl Daemon {
     /// After an import: the profile and schedules as the database has them.
     fn reload_state(self: &Arc<Self>) -> anyhow::Result<()> {
         let Some(db) = &self.db else { return Ok(()) };
-        let p = super::profile::from_db(db, &self.profile_blobs);
-        self.profile_unreadable
-            .store(p.is_err(), std::sync::atomic::Ordering::SeqCst);
-        *self.schedules.lock().unwrap() = db.schedules_load()?;
-        *self.profile.lock().unwrap() = p.unwrap_or_default();
+        // Each is read under the lock its edits take: one read before and
+        // put in place after an edit would undo that edit here, though the
+        // database keeps it (a person just added, a schedule just saved).
+        {
+            let mut g = self.schedules.lock().unwrap();
+            *g = db.schedules_load()?;
+        }
+        {
+            let _one = self.profile_edits.lock().unwrap();
+            let p = super::profile::from_db(db, &self.profile_blobs);
+            self.profile_unreadable
+                .store(p.is_err(), std::sync::atomic::Ordering::SeqCst);
+            *self.profile.lock().unwrap() = p.unwrap_or_default();
+        }
         self.fleet_changes.send_modify(|v| *v += 1);
         self.profile_changed.notify_one();
         self.schedules_wake.notify_one();

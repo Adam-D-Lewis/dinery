@@ -160,25 +160,14 @@ async fn a_shared_custom_agents_run_on_a_worker_gets_the_runners_own_key() {
     s.target.credentials = None;
     s.target.harness = Harness::Command { line: "sh".into() };
     let id = s.id.clone();
-    // The custom agent, and so the schedule, belong to the worker: the
-    // control plane may learn of each a moment after it is saved.
-    let soon = async |r: &dyn Fn() -> Request| {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            match lan(CAROL, r()).await {
-                Response::Error { message } if Instant::now() < deadline => {
-                    tracing::debug!("trying again: {message}");
-                    tokio::time::sleep(Duration::from_millis(200)).await;
-                }
-                r => return ok(r),
-            }
-        }
-    };
-    soon(&|| Request::ScheduleSave {
-        schedule: Box::new(s.clone()),
-    })
-    .await;
-    soon(&|| Request::ScheduleRunNow { id: id.clone() }).await;
+    ok(lan(
+        CAROL,
+        Request::ScheduleSave {
+            schedule: Box::new(s),
+        },
+    )
+    .await);
+    ok(lan(CAROL, Request::ScheduleRunNow { id }).await);
     until_went(&f, "carol-own-model-key").await;
     assert!(!went(&f.worker.msb, "ann-own-model-key"));
 }
