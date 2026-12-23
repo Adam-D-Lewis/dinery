@@ -333,6 +333,9 @@ pub struct Daemon {
     deliveries: Mutex<messages::Deliveries>,
     /// Held while OAuth tokens refresh (`oauth::refresh_oauth`).
     oauth_refreshing: tokio::sync::Mutex<()>,
+    /// Held while the part of a GitHub connection an agent needs is found
+    /// or made (`github_part`).
+    github_parting: tokio::sync::Mutex<()>,
     /// Each running sandbox's working set (`crate::memory`).
     memory: Mutex<crate::memory::Tracker>,
     /// msb's latest reading of each running sandbox (`usage_loop`).
@@ -680,6 +683,7 @@ pub async fn run(
         watchdog: Mutex::default(),
         deliveries: Mutex::default(),
         oauth_refreshing: tokio::sync::Mutex::new(()),
+        github_parting: tokio::sync::Mutex::new(()),
         memory: Mutex::new(crate::memory::Tracker::from_env()),
         msb_samples: Default::default(),
         memory_pressure: Mutex::default(),
@@ -1400,7 +1404,12 @@ impl Daemon {
     /// The backend workspace `w` runs on, without its secrets: this
     /// machine's own, or the Sprites one.
     fn backend_of(&self, w: &Workspace) -> anyhow::Result<Backend> {
-        match w.place {
+        self.backend_at(w.place)
+    }
+
+    /// The backend of a sandbox at `place`.
+    fn backend_at(&self, place: dine_proto::Place) -> anyhow::Result<Backend> {
+        match place {
             dine_proto::Place::Here => Ok(self.msb.clone()),
             dine_proto::Place::Sprite => self.sprite_backend(),
         }
@@ -1512,7 +1521,7 @@ impl Daemon {
                 if let Some(m) = tune.model.as_deref().filter(|m| !m.trim().is_empty()) {
                     self.check_reachable(m.trim()).await?;
                 }
-                let known = self.known_credentials().await?;
+                let mut known = self.known_credentials().await?;
                 let chrome = self.chrome_choose_all(&browser_profiles, p).await?;
                 // The CLI signed in as a device asks as that device, whose
                 // credentials (the sole owner's own among them) it may give.
@@ -1520,11 +1529,23 @@ impl Daemon {
                     Principal::Owner => self.signer(),
                     _ => None,
                 };
+                let who = signer.as_ref().unwrap_or(p);
+                let asked = github_app::Asked::new(
+                    &projects,
+                    &agent,
+                    credentials.as_deref(),
+                    bare.is_some(),
+                    &tune,
+                );
+                let github = self.github_for_new(&known, asked, who).await?;
+                if !github.add.is_empty() {
+                    known = self.known_credentials().await?;
+                }
                 let (agent, notes) = self.new_workspace(
                     projects,
                     agent,
                     credentials,
-                    signer.as_ref().unwrap_or(p),
+                    who,
                     &known,
                     lifecycle::Extras {
                         files,
@@ -1540,6 +1561,7 @@ impl Daemon {
                         sign_in: tune.sign_in,
                         place: tune.place,
                         proof: grants::current_proof(),
+                        github,
                         ..Default::default()
                     },
                 )?;
@@ -1906,9 +1928,10 @@ impl Daemon {
                 credential,
                 repositories,
                 workflows,
+                access,
                 copy,
             } => {
-                self.github_limits(&credential, &repositories, workflows, copy, p)
+                self.github_limits(&credential, &repositories, workflows, &access, copy, p)
                     .await?
             }
             Request::ConnectionRename { credential, label } => {
@@ -2258,6 +2281,12 @@ impl Daemon {
                 };
                 self.cp_approval_get(&k.to_string(), &workspace, born.as_deref(), &id)?
             }
+            Request::CpGithubParts { proof } => {
+                let Principal::Machine(k) = p else {
+                    anyhow::bail!("not allowed")
+                };
+                self.cp_github_parts(&k.to_string(), &proof).await?
+            }
             Request::CpAwsSign { request } => {
                 let r: crate::aws_proxy::Relayed = serde_json::from_str(&request.0)?;
                 // Only for an account a sandbox of the asking machine holds.
@@ -2304,9 +2333,15 @@ impl Daemon {
             Request::StateDrop => self.state_drop()?,
             Request::StateRelease { manifest } => self.state_release(p, &manifest)?,
             Request::StateVerify { manifest } => self.state_verify(p, &manifest)?,
-            Request::RunStart { run, schedule, def } => {
+            Request::RunStart {
+                run,
+                schedule,
+                def,
+                github,
+            } => {
                 self.sent_by_control_plane(p)?;
-                self.run_start(*run, *schedule, def.map(|d| *d)).await?
+                self.run_start(*run, *schedule, def.map(|d| *d), github)
+                    .await?
             }
             Request::RunCheck { run } => {
                 self.sent_by_control_plane(p)?;

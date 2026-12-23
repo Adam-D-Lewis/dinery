@@ -1377,7 +1377,7 @@ export class DemoDine {
 				return { result: "pack_link", url: `${location.origin}/handoff/${demoCode()}`, expires_secs: this.packSecs };
 			case "device_lookup":
 				if (req.user_code !== DEMO_DEVICE_CODE) return { result: "error", message: `no terminal waits with the code ${req.user_code}` };
-				return { result: "device_request", user_code: DEMO_DEVICE_CODE, folder: "~/src/acme/checkout", branch: "fix/flaky-checkout", prompt: "run the checkout tests again", from: "192.0.2.10", age_secs: 18, expires_secs: 282 };
+				return { result: "device_request", user_code: DEMO_DEVICE_CODE, folder: "~/src/acme/checkout", branch: "fix/flaky-checkout", prompt: "run the checkout tests again", github: "acme/checkout", from: "192.0.2.10", age_secs: 18, expires_secs: 282 };
 			case "device_decide":
 				return { result: "ok" };
 			case "fleet":

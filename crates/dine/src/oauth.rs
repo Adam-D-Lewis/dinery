@@ -36,10 +36,20 @@ pub struct Refresh {
     /// repository's Actions secrets (docs/connectors.md#github).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub github_workflows: bool,
+    /// The only permissions a GitHub App installation's tokens have; none:
+    /// all but workflow files, and those too with `github_workflows`. Set
+    /// and read together with both (`github_limit::Limits`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_permissions: Option<dine_proto::github_access::Permissions>,
     /// A second connection on a GitHub App installation, made from another
     /// with other limits: installing the app again never lands on it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub github_copy: bool,
+    /// Such a second connection that dine made for new agents: the vault
+    /// name of the one it is a part of. It never reaches more than that one
+    /// (`github_limit`), and goes when no sandbox has held it for a while.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_part_of: Option<String>,
     /// When the access token was last renewed, Unix seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renewed: Option<u64>,

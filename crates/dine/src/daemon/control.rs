@@ -631,7 +631,22 @@ fn import(
     let sent = b.clone();
     Ok(db.import(machine, name, |im: &mut Import<'_>| {
         let mut n = (0, 0);
-        for c in b.credentials {
+        // A GitHub connection kept under another name is still the one its
+        // parts were made from.
+        let mut renamed = BTreeMap::new();
+        for c in &b.credentials {
+            if let Some(have) = im.credential_get(&c.name)?
+                && !same_credential(&have, c)
+            {
+                renamed.insert(c.name.clone(), other_name(&c.name, &short));
+            }
+        }
+        for mut c in b.credentials {
+            if let Some(from) = c.oauth.as_mut().and_then(|o| o.github_part_of.as_mut())
+                && let Some(now) = renamed.get(from)
+            {
+                from.clone_from(now);
+            }
             match im.credential_get(&c.name)? {
                 None => {
                     im.credential_put(&c)?;
@@ -1126,6 +1141,7 @@ fn of_fleet_state(r: &Request) -> bool {
                 | CpCredentials { .. }
                 | CpApprovalAsk { .. }
                 | CpApprovalGet { .. }
+                | CpGithubParts { .. }
                 | CpGrantImport { .. }
                 | GrantLedger
                 | CpAwsSign { .. }
@@ -2483,5 +2499,75 @@ mod tests {
         assert_eq!(kept.len(), 1, "{kept:?}");
         assert_eq!(backup_manifest(&kept[0], &keys).unwrap(), b.manifest());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A machine that joins brings its GitHub connection under a
+    /// name the fleet has for another; its parts stay parts of its own.
+    #[test]
+    fn parts_follow_their_connection_when_an_import_renames_it() {
+        let app = |name: &str, client: &str, from: Option<&str>, repos: &[&str]| {
+            let c: Credential = serde_json::from_value(serde_json::json!({
+                "name": name, "env": "GH_TOKEN", "hosts": ["api.github.com"],
+                "value": format!("ghs_{client}_{name}"), "headers": ["Authorization"],
+                "oauth": {
+                    "token_url": "http://127.0.0.1:1/app/installations/42/access_tokens",
+                    "client_id": client, "client_secret": "a2V5", "refresh_token": "42",
+                    "github_installation": 42, "github_repositories": repos,
+                    "github_copy": from.is_some(), "github_part_of": from,
+                },
+                "connection": { "provider": "github", "account": "octo-org" },
+            }))
+            .unwrap();
+            c
+        };
+        let whole = "github-octo-org-app";
+        let (fleet, keys) = old_control_plane();
+        let db = Db::open(&keys.data_dir.join(DB_FILE), Key::load(&keys).unwrap()).unwrap();
+        db.credential_put(&app(whole, "fleets-app", None, &[]))
+            .unwrap();
+        let (dir, theirs) = old_control_plane();
+        {
+            let d = Db::open(&theirs.data_dir.join(DB_FILE), Key::load(&theirs).unwrap()).unwrap();
+            d.credential_put(&app(whole, "its-app", None, &["web"]))
+                .unwrap();
+            d.credential_put(&app(
+                "github-octo-org-web-full",
+                "its-app",
+                Some(whole),
+                &["web"],
+            ))
+            .unwrap();
+        }
+        let b = Bundle::read(&theirs.data_dir, &theirs, &BTreeMap::new(), true).unwrap();
+        import(
+            &db,
+            "abcdef123",
+            "laptop",
+            b,
+            &HashMap::new(),
+            &HashMap::new(),
+            "cp",
+        )
+        .unwrap();
+        let all = db.credentials().unwrap();
+        let part = all
+            .iter()
+            .find(|c| c.name == "github-octo-org-web-full")
+            .unwrap();
+        let from = part.oauth.as_ref().unwrap().github_part_of.clone().unwrap();
+        let source = all.iter().find(|c| c.name == from).unwrap();
+        let client = |c: &Credential| c.oauth.as_ref().unwrap().client_id.clone();
+        let names: Vec<_> = all.iter().map(|c| (c.name.clone(), client_of(c))).collect();
+        assert_eq!(
+            client(source),
+            client(part),
+            "the part of another app's connection: {names:?}"
+        );
+        let _ = std::fs::remove_dir_all(fleet);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn client_of(c: &Credential) -> Option<String> {
+        c.oauth.as_ref().map(|o| o.client_id.clone())
     }
 }

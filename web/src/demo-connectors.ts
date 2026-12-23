@@ -6,7 +6,7 @@
 import catalogue from "../../crates/dine-proto/src/connectors.json" with { type: "json" };
 import { callbackUri } from "./connectors-view.ts";
 import { speechProblem, speechDraft } from "./voice-settings-view.ts";
-import type { ConnectionInfo, ConnectorClient, ConnectorProvider, CredInfo, Reached, Request, Response, TokenProvider, VoicePrefs, VoiceSettings } from "./types";
+import type { ConnectionInfo, ConnectorClient, ConnectorProvider, CredInfo, GithubLevel, Reached, Request, Response, TokenProvider, VoicePrefs, VoiceSettings } from "./types";
 
 const providers = (catalogue as { providers: ConnectorProvider[] }).providers;
 const google = providers.find((p) => p.id === "google")!;
@@ -125,6 +125,8 @@ const cloudflareConnection = (id: string, named: string, accounts: Reached[], zo
 	};
 };
 
+const DEMO_GITHUB: Record<string, GithubLevel> = { contents: "write", pull_requests: "write", issues: "write", actions: "read", checks: "read" };
+
 /** A GitHub App installation as dined keeps it: its token minted every hour from the app's key. */
 const githubInstallation = (account: string): CredInfo => {
 	const now = Math.floor(Date.now() / 1000);
@@ -135,8 +137,15 @@ const githubInstallation = (account: string): CredInfo => {
 		hosts: ["api.github.com", "github.com"],
 		added: now - 9 * 86400,
 		oauth: { scopes: [], expires: now + 38 * 60, renewed: now - 12 * 60 },
-		connection: { provider: "github", account, label: `GitHub · ${account}`, access: "The repositories the app is installed on: code, pull requests, issues. Cannot change workflow files.", scopes: [], capabilities: [], needs_reconnect: false },
+		connection: { provider: "github", account, label: `GitHub · ${account}`, access: "The repositories the app is installed on: code, pull requests, issues. Cannot change workflow files.", scopes: [], capabilities: [], needs_reconnect: false, github: { permissions: DEMO_GITHUB } },
 	};
+};
+
+/** The part of `account`'s installation dined made for the agents on `repo`. */
+const githubPart = (account: string, repo: string): CredInfo => {
+	const whole = githubInstallation(account);
+	const id = `github-${account}-${repo}-full`;
+	return { ...whole, name: id, id, connection: { ...whole.connection!, label: `GitHub · ${account}/${repo} · Full access`, access: `Only ${repo}: code, pull requests, issues. Cannot change workflow files.`, github: { permissions: DEMO_GITHUB, repos: [`${account}/${repo}`], part_of: whole.id, exact: true } } };
 };
 const demoGithubApp = { slug: "dine-example", name: "dine example", owner: "alice", html_url: "https://github.com/apps/dine-example", install_url: "https://github.com/apps/dine-example/installations/new" };
 
@@ -168,6 +177,7 @@ function seed() {
 					cloud: { provider: "aws", access_key_id: "", role_arn: "arn:aws:iam::123456789012:role/dine-agents", services: [], regions: [], roles_anywhere: { region: "eu-west-1", trust_anchor_arn: "arn:aws:rolesanywhere:eu-west-1:123456789012:trust-anchor/ta", profile_arn: "arn:aws:rolesanywhere:eu-west-1:123456789012:profile/p", expires: Math.floor(Date.now() / 1000) + 10 * 365 * 86400 } },
 				},
 				githubInstallation("alice"),
+				githubPart("example-org", "web"),
 				connection("google-alice-example-com-gmail-read", ["gmail.readonly"]),
 				connection("google-alice-example-com-drive-read-doc", ["documents", "drive.readonly"], true),
 				connection("google-bob-example-org-gmail-read", ["gmail.readonly"], false, "bob@example.org", "Work mail"),

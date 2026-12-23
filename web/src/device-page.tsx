@@ -126,6 +126,12 @@ export function DevicePage({ dine, code: given }: { dine: Dine; code?: string })
 							<dt>Branch</dt>
 							<dd class="mono">{asked.branch}</dd>
 						</div>
+						{asked.github && (
+							<div>
+								<dt>Repository</dt>
+								<dd class="mono">{asked.github}</dd>
+							</div>
+						)}
 						{asked.prompt && (
 							<div>
 								<dt>First message</dt>
@@ -159,8 +165,8 @@ export function DevicePage({ dine, code: given }: { dine: Dine; code?: string })
 						<Icon.alert size={18} />
 						<div>
 							<p>Approve only a code shown in a terminal you started yourself, just now. Never one someone sent you.</p>
-							<p>Whoever you approve gets an agent started as you, signed in to its model{creds ? " and with your default service credentials" : " and with none of your service credentials"}, and its first message.</p>
-							<p>Folder, branch and message are what that terminal says; nothing checked them.</p>
+							<p>Whoever you approve gets an agent started as you, signed in to its model{creds ? ` and with your default service credentials${asked.github ? ` (on GitHub, through dine's app, only ${asked.github})` : ""}` : " and with none of your service credentials"}, and its first message.</p>
+							<p>Folder, branch, repository and message are what that terminal says; nothing checked them.</p>
 						</div>
 					</div>
 					{error !== null && (

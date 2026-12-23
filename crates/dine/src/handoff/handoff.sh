@@ -115,9 +115,11 @@ main() {
   (cd "$tmp" && find claude -type f) | while IFS= read -r f; do part "$f" "$tmp/$f"; done
 
   # Sign in: approve this terminal in the app (OAuth 2.0 device grant).
-  # The first message goes now, so the person approving sees it.
+  # The first message and the repository go now, so the person approving
+  # sees them.
   r=$(curl -fsS -X POST --data-urlencode "client_id=dine-handoff" --data-urlencode "folder=$abs" \
-    --data-urlencode "branch=$branch" --data-urlencode "prompt=$prompt" "$app/handoff/device") ||
+    --data-urlencode "branch=$branch" --data-urlencode "origin=$origin" \
+    --data-urlencode "prompt=$prompt" "$app/handoff/device") ||
     die "could not reach $app"
   device_code=$(field "$r" device_code)
   user_code=$(field "$r" user_code)

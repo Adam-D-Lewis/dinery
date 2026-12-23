@@ -187,7 +187,7 @@ Fields: `name: type`. `?` marks a field that may be left out (it has a default o
 
 | op | fields | response | who | CLI |
 |---|---|---|---|---|
-| `new` | `projects: ProjectSource[]`, `agent: AgentSpec`, `credentials?: string[]` (left out: the defaults; a list, even empty: exactly those), `sign_in?: bool` (with a list: also the agent's model sign-in, the one the defaults would give it), `files?: Attachment[]`, `network?: Network`, `delegate?: u8` (0 none, 1 children, 2 grandchildren), `browser_profiles?: string[]`, `bare?: {notify?: bool}`, `model?: string`, `instructions?: string`, `size?: {cpus?, memory_mib?}`. Signed. | `created {agent, notes?}` | edit | `dine new [REPO...] --agent A "prompt"` |
+| `new` | `projects: ProjectSource[]`, `agent: AgentSpec`, `credentials?: string[]` (left out: the defaults; a list, even empty: exactly those), `sign_in?: bool` (with a list: also the agent's model sign-in, the one the defaults would give it), `files?: Attachment[]`, `network?: Network`, `delegate?: u8` (0 none, 1 children, 2 grandchildren), `browser_profiles?: string[]`, `bare?: {notify?: bool}`, `model?: string`, `instructions?: string`, `size?: {cpus?, memory_mib?}`, `github?: {access?, repos?: string[], all_repos?: bool}` (what it may do with a GitHub App connection; left out: all the connection may, in the repositories it starts on. `access` is `{level: "full"\|"read"}` or `{level: "custom", permissions: {contents: "write", ...}}`). Signed. | `created {agent, notes?}` | edit | `dine new [REPO...] --agent A "prompt"` |
 | `list` | none | `workspaces {workspaces, memory?}` | all | `dine ls` |
 | `watch` | `usage?: bool` | `ok`, then events | all | (the app) |
 | `attach` | `agent: AgentId` | `ok`, then terminal frames | edit | `dine attach AGENT` |
@@ -213,11 +213,11 @@ Fields: `name: type`. `?` marks a field that may be left out (it has a default o
 | `checkpoints` | `workspace` | `checkpoints {checkpoints}` | edit | |
 | `restore_checkpoint` | `workspace`, `project`, `checkpoint` | `ok` | edit | |
 | `files_archive` | `workspace`, `offset: u64` | `profile_blob {data, size}` | edit | |
-| `new` with `resume: {pack, session?}` | a pack uploaded with `file_upload` (`dine handoff`) | `created` | | `dine handoff` |
+| `new` with `resume: {pack, session?, github?}` (`github`: "owner/name" of the clone it is from) | a pack uploaded with `file_upload` (`dine handoff`) | `created` | | `dine handoff` |
 | `work_pack` | `workspace`, `project?`, `offset: u64`, `haves?: [commit]` | `profile_blob {data, size}`: a shell script holding every branch, the working tree and the project's Claude Code sessions, scrubbed ([work-handoff.md](work-handoff.md)). `haves` are commits the clone has, which the bundle leaves out; without it, what the sandbox's remote-tracking branches hold is left out | edit | |
 | `work_pack_stream` | `workspace`, `project?`, `haves: [commit]`, `no_session?` | `pack_stream {size}`, then exactly `size` raw bytes of the same pack on the stream (empty `haves`: as `work_pack` without it; `no_session`: the code only, the sandbox's sessions not read) | edit | `dine pull WS [PROJECT]` |
 | `pack_link` | `machine`, `workspace`, `project?` | `pack_link {url, expires_secs}`: `https://<app>/handoff/<code>`, for `curl -fsSL <url> \| sh` (section 8). LAN-open gateway only | edit | |
-| `device_lookup` | `user_code` | `device_request {user_code, folder, branch, prompt?, from, age_secs, expires_secs}`: the terminal waiting with that code (section 8); `folder`, `branch` and `prompt` (the agent's first message) are its own words. 10 codes a minute per person that are not waiting, then refused | edit | |
+| `device_lookup` | `user_code` | `device_request {user_code, folder, branch, prompt?, github?, from, age_secs, expires_secs}`: the terminal waiting with that code (section 8); `folder`, `branch`, `prompt` (the agent's first message) and `github` (the repository, `owner/name`, its GitHub access is then for) are its own words. 10 codes a minute per person that are not waiting, then refused | edit | |
 | `device_decide` | `user_code`, `approve: bool`, `machine?`, `credentials: bool` | `ok`: approves that terminal (its work starts an agent on `machine`, the gateway's when omitted, as the person deciding, with its model sign-in always and their other default credentials only when `credentials`) or denies it. LAN-open gateway only | edit | |
 | `sandbox_audit` | `workspace` | `audit {entries}` | edit | `dine audit WS` |
 | `net_audit` | `query: {sandbox?, user?, host?, credential?, since_ms?, until_ms?, blocked_only, kinds, limit}`, `summary: bool`, `fleet: bool` | `net_audit {parts: [{machine, records, more, rows, lost, error?}]}`: the network audit log ([net-audit.md](notes/net-audit.md)); a signed-in person gets their own sandboxes' records only | all | `dine audit net` |
@@ -327,7 +327,7 @@ Credential values never leave the machine and never enter a sandbox; sandboxes g
 | `gcp_connect_status` | `id` | `cloud_connect_state {state, message?, steps, cleanup, credential?}` | shared | |
 | `token_connect` | `provider`, `scope`, `token`, `label?`, `tags?` | `connected` | edit | `dine connect PROVIDER` |
 | `connection_rename` | `credential`, `label?` | `ok` | edit | |
-| `github_limits` | `credential`, `repositories?`, `workflows?`, `copy?` | `connected` (mints a token with the limits, revokes the old one; `copy` makes a second connection) | edit | `dine connect github limit` |
+| `github_limits` | `credential`, `repositories?`, `workflows?`, `access?` (as in `new`), `copy?` | `connected` (mints a token with the limits, revokes the old one; `copy` makes a second connection) | edit | `dine connect github limit` |
 
 ### 5.8 Profile and people
 
@@ -486,6 +486,7 @@ These come only from other machines (or a joining one). Owner, devices, LanOpen 
 | `cp_credentials` | `names?`, `workspace?`, `proofs?: GrantProof[]`, `ask?` (granted with approval: recorded, never handed), `born?` (the sandbox's creation mark) | `held_credentials` | worker |
 | `cp_approval_ask` | `workspace`, `born?`, `action`, `credential?`, `agent?`, `agent_title` | `approval_asked`; the control plane keeps it and does it once approved, if the ledger gives the sandbox the credential with approval | worker |
 | `cp_approval_get` | `workspace`, `born?`, `id` | `approval`, only of that worker's sandbox | worker |
+| `cp_github_parts` | `proof: GrantProof` (a signed `new` this worker starts) | `github_parts {add, drop, notes}`: the GitHub connections, limited to the agent's repositories, to give in place of the whole ones; made if there are none yet | worker |
 | `cp_grant_import` | `grants` | `ok` | worker |
 | `cp_aws_sign` | `request: Secret` | `aws_signed` | worker |
 | `cp_chrome_profile_get` | `profile`, `owner?`, `workspace`, `agent`, `started_by?` | `held_chrome_profile` | worker |
@@ -705,6 +706,8 @@ A message waits until the agent is ready (not working, its sandbox running) and 
  "next":{"nightly-tests":1764381600}}
 ```
 
+A target's optional `github` says what each run may do on GitHub, as `new` takes it; without it, a GitHub App connection a run gets reaches the target's repositories only. A run's `note` says what it started without, and why.
+
 **schedule_save**: the same `Schedule` object as above under `schedule`. `dined` sets `machine`, `created_ms` and `updated_ms` itself.
 
 ```json
@@ -876,7 +879,7 @@ For a terminal with no `dine` and no sign-in cookie ([work-handoff.md](work-hand
 | `GET /handoff/<code>` | a live pack code (`pack_link`) | a shell script that fetches the pack below and runs it; a used or expired code gets a script that says so |
 | `GET /handoff/<code>/pack?have=<commit>...` | the pack code, used up | the pack (`application/octet-stream`, `Content-Disposition: attachment`, `Content-Length`), streamed from the sandbox's machine as the person who asked for the code |
 | `GET /handoff` | nothing (a static script) | the shell script that sends a clone's work |
-| `POST /handoff/device` | nothing, rate limited | RFC 8628 3.2: `{device_code, user_code, verification_uri, verification_uri_complete, expires_in: 600, interval: 5}`; form fields `folder`, `branch` and `prompt` (the agent's first message, all the token will send) are shown to the person approving, without control or invisible characters |
+| `POST /handoff/device` | nothing, rate limited | RFC 8628 3.2: `{device_code, user_code, verification_uri, verification_uri_complete, expires_in: 600, interval: 5}`; form fields `folder`, `branch`, `origin` (the clone's remote: its GitHub repository) and `prompt` (the agent's first message, all the token will send) are shown to the person approving, without control or invisible characters |
 | `POST /handoff/token` | the device code | RFC 8628 3.5: `{access_token, token_type: "Bearer", expires_in: 1800, approved_by}` once approved (`approved_by`: who, on which machine, for the terminal to show before sending), else `400 {error}`: `authorization_pending`, `slow_down` (asked sooner than the interval: 5 s more), `access_denied`, `expired_token`, `invalid_grant` (unknown, or its token was given already) |
 | `POST /handoff/upload?offset=N` | `Authorization: Bearer <token>` | appends the body (at most 16 MiB, with `Content-Length`) to the upload when `N` is where it ends; `{received}`. At most 2 GiB each, 4 GiB waiting in all; an upload no token can use any more (30 minutes) is deleted |
 | `POST /handoff/finish` | the token, used up as it starts | makes a pack of the upload (sessions scrubbed), sends it to the approved machine (`file_upload_stream`), starts the agent there as the approving person (`new` with `resume`) with the first message the person saw, then follows its sandbox as that person (`list` every half second, up to 30 minutes). `text/plain`, one line per step the sandbox reports, ending with `ok <url>` once it runs, or `error <why>` lines when it failed or was stopped or removed; a refusal before the agent is made is a `400` with `error` lines |

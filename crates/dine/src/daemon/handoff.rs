@@ -219,6 +219,7 @@ impl Daemon {
             folder: w.ask.folder,
             branch: w.ask.branch,
             prompt: w.ask.prompt,
+            github: w.ask.github,
             from: w.from.to_string(),
             age_secs: w.age_ms / 1000,
             expires_secs: w.expires_in_ms / 1000,
@@ -665,6 +666,8 @@ impl Daemon {
                         who_text(&grant.approval.who),
                         self.name()
                     )),
+                    // As approved, whatever the upload says.
+                    github: grant.ask.github.clone(),
                 }),
                 sign_in: !grant.approval.credentials,
                 ..Default::default()

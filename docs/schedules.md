@@ -60,6 +60,7 @@ Each run boots a new sandbox, like `dine new`, with the schedule's repositories,
 | `--agent ID` | A preset id (`claude`, `codex`, `pi`, see `dine presets`) or any command line. |
 | `--repo URL` | A repository to clone into each run's sandbox. Repeat for more; none gives an empty project. |
 | `--cred NAME` / `--no-creds` | Only these credentials, or none. Without either, the credentials switched on for new agents. |
+| `--github ACCESS`, `--github-repo`, `--github-all-repos` | What each run may do on GitHub. Without them, everything the connection may do, in the schedule's own repositories only ([Connectors](connectors.md#github)). |
 | `--net open\|dev\|only\|none`, `--allow HOST` | Which hosts each run may reach. |
 | `--machine NAME\|any` | Where each run boots. `any` (the default) picks the machine with the most free memory. |
 | `--keep N\|all` | Keep the sandboxes of the newest N finished runs. Default 0: each is deleted when its run finishes; its output is kept in the run. |

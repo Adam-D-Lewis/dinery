@@ -227,6 +227,7 @@ async fn a_schedule_of_a_custom_agent_runs_it_with_exactly_its_settings() {
             delegate: 0,
             browser_profiles: vec![],
             bare: None,
+            github: None,
         },
         when: When::Cron {
             expr: "0 8 * * *".into(),
@@ -633,6 +634,7 @@ async fn a_plain_start_takes_a_workflows_model_instructions_and_size() {
                 sign_in: false,
                 effort: None,
                 place: Default::default(),
+                github: None,
             },
         })
         .await;

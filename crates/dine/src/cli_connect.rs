@@ -5,6 +5,7 @@
 use clap::{Parser, Subcommand};
 use dine::client::Client;
 use dine::paths::Paths;
+use dine_proto::github_access::{Access, Ask};
 use dine_proto::{Request, Response};
 use std::io::Read;
 
@@ -69,11 +70,70 @@ struct TokenArgs {
     scope: Option<String>,
 }
 
+fn parse_repo(s: &str) -> Result<String, String> {
+    dine_proto::github_access::repo(s)
+}
+
+/// What a new agent may do on GitHub.
+#[derive(clap::Args)]
+pub struct GithubArgs {
+    /// Give it GitHub, through the fleet's GitHub App, in the repositories
+    /// it starts on: full, read, or a list like contents=write,issues=read
+    /// (contents, pull_requests, issues, actions, checks, workflows).
+    /// Without it, a GitHub App connection it gets by default or by --cred
+    /// reaches those repositories, with all the connection may do.
+    #[arg(long, value_name = "ACCESS", conflicts_with = "no_creds")]
+    github: Option<Access>,
+    /// Another repository it may use as well; repeat for more.
+    #[arg(long, value_name = "OWNER/NAME", value_parser = parse_repo, conflicts_with = "no_creds")]
+    github_repo: Vec<String>,
+    /// Every repository its GitHub connection reaches, not only its own.
+    #[arg(long, conflicts_with_all = ["no_creds", "github_repo"])]
+    github_all_repos: bool,
+}
+
+impl GithubArgs {
+    /// None when nothing was asked.
+    pub fn ask(&self) -> Option<Ask> {
+        let asked = self.github.is_some() || !self.github_repo.is_empty() || self.github_all_repos;
+        asked.then(|| Ask {
+            access: self.github.clone().unwrap_or_default(),
+            repos: self.github_repo.clone(),
+            all_repos: self.github_all_repos,
+        })
+    }
+}
+
+/// `ask`, checked with dined. One from before it would start the agent with
+/// all of the connection and not say so: refused here instead.
+pub async fn github_ask(paths: &Paths, ask: Option<Ask>) -> anyhow::Result<Option<Ask>> {
+    let Some(ask) = ask else {
+        return Ok(None);
+    };
+    let list = Client::connect(&paths.socket)
+        .await?
+        .request(&Request::CredList)
+        .await?;
+    if let Response::Credentials { credentials } = list
+        && credentials
+            .iter()
+            .filter_map(|c| c.connection.as_ref())
+            .any(|c| c.provider == "github" && c.github.is_none())
+    {
+        anyhow::bail!(
+            "that machine's dine is too old to limit an agent's GitHub access: update it (dine update), then run this again"
+        );
+    }
+    Ok(Some(ask))
+}
+
 #[derive(Subcommand)]
 pub enum GithubCmd {
     /// Set what a GitHub App connection's tokens reach. Each run sets every
     /// limit: no --repo means every repository the app is installed on, no
-    /// --workflows means workflow files cannot change.
+    /// --workflows means workflow files cannot change, no --access means
+    /// full access otherwise. A new agent gets the part of the connection
+    /// that reaches its own repositories, by itself (dine new --github).
     Limit {
         /// The connection's id, as dine cred ls shows it.
         credential: String,
@@ -84,6 +144,11 @@ pub enum GithubCmd {
         /// then runs on GitHub with the repository's Actions secrets.
         #[arg(long)]
         workflows: bool,
+        /// How much its tokens may do: full, read, or a list like
+        /// contents=write,issues=read (contents, pull_requests, issues,
+        /// actions, checks, workflows).
+        #[arg(long, default_value = "full", hide_default_value = true)]
+        access: Access,
         /// Keep the connection as it is and make a second one, named this,
         /// with these limits: grant it only to sandboxes that need them.
         #[arg(long = "as")]
@@ -385,12 +450,15 @@ async fn github(paths: &Paths, cmd: GithubCmd) -> anyhow::Result<()> {
         credential,
         repositories,
         workflows,
+        access,
         copy,
     } = cmd;
+    let less = !access.is_full();
     let req = Request::GithubLimits {
         credential,
         repositories,
         workflows,
+        access,
         copy,
     };
     let c = match Client::connect(&paths.socket).await?.request(&req).await? {
@@ -403,6 +471,12 @@ async fn github(paths: &Paths, cmd: GithubCmd) -> anyhow::Result<()> {
     };
     println!("{} ({})", conn.label, c.id);
     println!("{}", conn.access);
+    // A control plane from before --access knows only the other limits.
+    if less && conn.github.is_none() {
+        anyhow::bail!(
+            "the control plane is too old for --access: this connection has full access. Update it (dine update), then run this again"
+        );
+    }
     Ok(())
 }
 

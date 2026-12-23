@@ -229,6 +229,11 @@ pub struct Target {
     /// Each run's sandbox is bare (`crate::bare`), as `Request::New` takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bare: Option<crate::bare::Bare>,
+    /// What each run may do on GitHub, as `Request::New` takes it. Without
+    /// it, a GitHub App connection a run gets, by default or by name,
+    /// reaches the repositories above and no others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github: Option<crate::github_access::Ask>,
 }
 
 /// A sandbox's CPUs and memory; an unset one keeps `dine new`'s size.
@@ -334,7 +339,7 @@ pub struct StoredSchedule {
 enum StoredTarget {
     // First: a new-agent record would also read as a new sandbox.
     Legacy(Legacy),
-    NewSandbox(Target),
+    NewSandbox(Box<Target>),
 }
 
 /// What an old schedule did in an existing workspace.
@@ -367,7 +372,7 @@ impl StoredSchedule {
     pub fn migrate(self, live: &dyn Fn(&Legacy) -> Option<StandIn>) -> Schedule {
         let mut updated_ms = self.updated_ms;
         let target = match self.target {
-            StoredTarget::NewSandbox(t) => t,
+            StoredTarget::NewSandbox(t) => *t,
             StoredTarget::Legacy(old) => {
                 let found = live(&old);
                 if found.is_some() {
@@ -397,6 +402,7 @@ impl StoredSchedule {
                     delegate: 0,
                     browser_profiles: vec![],
                     bare: None,
+                    github: None,
                 }
             }
         };
@@ -520,9 +526,9 @@ pub struct Run {
     /// sandbox was chosen to boot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
-    /// How the run differed from what its schedule said, on runs of
-    /// schedules from before every one booted a new sandbox: it ran in a
-    /// new sandbox because the schedule's workspace was gone.
+    /// How the run differed from what its schedule said: what it started
+    /// without and why, or (on runs from before every one booted a new
+    /// sandbox) that its schedule's workspace was gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     pub updated_ms: u64,
@@ -633,6 +639,12 @@ impl Schedule {
             return Err(format!(
                 "keep the sandboxes of the last 1 to {KEEP_RUNS} runs, or all, or none"
             ));
+        }
+        if let Some(g) = &self.target.github {
+            g.access.check()?;
+            for r in &g.repos {
+                crate::github_access::repo(r)?;
+            }
         }
         Ok(())
     }
@@ -946,6 +958,7 @@ mod tests {
                 delegate: 0,
                 browser_profiles: vec![],
                 bare: None,
+                github: None,
             },
             when,
             tz: "UTC".into(),
@@ -1065,6 +1078,7 @@ mod tests {
             delegate: 0,
             browser_profiles: vec![],
             bare: None,
+            github: None,
         };
         s.overlap = true;
         let back: Schedule = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
@@ -1275,6 +1289,7 @@ mod tests {
             delegate: 0,
             browser_profiles: vec![],
             bare: None,
+            github: None,
         }
     }
 

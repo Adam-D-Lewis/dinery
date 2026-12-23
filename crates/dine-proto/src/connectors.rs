@@ -410,6 +410,10 @@ pub struct ConnectionInfo {
     /// When the token stops working, in Unix seconds, if it has an end date.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires: Option<u64>,
+    /// For a GitHub App connection: which repositories, and what its tokens
+    /// may do there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github: Option<crate::github_access::Reach>,
 }
 
 /// An account or zone a token reaches, by its service's id and name.

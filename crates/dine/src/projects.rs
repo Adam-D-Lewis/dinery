@@ -63,12 +63,49 @@ pub fn clone_argv(url: &str, branch: Option<&str>, path: &str) -> Vec<String> {
     argv.into_iter().map(str::to_owned).collect()
 }
 
-/// "owner/name" of a repository cloned from https://github.com/owner/name.
+/// "owner/name" of a repository cloned from https://github.com/owner/name,
+/// however the address is written.
 pub fn github_repo(url: &str) -> Option<String> {
-    let rest = url
-        .strip_prefix("https://github.com/")?
-        .trim_end_matches('/');
-    let (owner, name) = rest.split_once('/')?;
+    let u = reqwest::Url::parse(url).ok()?;
+    let host = matches!(u.host_str()?, "github.com" | "www.github.com");
+    if u.scheme() != "https"
+        || !host
+        || u.port().is_some()
+        || !u.username().is_empty()
+        || u.password().is_some()
+        || u.query().is_some()
+        || u.fragment().is_some()
+    {
+        return None;
+    }
+    let mut path = u.path_segments()?.filter(|s| !s.is_empty());
+    let (owner, name) = (path.next()?, path.next()?);
     let name = name.strip_suffix(".git").unwrap_or(name);
-    (valid_name(owner) && valid_name(name)).then(|| format!("{owner}/{name}"))
+    (path.next().is_none() && valid_name(owner) && valid_name(name))
+        .then(|| format!("{owner}/{name}"))
+}
+
+/// The same for a clone's origin, which may also be an SSH address or hold
+/// a user's name and token.
+pub fn github_origin(url: &str) -> Option<String> {
+    let path = match url.split_once("://") {
+        Some(("https" | "ssh", rest)) => {
+            let (host, path) = rest.split_once('/')?;
+            let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+            let host = host.strip_suffix(":443").unwrap_or(host);
+            // GitHub's SSH over the HTTPS port.
+            let host = match host.eq_ignore_ascii_case("ssh.github.com") {
+                true => "github.com",
+                false => host.strip_suffix(":22").unwrap_or(host),
+            };
+            format!("{host}/{path}")
+        }
+        Some(_) => return None,
+        None => {
+            let (host, path) = url.split_once(':')?;
+            let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+            format!("{host}/{}", path.trim_start_matches('/'))
+        }
+    };
+    github_repo(&format!("https://{path}"))
 }

@@ -29,6 +29,7 @@ import { TagBadges } from "./tag-badges";
 import { credLabel } from "./cred-identity";
 import { expiry, zoneLine } from "./cloudflare-view";
 import { ExpiryBadge } from "./expiry-badge";
+import { isGithubPart, partTitle } from "./github-access";
 import { TokenDialog } from "./token-dialog";
 import { CallsConnector } from "./calls-connector";
 import { VoiceConnector } from "./voice-connector";
@@ -461,7 +462,7 @@ function ConnectionRow({ c, mark, busy, canReconnect, onReconnect, onDisconnect,
 	// A token about to stop working, or stopped: what to do, under its name.
 	const end = conn.needs_reconnect ? null : credLabel(c).note;
 	// An account that signs in (OAuth) runs its sign-in again from its editor too.
-	const e = useCredEdit(c, conn.account, c.oauth ? { run: onReconnect, why: canReconnect ? undefined : "Needs the OAuth client set from this address" } : undefined);
+	const e = useCredEdit(c, isGithubPart(c) ? partTitle(conn.account, conn.github!) : conn.account, c.oauth ? { run: onReconnect, why: canReconnect ? undefined : "Needs the OAuth client set from this address" } : undefined);
 	return (
 		<SettingsRow
 			mark={mark ?? <CredFace c={c} />}
@@ -584,6 +585,9 @@ function GithubSection({ dine, machine, app, owner, connections, reload }: { din
 	const [org, setOrg] = useState("");
 	const [choosing, setChoosing] = useState(false);
 	const stale = connections.filter((c) => c.connection?.needs_reconnect).length;
+	// The owner's own first, then the parts of them agents were given.
+	const own = connections.filter((c) => !isGithubPart(c));
+	const rows = [...own, ...connections.filter(isGithubPart)];
 	const orgName = org.trim();
 	const why = !owner ? "Only the owner connects GitHub for the fleet" : where === "org" && !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(orgName) ? "Type the organization's name" : undefined;
 	return (
@@ -591,14 +595,14 @@ function GithubSection({ dine, machine, app, owner, connections, reload }: { din
 			mark={<ServiceLogo kind="github" size={18} />}
 			title="GitHub"
 			badges={<TagBadges tags={allTags(connections)} />}
-			summary={app ? accounts(connections.length) : "Connect once: dine renews access itself, forever"}
+			summary={app ? accounts(own.length) : "Connect once: dine renews access itself, forever"}
 			status={stale ? <Status tone="bad">{stale === 1 ? "1 needs attention" : `${stale} need attention`}</Status> : connections.length ? <Status tone="ok">Connected</Status> : app ? <Status tone="needs">Not installed</Status> : <Status tone="off">Not connected</Status>}
 			remember={{ page: "connectors", group: "github" }}
 		>
 			{connections.length > 0 ? (
 				<SettingsRows tree label="GitHub installations">
-					{connections.map((c) => (
-						<ConnectionRow key={c.id ?? c.name} c={c} mark={<ServiceLogo kind="github" size={18} />} busy={busy} canReconnect={false} onReconnect={() => {}} disconnectTitle="Deletes the connection here; uninstall the app in GitHub to remove its access there too" onDisconnect={() => void act(async () => {
+					{rows.map((c) => (
+						<ConnectionRow key={c.id ?? c.name} c={c} mark={<ServiceLogo kind="github" size={18} />} busy={busy} canReconnect={false} onReconnect={() => {}} disconnectTitle={isGithubPart(c) ? "Deletes what agents on these repositories were given; the next one gets a new one" : "Deletes the connection here, and what agents were given of it; uninstall the app in GitHub to remove its access there too"} onDisconnect={() => void act(async () => {
 							const r = await dine.request(machine, { op: "cred_remove", name: c.id ?? c.name });
 							if (r.result === "error") throw new Error(r.message);
 							toast(`Disconnected ${c.connection?.account ?? c.name}`);

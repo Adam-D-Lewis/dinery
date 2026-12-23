@@ -726,14 +726,22 @@ pub(super) fn connection_info(c: &Credential) -> Option<ConnectionInfo> {
             accounts: conn.accounts.clone(),
             zones: conn.zones.clone(),
             expires: conn.expires,
+            github: None,
         });
     }
     if let Some(o) = c.oauth.as_ref().filter(|o| o.github_installation.is_some()) {
+        let limits = crate::github_limit::Limits::of(o);
         return Some(ConnectionInfo {
             provider: "github".into(),
             account: conn.account.clone(),
             label: match &conn.label {
                 Some(l) => format!("GitHub · {} · {l}", conn.account),
+                None if o.github_part_of.is_some() => {
+                    format!(
+                        "GitHub · {}",
+                        crate::github_limit::title(&conn.account, &limits)
+                    )
+                }
                 None => format!("GitHub · {}", conn.account),
             },
             named: conn.label.clone(),
@@ -745,6 +753,12 @@ pub(super) fn connection_info(c: &Credential) -> Option<ConnectionInfo> {
             accounts: Vec::new(),
             zones: Vec::new(),
             expires: None,
+            github: Some(dine_proto::github_access::Reach {
+                repos: limits.full_names(&conn.account),
+                permissions: limits.permissions,
+                part_of: o.github_part_of.clone(),
+                exact: crate::github_limit::is_exact(c),
+            }),
         });
     }
     let scopes = c
@@ -769,6 +783,7 @@ pub(super) fn connection_info(c: &Credential) -> Option<ConnectionInfo> {
         accounts: Vec::new(),
         zones: Vec::new(),
         expires: None,
+        github: None,
     })
 }
 

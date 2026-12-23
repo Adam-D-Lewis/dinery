@@ -11,13 +11,14 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-const REDIRECT: &str = "https://dine.example.com/connectors/callback";
+pub(crate) const REDIRECT: &str = "https://dine.example.com/connectors/callback";
 const KEY: &str = include_str!("fixtures/github-app-test-key.pem");
 
 /// A stand-in for api.github.com: the manifest conversion, one
 /// installation (42, of account `octo-org`), its access tokens and their
-/// revocation. Every request is recorded whole.
-async fn fake_github() -> (String, Arc<Mutex<Vec<String>>>) {
+/// revocation. Every request is recorded whole. The app is not installed
+/// on a repository named `nowhere`: a token for it is refused.
+pub(crate) async fn fake_github() -> (String, Arc<Mutex<Vec<String>>>) {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", l.local_addr().unwrap());
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -82,6 +83,11 @@ async fn fake_github() -> (String, Arc<Mutex<Vec<String>>>) {
                         })
                         .to_string(),
                     )
+                } else if line.starts_with("POST /app/installations/42/access_tokens ")
+                    && text.contains(r#""nowhere""#)
+                {
+                    let why = "There is at least one repository that does not exist or is not accessible to the parent installation.";
+                    (422, serde_json::json!({ "message": why }).to_string())
                 } else if line.starts_with("POST /app/installations/42/access_tokens ") {
                     (
                         201,
@@ -106,7 +112,7 @@ async fn fake_github() -> (String, Arc<Mutex<Vec<String>>>) {
     (url, seen)
 }
 
-fn vault_of(home: &std::path::Path) -> dine::vault::Vault {
+pub(crate) fn vault_of(home: &std::path::Path) -> dine::vault::Vault {
     dine::vault::Vault::on(common::state_db(home))
 }
 
@@ -306,9 +312,8 @@ async fn a_manifest_code_for_a_state_dine_did_not_start_is_refused() {
 }
 
 /// The fleet's app made and installed on `octo-org`: its connection's id.
-async fn installed(w: &World) -> String {
-    let state = match w
-        .d
+pub(crate) async fn installed(d: &common::Dine) -> String {
+    let state = match d
         .request(Request::GithubAppBegin {
             redirect_uri: REDIRECT.into(),
             org: None,
@@ -316,10 +321,9 @@ async fn installed(w: &World) -> String {
         .await
     {
         Response::GithubAppForm { action, .. } => query(&action, "state").unwrap(),
-        other => panic!("{other:?}\n{}", w.d.log()),
+        other => panic!("{other:?}\n{}", d.log()),
     };
-    match w
-        .d
+    match d
         .request(Request::ConnectFinish {
             state,
             code: Some("the-code".into()),
@@ -328,17 +332,16 @@ async fn installed(w: &World) -> String {
         .await
     {
         Response::ConnectStart { .. } => {}
-        other => panic!("{other:?}\n{}", w.d.log()),
+        other => panic!("{other:?}\n{}", d.log()),
     }
-    match w
-        .d
+    match d
         .request(Request::GithubInstalled {
             installation_id: 42,
         })
         .await
     {
         Response::Connected { credential } => credential.name,
-        other => panic!("{other:?}\n{}", w.d.log()),
+        other => panic!("{other:?}\n{}", d.log()),
     }
 }
 
@@ -363,7 +366,7 @@ fn stored(w: &World, name: &str) -> dine::vault::Credential {
 }
 
 /// How many tokens were revoked.
-fn revoked(seen: &Arc<Mutex<Vec<String>>>) -> usize {
+pub(crate) fn revoked(seen: &Arc<Mutex<Vec<String>>>) -> usize {
     seen.lock()
         .unwrap()
         .iter()
@@ -375,7 +378,7 @@ fn revoked(seen: &Arc<Mutex<Vec<String>>>) -> usize {
 async fn the_owner_limits_a_connection_to_repositories_and_allows_workflow_edits_on_a_copy() {
     let (api, seen) = fake_github().await;
     let w = World::start_with(vec![("DINE_GITHUB_API".into(), api)]);
-    let name = installed(&w).await;
+    let name = installed(&w.d).await;
     // Out of the box: every repository of the installation, and no
     // workflow files.
     let first = last_token_request(&seen);
@@ -390,6 +393,7 @@ async fn the_owner_limits_a_connection_to_repositories_and_allows_workflow_edits
             credential: name.clone(),
             repositories: vec!["octo-org/dinery".into()],
             workflows: false,
+            access: Default::default(),
             copy: None,
         })
         .await
@@ -418,6 +422,7 @@ async fn the_owner_limits_a_connection_to_repositories_and_allows_workflow_edits
             credential: name.clone(),
             repositories: vec!["someone-else/dinery".into()],
             workflows: false,
+            access: Default::default(),
             copy: None,
         })
         .await
@@ -436,6 +441,7 @@ async fn the_owner_limits_a_connection_to_repositories_and_allows_workflow_edits
             credential: name.clone(),
             repositories: vec![],
             workflows: true,
+            access: Default::default(),
             copy: Some("Workflows".into()),
         })
         .await
@@ -527,7 +533,7 @@ async fn a_running_sandbox_gets_the_token_minted_with_new_limits() {
         ("DINE_GITHUB_API".into(), api),
         ("DINE_OAUTH_EVERY_MS".into(), "200".into()),
     ]);
-    let name = installed(&w).await;
+    let name = installed(&w.d).await;
     let first = stored(&w, &name).value;
     let id =
         w.d.new_agent(&["--agent", common::SHELL, "--cred", &name, "hello"]);
@@ -550,6 +556,7 @@ async fn a_running_sandbox_gets_the_token_minted_with_new_limits() {
             credential: name.clone(),
             repositories: vec!["dinery".into()],
             workflows: false,
+            access: Default::default(),
             copy: None,
         })
         .await

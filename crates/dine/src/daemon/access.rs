@@ -1107,6 +1107,7 @@ impl Daemon {
     }
 
     /// The GitHub credentials `p` may see, with the names it knows them by.
+    /// What a part of a connection reaches, the connection does too.
     pub(super) fn github_creds(&self, p: &Principal) -> anyhow::Result<Vec<(Credential, String)>> {
         let scope = self.scope_of(p);
         Ok(self
@@ -1114,6 +1115,7 @@ impl Daemon {
             .list()?
             .into_iter()
             .filter(|c| scope.sees(&c.name) && c.hosts.iter().any(|h| h == "api.github.com"))
+            .filter(|c| crate::github_limit::part_of(c).is_none())
             .map(|c| {
                 let shown = scope.shown(&c.name);
                 (c, shown)
@@ -1302,27 +1304,64 @@ impl Daemon {
         if !self.scope_of(p).sees(name) && !self.orphaned(p, name) {
             anyhow::bail!("no credential named {name}");
         }
+        // No part of a GitHub App connection is made, and none is renewed,
+        // while it goes: one made meanwhile would stay without it.
+        let app = |l: &[Credential]| {
+            l.iter()
+                .any(|c| c.name == name && crate::github_limit::is_app(c))
+        };
+        let still = match app(&self.vault.list()?) {
+            true => Some((
+                self.github_parting.lock().await,
+                self.oauth_refreshing.lock().await,
+            )),
+            false => None,
+        };
+        let stored = self.vault.list()?;
+        // A GitHub App connection goes with the parts of it agents had.
+        let gone: Vec<&Credential> = stored
+            .iter()
+            .filter(|c| c.name == name)
+            .chain(crate::github_limit::parts_of(&stored, name))
+            .collect();
         let mut users: Vec<String> = self
             .workspaces
             .lock()
             .unwrap()
             .values()
-            .filter(|w| w.holds(name))
+            .filter(|w| w.holds(name) || gone.iter().any(|c| w.holds(&c.name)))
             .map(|w| w.id.to_string())
             .collect();
         users.extend(self.ledger_holders(name)?);
+        for c in gone.iter().filter(|c| c.name != name) {
+            users.extend(self.ledger_holders(&c.name)?);
+        }
         if !users.is_empty() {
             anyhow::bail!(
                 "{name} is granted to {}; revoke it there first",
                 users.join(", ")
             );
         }
-        if let Some(c) = self.vault.list()?.into_iter().find(|c| c.name == name) {
-            self.revoke_connection(&c).await?;
+        // Another provider may refuse, and then nothing is removed. GitHub
+        // App tokens go after their connection, with nobody waiting: no
+        // more are made once it is gone.
+        if still.is_none() {
+            for c in &gone {
+                self.revoke_connection(c).await?;
+            }
+        }
+        for c in gone.iter().filter(|c| c.name != name) {
+            self.vault.remove(&c.name)?;
         }
         self.vault.remove(name)?;
         self.repo_lists.forget(name);
         self.pulls.forget(name);
+        if still.is_some() {
+            drop(still);
+            for c in &gone {
+                self.revoke_connection(c).await?;
+            }
+        }
         Ok(Response::Ok)
     }
 

@@ -21,6 +21,7 @@ pub async fn handoff(
     session: Session,
     prompt: Option<String>,
     credentials: Option<Vec<String>>,
+    github: Option<dine_proto::github_access::Ask>,
     yes: bool,
 ) -> anyhow::Result<AgentId> {
     let top = git(dir, &["rev-parse", "--show-toplevel"])
@@ -64,7 +65,11 @@ pub async fn handoff(
                 pack,
                 session: sid,
                 from: None,
+                github: git(&top, &["remote", "get-url", "origin"])
+                    .ok()
+                    .and_then(|o| dine::projects::github_origin(&o)),
             }),
+            github,
             ..Default::default()
         },
     };

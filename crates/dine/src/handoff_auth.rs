@@ -85,6 +85,9 @@ pub struct Ask {
     pub folder: String,
     pub branch: String,
     pub prompt: Option<String>,
+    /// The GitHub repository ("owner/name") it is a clone of: the only one
+    /// the agent's GitHub access is for.
+    pub github: Option<String>,
 }
 
 /// What the person approving chose.
@@ -310,6 +313,7 @@ impl Codes {
                 .as_deref()
                 .map(|p| clip(p, MAX_PROMPT, true))
                 .filter(|p| !p.trim().is_empty()),
+            github: ask.github.clone(),
         };
         self.flows.insert(
             key(&device_code),
@@ -738,6 +742,7 @@ mod tests {
             folder: folder.into(),
             branch: branch.into(),
             prompt: None,
+            github: None,
         }
     }
 
@@ -908,6 +913,7 @@ mod tests {
                 "deploy\u{202e}txt.\u{200b}exe\nthen \u{e0069}\u{e0067}\u{fe0f}stop\r\u{f0000}"
                     .into(),
             ),
+            github: Some("octo-org/web".into()),
         };
         let s = c.start(&words, ip("192.0.2.7"), T0).unwrap();
         let w = c.waiting(&s.user_code, T0).unwrap();

@@ -12,7 +12,7 @@ Two ops are declared in `web/src/types.ts` but never sent by the app: `connectio
 
 | App action | Request op | CLI command | Gap? |
 |---|---|---|---|
-| New agent form: start an agent in a new sandbox (`web/src/new-agent.tsx`) | `new` | `dine new [REPO...] --agent A "prompt"` with `--cred`, `--no-creds`, `--net/--allow/--deny`, `--allow-delegate`, `--allow-grandchildren`, `--browser-profile`, `--bare`, `--bare-notify` | partial: `--model`, `--instructions`, `--cpus` and `--memory` added by this work; a git branch with `URL#BRANCH` the machine with `dine --on MACHINE new`, and attached files with `--file PATH` |
+| New agent form: start an agent in a new sandbox (`web/src/new-agent.tsx`) | `new` | `dine new [REPO...] --agent A "prompt"` with `--cred`, `--no-creds`, `--net/--allow/--deny`, `--allow-delegate`, `--allow-grandchildren`, `--browser-profile`, `--bare`, `--bare-notify`, `--github`, `--github-repo`, `--github-all-repos` | partial: `--model`, `--instructions`, `--cpus` and `--memory` added by this work; a git branch with `URL#BRANCH` the machine with `dine --on MACHINE new`, and attached files with `--file PATH` |
 | Admission check on connect (`web/src/dine.ts`) | `list` | `dine ls` | no |
 | Live list of sandboxes and agents (`web/src/ws-transport.ts`) | `watch` | `dine api '{"op":"watch"}'` (one JSON line per event) | no (closed by this work) |
 | Stop sandbox (`web/src/lifecycle.ts`, also bulk in `web/src/bulk-view.tsx`) | `stop` | `dine stop WS` | no |

@@ -27,6 +27,7 @@ fn schedule(id: &str, machine: &str, when: When) -> Schedule {
             delegate: 0,
             browser_profiles: vec![],
             bare: None,
+            github: None,
         },
         when,
         tz: "Europe/Lisbon".into(),

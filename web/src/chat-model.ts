@@ -177,7 +177,7 @@ function doneText(p: Proposal, r: Response): string {
 		case "send":
 			return `Queued the message for agent ${p.agent}.`;
 		case "new":
-			return r.result === "created" ? `Started agent ${r.agent}.` : "Started the agent.";
+			return r.result === "created" ? [`Started agent ${r.agent}.`, ...(r.notes ?? [])].join(" ") : "Started the agent.";
 	}
 }
 

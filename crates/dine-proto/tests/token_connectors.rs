@@ -232,6 +232,7 @@ fn a_connection_says_which_accounts_and_zones_it_reaches_and_when_it_expires() {
             account: Some("a-1".into()),
         }],
         expires: Some(1_900_000_000),
+        github: None,
     };
     let v = serde_json::to_value(&info).unwrap();
     assert_eq!(

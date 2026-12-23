@@ -18,6 +18,7 @@ pub mod db;
 pub mod delegate;
 pub mod files;
 pub mod frame;
+pub mod github_access;
 pub mod github_usage;
 pub mod health;
 pub mod kube;
@@ -1277,6 +1278,11 @@ pub struct StartTune {
     /// A machine from before Sprites starts it here.
     #[serde(default, skip_serializing_if = "Place::is_here")]
     pub place: Place,
+    /// What it may do on GitHub. None: a GitHub App connection it gets
+    /// reaches the repositories it starts on, with all the connection may
+    /// do there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github: Option<github_access::Ask>,
 }
 
 /// Work brought into a new sandbox: a pack (`dine::work_pack`, sent with
@@ -1291,6 +1297,10 @@ pub struct Resume {
     /// Where the work came from, for the sandbox's audit log.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    /// "owner/name" on GitHub, when the clone it was made from has that
+    /// origin: the repository the agent works on, as if it started on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github: Option<String>,
 }
 
 /// The shape of a proposed action (`Request::Propose`), shared with the app.
@@ -2635,13 +2645,17 @@ pub enum Request {
     /// revokes the old token. `copy` (a name) leaves the connection as it
     /// is and makes a second one on the same installation with these
     /// limits, to grant only the sandboxes that need them. Replies
-    /// `Connected`.
+    /// `Connected`. `access` leaves less than everything but workflow files
+    /// to its tokens. The parts of the connection dine made for agents
+    /// (`github_access::Reach::part_of`) never keep more than its new limits.
     GithubLimits {
         credential: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         repositories: Vec<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         workflows: bool,
+        #[serde(default, skip_serializing_if = "github_access::Access::is_full")]
+        access: github_access::Access,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         copy: Option<String>,
     },
@@ -2907,6 +2921,14 @@ pub enum Request {
         born: Option<String>,
         id: String,
     },
+    /// A worker about to start the sandbox a device's signed `Request::New`
+    /// asks for: which GitHub connections it gets in place of those that
+    /// reach more than its repositories. The control plane works it out from
+    /// what was signed, and makes them. Uses up no signature. Replies
+    /// `GithubParts`.
+    CpGithubParts {
+        proof: control::GrantProof,
+    },
     /// A worker reports its sandboxes' grants once, after the upgrade that
     /// brought the grant ledger. Taken only from machines that were in the
     /// fleet when the ledger began, and once each. Replies `Ok`.
@@ -2984,6 +3006,10 @@ pub enum Request {
         schedule: Box<schedule::Schedule>,
         #[serde(default)]
         def: Option<Box<agents::AgentDef>>,
+        /// For one that names no credentials: the parts of GitHub
+        /// connections its sandbox gets in place of the default ones.
+        #[serde(default)]
+        github: github_access::Swap,
     },
     /// The control plane asks a worker how a run it holds is doing. Replies
     /// `RunReport`.
@@ -3332,6 +3358,14 @@ pub enum Response {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         ask: Vec<String>,
     },
+    /// The credentials (vault names) a sandbox gets besides, and those it
+    /// does not get after all (`CpGithubParts`), with a sentence each for
+    /// whoever starts it.
+    GithubParts {
+        add: Vec<String>,
+        drop: Vec<String>,
+        notes: Vec<String>,
+    },
     /// AWS's answer to `CpAwsSign`, as JSON (`dine::aws_proxy::Answered`).
     AwsSigned {
         answer: control::Secret,
@@ -3453,8 +3487,8 @@ pub enum Response {
         url: String,
         expires_secs: u64,
     },
-    /// `DeviceLookup`: what asks to be approved. `folder` and `branch` are
-    /// the terminal's own words; `from` is its address as the sign-in
+    /// `DeviceLookup`: what asks to be approved. `folder`, `branch` and
+    /// `github` are the terminal's own words; `from` is its address as the sign-in
     /// proxy saw it.
     DeviceRequest {
         user_code: String,
@@ -3463,6 +3497,10 @@ pub enum Response {
         /// The agent's first message, which it will be sent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prompt: Option<String>,
+        /// The GitHub repository ("owner/name") the folder is a clone of:
+        /// with credentials, the agent's GitHub access is for this one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        github: Option<String>,
         from: String,
         age_secs: u64,
         expires_secs: u64,

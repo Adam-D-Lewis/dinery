@@ -4,6 +4,7 @@
 
 use super::Daemon;
 use crate::authz::Principal;
+use crate::github_limit::Swap;
 use crate::grants::{Allowance, Ledger, OFFER_MS, Offer};
 use crate::vault::Credential;
 use dine_proto::control::{GrantProof, ImportedGrant, Secret};
@@ -207,6 +208,51 @@ impl Daemon {
         })
     }
 
+    /// What a sandbox that names no credentials may hold: the defaults of
+    /// `who`, with `github` in place of what it replaces. Of the GitHub App
+    /// connections only the one the defaults pick: `default_bound` is wider,
+    /// and a worker could claim one its sandbox was never to get.
+    fn default_allowance(
+        &self,
+        who: &Principal,
+        preset: Option<&str>,
+        github: &Swap,
+    ) -> anyhow::Result<BTreeSet<String>> {
+        let mine = self.vault_of(who)?;
+        let sign_ins = preset
+            .and_then(crate::presets::find)
+            .map(crate::presets::sign_ins)
+            .unwrap_or_default();
+        let picked = crate::policy::default_credentials(&mine, &sign_ins).granted;
+        let is_app = |n: &String| {
+            mine.iter()
+                .any(|c| c.name == *n && crate::github_limit::is_app(c))
+        };
+        let bound = self.default_bound(who, preset)?;
+        Ok(github
+            .apply(
+                bound
+                    .into_iter()
+                    .filter(|n| picked.contains(n) || !is_app(n)),
+            )
+            .into_iter()
+            .collect())
+    }
+
+    /// No GitHub App connection of `who`, but those they set apart, which
+    /// are given as they are.
+    fn no_github_app(&self, who: &Principal) -> anyhow::Result<Swap> {
+        Ok(Swap {
+            drop: self
+                .vault_of(who)?
+                .into_iter()
+                .filter(|c| crate::github_limit::is_app(c) && !crate::github_limit::is_exact(c))
+                .map(|c| c.name)
+                .collect(),
+            ..Swap::default()
+        })
+    }
+
     /// The credential an agent of preset `preset` started by `who` signs
     /// in to its model with (`StartTune::sign_in`).
     fn sign_in_bound(
@@ -247,14 +293,14 @@ impl Daemon {
         out
     }
 
-    /// What a device's signed request lets a sandbox on `machine` hold,
-    /// checked with the signer's own rights; and the signature's nonce.
-    async fn signed_allowance(
+    /// What a device signed for `machine`, and who that is, once they may
+    /// ask it.
+    fn signed_request(
         &self,
         machine: &str,
         signature: &dine_proto::control::Signature,
         request: &str,
-    ) -> Result<(Allowance, String), String> {
+    ) -> Result<(crate::grants::Verified, Principal), String> {
         let v = crate::grants::verify(signature, request, machine, super::now_ms())?;
         if !self.is_client(&v.key) {
             return Err("signed by a key that is no device of the fleet".into());
@@ -263,6 +309,43 @@ impl Daemon {
         if !crate::authz::authorize(&p, &v.request, super::now()) {
             return Err("the signer may not ask that".into());
         }
+        Ok((v, p))
+    }
+
+    /// `Request::CpGithubParts`, on the control plane: for the sandbox
+    /// `machine` is about to start as `proof` was signed.
+    pub(super) async fn cp_github_parts(
+        &self,
+        machine: &str,
+        proof: &GrantProof,
+    ) -> anyhow::Result<Response> {
+        let GrantProof::Signed { signature, request } = proof else {
+            anyhow::bail!("only what a device signed says which repositories");
+        };
+        let (v, p) = self
+            .signed_request(machine, signature, request)
+            .map_err(anyhow::Error::msg)?;
+        self.member_scope(&p, &v.request)
+            .map_err(anyhow::Error::msg)?;
+        let asked = super::github_app::Asked::of(&v.request)
+            .ok_or_else(|| anyhow::anyhow!("that request starts no agent"))?;
+        let swap = self.github_of_new(asked.elsewhere(), &p).await?;
+        Ok(Response::GithubParts {
+            add: swap.add,
+            drop: swap.drop,
+            notes: swap.notes,
+        })
+    }
+
+    /// What a device's signed request lets a sandbox on `machine` hold,
+    /// checked with the signer's own rights; and the signature's nonce.
+    async fn signed_allowance(
+        &self,
+        machine: &str,
+        signature: &dine_proto::control::Signature,
+        request: &str,
+    ) -> Result<(Allowance, String), String> {
+        let (v, p) = self.signed_request(machine, signature, request)?;
         let scope = self.scope_of(&p);
         match &v.request {
             // The sandbox is on `machine`: the control plane has only its
@@ -296,6 +379,20 @@ impl Daemon {
             },
             ..Allowance::default()
         };
+        // The parts of GitHub connections the worker was told of for this
+        // same request (`cp_github_parts`), and not the whole ones.
+        let github = match super::github_app::Asked::of(&v.request) {
+            Some(asked) => match self.github_of_new(asked.elsewhere(), &p).await {
+                Ok(s) => s,
+                // The connection changed since the worker asked: none of it
+                // for this sandbox, and all else that was signed for.
+                Err(e) => {
+                    tracing::warn!("a sandbox on {machine} starts without GitHub: {e:#}");
+                    self.no_github_app(&p).map_err(|e| format!("{e:#}"))?
+                }
+            },
+            None => Default::default(),
+        };
         match v.request {
             Request::New {
                 credentials,
@@ -311,9 +408,12 @@ impl Daemon {
                     None => credentials,
                 };
                 a.credentials = match credentials {
-                    Some(l) => l.into_iter().filter(|c| scope.sees(c)).collect(),
+                    Some(l) => github
+                        .apply(l.into_iter().filter(|c| scope.sees(c)))
+                        .into_iter()
+                        .collect(),
                     None => self
-                        .default_bound(&p, agent.harness.preset_id())
+                        .default_allowance(&p, agent.harness.preset_id(), &github)
                         .map_err(|e| format!("{e:#}"))?,
                 };
                 if tune.sign_in && bare.is_none() {
@@ -355,16 +455,22 @@ impl Daemon {
     }
 
     /// On the control plane, before it has `machine` boot run `run`: the
-    /// run's sandbox there may hold what the run is given, once.
+    /// run's sandbox there may hold what the run is given, once. Returns
+    /// the parts of GitHub connections it gets, for `Request::RunStart`; an
+    /// error is why the run cannot start.
     pub(super) async fn grant_offer(
         &self,
         machine: &str,
         run: &Run,
         s: &Schedule,
         def: Option<&dine_proto::agents::AgentDef>,
-    ) {
+    ) -> anyhow::Result<Swap> {
+        if let (Some(id), None) = (&s.target.agent_def, def) {
+            anyhow::bail!("the custom agent {id} was deleted");
+        }
+        let who = self.run_principal(run, s).map_err(anyhow::Error::msg)?;
+        let github = self.github_of_run(s, &who, true).await?;
         let r = async {
-            let who = self.run_principal(run, s).map_err(anyhow::Error::msg)?;
             let known = self.vault.list()?;
             let t = &s.target;
             let mut a = Allowance {
@@ -373,44 +479,31 @@ impl Daemon {
                 delegate: t.delegate,
                 ..Allowance::default()
             };
-            let mut ids: Vec<String> = Vec::new();
-            match &t.credentials {
-                Some(c) => ids.extend(c.iter().cloned()),
-                None => a
-                    .credentials
-                    .extend(self.default_bound(&who, t.harness.preset_id())?),
-            }
             let mut chrome = t.browser_profiles.clone();
-            if let Some(def) = def
-                && let Ok(l) = crate::agentdef::launch(def, None)
-            {
-                ids.extend(l.credentials);
-                chrome.extend(def.browser_profiles.iter().cloned());
-                a.delegate = a.delegate.max(u8::from(!l.no_delegate));
-            }
-            // Someone it is shared with runs it with their own credentials.
-            if let Ok(own) = self.own_credentials(&s.name, &ids, s.owner.as_deref(), &who, &known) {
-                a.credentials.extend(own);
-            }
-            // What it names, only as its owner's own: to the owner, or to
-            // someone else when the owner lends them.
-            let (lender, lends) = match def {
-                Some(d) if d.builtin => (who.email(), true),
-                Some(d) => (
-                    d.owner.clone(),
-                    d.lend_credentials || self.owns_item(&who, d.owner.as_deref()),
-                ),
-                None => (
-                    s.owner.clone(),
-                    s.lend_credentials || self.owns_item(&who, s.owner.as_deref()),
-                ),
+            // Just what `boot_def_here` or `boot_here` gives it there.
+            let (named, lent) = match def {
+                Some(def) => {
+                    let l = crate::agentdef::launch(def, Some(&t.prompt))
+                        .map_err(anyhow::Error::msg)?;
+                    chrome.extend(def.browser_profiles.iter().cloned());
+                    a.delegate = a.delegate.max(u8::from(!l.no_delegate));
+                    let (mut c, lent) = self.def_credentials(def, l.credentials, &who, &known)?;
+                    if let Some(m) = &l.model {
+                        c.extend(self.model_credential(m, &c, &who)?);
+                    }
+                    (Some(c), lent)
+                }
+                None => self.run_credentials(s, &who, &known)?,
             };
-            if lends {
-                a.credentials.extend(
-                    ids.into_iter()
-                        .filter(|c| self.lendable(lender.as_deref(), c)),
-                );
-            }
+            a.credentials = match named {
+                Some(c) => {
+                    let scope = self.scope_of(&who);
+                    let given = github.apply(c).into_iter();
+                    given.filter(|c| lent.is_some() || scope.sees(c)).collect()
+                }
+                None if t.bare.is_some() => github.add.iter().cloned().collect(),
+                None => self.default_allowance(&who, t.harness.preset_id(), &github)?,
+            };
             a.chrome = self.chrome_ids(&chrome, &who).await;
             let now = super::now_ms();
             self.ledger_edit(|l| {
@@ -422,11 +515,28 @@ impl Daemon {
                         until_ms: now + OFFER_MS,
                     },
                 );
-            })
+            })?;
+            anyhow::Ok(())
         }
         .await;
         if let Err(e) = r {
             tracing::warn!("opening the grants of run {}: {e:#}", run.id);
+        }
+        Ok(github)
+    }
+
+    /// The credential an agent of `who` on `model` gets for its provider
+    /// besides `chosen`, as `new_workspace` adds it.
+    fn model_credential(
+        &self,
+        model: &str,
+        chosen: &[String],
+        who: &Principal,
+    ) -> anyhow::Result<Option<String>> {
+        let cat = crate::models::catalogue(self.machine_settings().pi_models.as_deref(), &[]);
+        match crate::models::find(&cat, model) {
+            Some(p) => crate::models::credential_for(p, model, chosen, &self.vault_of(who)?),
+            None => Ok(None),
         }
     }
 
@@ -590,9 +700,13 @@ impl Daemon {
             }
             (out, asks)
         })?;
-        // A sandbox about to boot gets cloud tokens that last.
+        // A sandbox about to boot gets tokens that last. One that starts now
+        // may be the first to hold a connection in a while.
         if !granted.is_empty() {
             self.mint_clouds(Some(&granted)).await;
+            if !opened.is_empty() {
+                self.refresh_oauth(Some(&granted)).await;
+            }
         }
         let out: Vec<Credential> = self
             .vault

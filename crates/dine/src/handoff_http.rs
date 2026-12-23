@@ -298,6 +298,7 @@ pub async fn serve(
                     folder: field(&f, "folder").unwrap_or("").to_owned(),
                     branch: field(&f, "branch").unwrap_or("").to_owned(),
                     prompt: field(&f, "prompt").map(str::to_owned),
+                    github: field(&f, "origin").and_then(crate::projects::github_origin),
                 };
                 match d.device_start(&ask, from) {
                     Err(e) => oauth_error(429, "slow_down", &format!("{e:#}")),

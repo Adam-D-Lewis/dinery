@@ -279,11 +279,12 @@ impl Daemon {
                     s.target.prompt = pr.clone();
                 }
                 s.files = files.clone();
-                self.grant_offer(&target, &stub, &s, Some(&def)).await;
+                let github = self.grant_offer(&target, &stub, &s, Some(&def)).await?;
                 let req = Request::RunStart {
                     run: Box::new(stub),
                     schedule: Box::new(s),
                     def: Some(Box::new(def.clone())),
+                    github,
                 };
                 match self.ask_peer_ok(&m, &req).await? {
                     Response::Created { agent, notes } => (agent, notes),
@@ -319,6 +320,32 @@ impl Daemon {
         Ok(Response::Created { agent, notes })
     }
 
+    /// The credentials `def`, which names `ids`, starts with for `p`, by
+    /// vault name, and who lends them. Someone it is shared with starts it
+    /// with their own, unless its owner lends its own.
+    pub(super) fn def_credentials(
+        &self,
+        def: &AgentDef,
+        ids: Vec<String>,
+        p: &Principal,
+        known: &[crate::vault::Credential],
+    ) -> anyhow::Result<(Vec<String>, Option<super::lifecycle::Lent>)> {
+        let owner = def.owner.as_deref();
+        Ok(match def.builtin || self.owns_def(p, def) {
+            true => (ids, None),
+            false if def.lend_credentials => (
+                self.lent(owner, &ids)?,
+                Some(super::lifecycle::Lent {
+                    owner: def.owner.clone(),
+                }),
+            ),
+            false => (
+                self.own_credentials(&def.name, &ids, owner, p, known)?,
+                None,
+            ),
+        })
+    }
+
     /// A new sandbox for `def` on this machine, as `agentdef::launch` says.
     pub(super) async fn start_def(
         self: &Arc<Self>,
@@ -330,21 +357,7 @@ impl Daemon {
     ) -> anyhow::Result<(AgentId, Vec<String>)> {
         let l = crate::agentdef::launch(def, prompt).map_err(anyhow::Error::msg)?;
         let known = self.known_credentials().await?;
-        // Someone it is shared with starts it with their own credentials,
-        // unless its owner lends its own.
-        let (credentials, lent) = match def.builtin || self.owns_def(p, def) {
-            true => (l.credentials, None),
-            false if def.lend_credentials => (
-                self.lent(def.owner.as_deref(), &l.credentials)?,
-                Some(super::lifecycle::Lent {
-                    owner: def.owner.clone(),
-                }),
-            ),
-            false => (
-                self.own_credentials(&def.name, &l.credentials, def.owner.as_deref(), p, &known)?,
-                None,
-            ),
-        };
+        let (credentials, lent) = self.def_credentials(def, l.credentials, p, &known)?;
         let chrome = self.chrome_choose_all(&def.browser_profiles, p).await?;
         self.new_workspace(
             l.projects,
@@ -401,6 +414,7 @@ impl Daemon {
                 delegate: 0,
                 browser_profiles: vec![],
                 bare: def.bare,
+                github: None,
             },
             when: When::At { at: 0 },
             tz: "UTC".into(),

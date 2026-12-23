@@ -391,6 +391,7 @@ async fn a_bare_schedules_runs_are_bare() {
             delegate: 0,
             browser_profiles: vec![],
             bare: Some(dine_proto::bare::Bare::default()),
+            github: None,
         },
         when: When::Cron {
             expr: "0 8 * * *".into(),

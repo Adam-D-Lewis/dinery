@@ -337,6 +337,7 @@ pub fn authorize(p: &Principal, r: &Request, now: u64) -> bool {
             | CpCredentials { .. }
             | CpApprovalAsk { .. }
             | CpApprovalGet { .. }
+            | CpGithubParts { .. }
             | CpGrantImport { .. }
             | CpAwsSign { .. }
             | CpChromeProfileGet { .. }
@@ -384,6 +385,7 @@ pub fn authorize(p: &Principal, r: &Request, now: u64) -> bool {
             | CpCredentials { .. }
             | CpApprovalAsk { .. }
             | CpApprovalGet { .. }
+            | CpGithubParts { .. }
             | CpGrantImport { .. }
             | CpAwsSign { .. }
             | CpChromeProfileGet { .. }

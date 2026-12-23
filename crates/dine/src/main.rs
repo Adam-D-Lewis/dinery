@@ -132,6 +132,8 @@ enum Cmd {
         #[arg(long)]
         no_creds: bool,
         #[command(flatten)]
+        github: cli_connect::GithubArgs,
+        #[command(flatten)]
         net: cli_policy::NetArgs,
         #[command(flatten)]
         delegate: cli_policy::DelegateArgs,
@@ -288,6 +290,8 @@ enum Cmd {
         credentials: Vec<String>,
         #[arg(long)]
         no_creds: bool,
+        #[command(flatten)]
+        github: cli_connect::GithubArgs,
         /// Send it without asking (it lists what goes first).
         #[arg(long, short)]
         yes: bool,
@@ -1089,6 +1093,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             no_attach,
             credentials,
             no_creds,
+            github,
             net,
             delegate,
             browser_profiles,
@@ -1115,6 +1120,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 resume: None,
                 sign_in: false,
                 place: dine::remote::place(),
+                github: cli_connect::github_ask(&paths, github.ask()).await?,
             };
             if tune.place == dine_proto::Place::Sprite {
                 eprintln!(
@@ -1316,6 +1322,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             no_attach,
             credentials,
             no_creds,
+            github,
             yes,
         } => {
             let credentials = match (no_creds, credentials.is_empty()) {
@@ -1331,7 +1338,16 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 true => cli_handoff::Session::None,
                 false => session.map_or(cli_handoff::Session::Newest, cli_handoff::Session::Id),
             };
-            let id = cli_handoff::handoff(&paths, &dir, session, prompt, credentials, yes).await?;
+            let id = cli_handoff::handoff(
+                &paths,
+                &dir,
+                session,
+                prompt,
+                credentials,
+                cli_connect::github_ask(&paths, github.ask()).await?,
+                yes,
+            )
+            .await?;
             if no_attach {
                 println!("{id}");
                 return Ok(ExitCode::SUCCESS);

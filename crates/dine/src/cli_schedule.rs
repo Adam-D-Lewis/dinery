@@ -40,7 +40,7 @@ pub struct AddArgs {
     prompt: Option<String>,
     /// Start a custom agent (`dine agents ls`) with exactly its settings;
     /// then only the prompt, times, name and --keep are the schedule's.
-    #[arg(long, conflicts_with_all = ["agent", "repo", "credentials", "no_creds", "cpus", "memory", "machine"])]
+    #[arg(long, conflicts_with_all = ["agent", "repo", "credentials", "no_creds", "cpus", "memory", "machine", "github", "github_repo", "github_all_repos"])]
     custom: Option<String>,
     /// Once, at a local time like "2026-11-24 09:00".
     #[arg(long, conflicts_with = "cron", required_unless_present = "cron")]
@@ -72,6 +72,8 @@ pub struct AddArgs {
     /// Give each run's sandbox no credentials.
     #[arg(long)]
     no_creds: bool,
+    #[command(flatten)]
+    github: crate::cli_connect::GithubArgs,
     #[command(flatten)]
     delegate: crate::cli_policy::DelegateArgs,
     #[command(flatten)]
@@ -136,6 +138,7 @@ impl AddArgs {
             delegate: self.delegate.level(),
             browser_profiles: self.browser_profiles.clone(),
             bare: self.bare.bare(),
+            github: self.github.ask(),
         })
     }
 }
@@ -144,6 +147,7 @@ pub async fn run(paths: &Paths, cmd: ScheduleCmd) -> anyhow::Result<()> {
     match cmd {
         ScheduleCmd::Add(a) => {
             let mut target = a.target()?;
+            target.github = crate::cli_connect::github_ask(paths, target.github).await?;
             let AddArgs {
                 at,
                 cron,
@@ -405,6 +409,7 @@ mod tests {
                 delegate: 0,
                 browser_profiles: vec![],
                 bare: None,
+                github: None,
             }
         );
     }
@@ -420,6 +425,26 @@ mod tests {
         assert_eq!(level(&[]), Ok(0));
         assert_eq!(level(&["--allow-delegate"]), Ok(1));
         assert_eq!(level(&["--allow-grandchildren"]), Ok(2));
+    }
+
+    #[test]
+    fn add_takes_what_runs_may_do_on_github_as_new_does() {
+        let github = |flags: &[&str]| {
+            let mut args = vec!["--agent", "c", "--cron", "* * * * *"];
+            args.extend(flags);
+            args.push("p");
+            add(&args).map(|t| t.github)
+        };
+        assert_eq!(github(&[]), Ok(None));
+        assert_eq!(github(&["--cred", "github"]), Ok(None));
+        let read = github(&["--github", "read", "--github-repo", "example/lib"]);
+        let read = read.unwrap().unwrap();
+        assert_eq!(read.access, dine_proto::github_access::Access::Read);
+        assert_eq!(read.repos, ["example/lib"]);
+        assert!(github(&["--github-all-repos"]).unwrap().unwrap().all_repos);
+        assert!(github(&["--github", "read", "--no-creds"]).is_err());
+        // A custom agent brings its own.
+        assert!(add(&["--custom", "x", "--cron", "* * * * *", "--github", "read"]).is_err());
     }
 
     #[test]

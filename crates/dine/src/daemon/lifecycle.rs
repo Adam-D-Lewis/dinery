@@ -114,6 +114,9 @@ pub(super) struct Extras {
     pub place: dine_proto::Place,
     /// Its owner's orchestrator (`Request::ChatStart`).
     pub orchestrator: bool,
+    /// The GitHub connections it gets in place of others
+    /// (`github_for_new`).
+    pub github: crate::github_limit::Swap,
 }
 
 /// A sandbox an agent starts: its parent, and what the parent holds, which
@@ -185,6 +188,7 @@ impl Daemon {
             sign_in,
             place,
             orchestrator,
+            github,
         } = extras;
         let parent = child.as_ref().map(|c| c.parent.clone());
         let reads_untrusted = untrusted || child.as_ref().is_some_and(|c| c.limits.untrusted);
@@ -287,7 +291,8 @@ impl Daemon {
             .map(crate::presets::sign_ins)
             .unwrap_or_default();
         let mut credentials = match credentials {
-            Some(mut chosen) => {
+            Some(chosen) => {
+                let mut chosen = github.apply(chosen);
                 if let Some(c) = chosen.iter().find(|c| lent.is_none() && !scope.sees(c)) {
                     anyhow::bail!("no credential named {c}");
                 }
@@ -302,11 +307,20 @@ impl Daemon {
                 chosen
             }
             None => {
-                let d = backend.default_credentials(&mine, &sign_ins);
+                let on: Vec<_> = mine
+                    .iter()
+                    .filter(|c| !github.drop.contains(&c.name))
+                    .cloned()
+                    .collect();
+                let d = backend.default_credentials(&on, &sign_ins);
                 notes = d.notes;
-                d.granted
+                github.apply(d.granted)
             }
         };
+        notes.extend(github.notes);
+        if let Some(c) = &child {
+            credentials = crate::github_limit::hand_down(&mine, &c.limits.credentials, credentials);
+        }
         // An agent's child holds no more than the agent.
         let limits = child
             .as_ref()

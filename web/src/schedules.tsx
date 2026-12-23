@@ -19,6 +19,8 @@ import { formOf, netLabel, networkOf } from "./network";
 import { bareOf, isBare, NO_NETWORK, type Profile } from "./bare";
 import { BareBadge, BARE_NO_DELEGATE, ProfileField } from "./bare-view";
 import { Disclosure } from "./disclosure";
+import { githubAsk, githubConns, githubForm, githubGiven, githubProblem } from "./github-access";
+import { GithubAccessField } from "./github-access-field";
 import { Button, Icon, toast } from "./ui";
 import { DateTimeField, TimeField } from "./time-picker";
 import { goTo, Link } from "./link";
@@ -27,7 +29,7 @@ import type { View } from "./view";
 import { storeOf, type Data, type Store } from "./schedules-store";
 import { describe, fromCron, toCron, type Recurrence } from "./recurrence";
 import { RunHistory, RunStrip, type Sandbox } from "./run-strip-view";
-import { agentName, lastResult, ownerZone, runsOf, sandboxTarget, scheduleSummary, showTime, targetLine, unixToZoned, whenLabel, zonedToUnix, type Keep, type Run, type Schedule, type Target } from "./schedules-view";
+import { agentName, lastResult, ownerZone, runsOf, sandboxTarget, savedAccess, scheduleSummary, showTime, targetLine, unixToZoned, whenLabel, zonedToUnix, type Keep, type Run, type Schedule, type Target } from "./schedules-view";
 import { passedLine } from "./run-strip";
 import { repoName } from "./repos";
 import { AccessField, AgentField, MachineField, PromptField, ReachNote, repoLookup, useAccess, useMachineChoice, useMachineReach, usePresets, useRepoList } from "./agent-fields";
@@ -509,6 +511,11 @@ function Editor({ dine, initial, startDef, zone, onSave }: { dine: Dine; initial
 	const [notify, setNotify] = useState(!!t?.bare?.notify);
 	const bare = profile === "bare";
 	const access = useAccess(dine, runner, preset, presets, t ? t.credentials : f?.credentials, profile);
+	// The GitHub connections it gets for its own repositories, unless chosen otherwise here.
+	const [github, setGithub] = useState(() => githubForm(t?.github));
+	const conns = githubConns(access.picked);
+	const urls = [...chosen, ...draft.split(/\s+/)].filter(Boolean);
+	const given = githubGiven(github, conns, urls);
 	const net = useNetworkChoice(dine, runner, t?.network ?? f?.network ?? null);
 	// A bare schedule's runs reach nothing until a network is picked here.
 	const netForm = bare && net.isDefault ? formOf(NO_NETWORK) : net.form;
@@ -554,8 +561,10 @@ function Editor({ dine, initial, startDef, zone, onSave }: { dine: Dine; initial
 			return;
 		}
 		if (presets === null) return setErr("Wait for the machine to list its agents.");
-		const credentials = access.creds === null ? null : access.picked.map((c) => c.id || c.name);
-		const target = sandboxTarget({ preset, command, chosen, draft, credentials, machine, memory, keep, network: net.isDefault ? null : net.network, delegate, browser, bare: bareOf(profile, notify) }, prompt);
+		const problem = githubProblem(github, given);
+		if (problem) return setErr(problem);
+		const saved = savedAccess({ was: t, listed: access.creds !== null, touched: access.touched(), bare, picked: access.picked.map((c) => c.id || c.name), conns: conns.length > 0, github: githubAsk(github, given) });
+		const target = sandboxTarget({ preset, command, chosen, draft, ...saved, machine, memory, keep, network: net.isDefault ? null : net.network, delegate, browser, bare: bareOf(profile, notify) }, prompt);
 		if (typeof target === "string") return setErr(target);
 		const owner = target.machine ?? runner?.machine.id ?? initial?.machine;
 		if (!owner) return setErr("No machine is online to start it.");
@@ -643,6 +652,8 @@ function Editor({ dine, initial, startDef, zone, onSave }: { dine: Dine; initial
 					<ProfileField profile={profile} notify={notify} onProfile={setProfile} onNotify={setNotify} disabled={saving} open={bare} />
 					<MachineField dine={dine} value={machine} onChange={setMachine} summary={machineLine} any={{ hint: `Started by ${machineName}, which picks the machine with the most free memory at the time.` }} />
 					<AccessField dine={dine} m={runner} access={access} preset={preset} hint={machine === "any" ? "Only a machine that reaches these credentials runs it." : undefined} />
+					{conns.length === 0 && t?.github && t.credentials === null && !access.touched() && !bare && <small class="hint">Runs also get GitHub for the schedule's repositories, as was asked for when it was added. Switch a GitHub connection on under Access to choose here.</small>}
+					{conns.length > 0 && <GithubAccessField form={github} onChange={setGithub} conns={conns} urls={urls} />}
 					<ReachNote dine={dine} problem={reachFor(access.picked, machine, fleet)} onPick={setMachine} />
 					<Disclosure section="network" title="Network" icon={<Icon.network size={14} />} summary={{ text: netLabel(networkOf(netForm)), attention: null }}>
 						<NetworkField

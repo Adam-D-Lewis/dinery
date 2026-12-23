@@ -277,6 +277,7 @@ fn every_request() -> Vec<Request> {
                     delegate: 0,
                     browser_profiles: vec![],
                     bare: None,
+                    github: None,
                 },
                 when: dine_proto::schedule::When::At { at: 1 },
                 tz: "UTC".into(),

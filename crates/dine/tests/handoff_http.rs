@@ -85,13 +85,15 @@ struct Line {
 }
 
 fn start_line(w: &World, clone: &Path, home: &Path, args: &str, env: &[(&str, &str)]) -> Line {
+    start_line_by(w, clone, home, &format!("sh -s -- {args}"), env)
+}
+
+/// The same, the script given to `run`.
+fn start_line_by(w: &World, clone: &Path, home: &Path, run: &str, env: &[(&str, &str)]) -> Line {
     let addr = w.d.lan_addr();
     let bin = proxy_curl(&w.msb.join("laptop"));
     let mut child = Command::new("sh")
-        .args([
-            "-c",
-            &format!("curl -fsSL 'http://{addr}/handoff' | sh -s -- {args}"),
-        ])
+        .args(["-c", &format!("curl -fsSL 'http://{addr}/handoff' | {run}")])
         .current_dir(clone)
         .env("PATH", path_with(&bin))
         .env("HOME", home)
@@ -122,6 +124,10 @@ fn start_line(w: &World, clone: &Path, home: &Path, args: &str, env: &[(&str, &s
 }
 
 async fn decide(w: &World, code: &str, approve: bool) {
+    decide_with(w, code, approve, false).await;
+}
+
+async fn decide_with(w: &World, code: &str, approve: bool, credentials: bool) {
     let r = request_with(
         w.d.lan_addr(),
         None,
@@ -129,7 +135,7 @@ async fn decide(w: &World, code: &str, approve: bool) {
             user_code: code.to_owned(),
             approve,
             machine: None,
-            credentials: false,
+            credentials,
         },
     )
     .await;
@@ -258,6 +264,61 @@ async fn an_agent_approved_without_credentials_is_signed_in_to_its_model() {
     assert!(rules.contains("E\tCLAUDE_CODE_OAUTH_TOKEN\t"), "{rules}");
     assert!(!rules.contains("GH_TOKEN"), "{rules}");
     assert!(!rules.contains("secret-value"), "{rules}");
+}
+
+/// The person approving sees which repository the agent's GitHub access is
+/// for, and it is for that one, whatever the upload says after approval.
+// The script's git and curl run while GitHub's stand-in answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn github_access_is_for_the_repository_approved_not_one_named_later() {
+    let (api, _seen) = crate::github_app_daemon::fake_github().await;
+    let w = World::start_activated_with(vec![
+        ("DINE_APP_URL".into(), "http://@LAN@/".into()),
+        ("DINE_GITHUB_API".into(), api),
+    ]);
+    let whole = crate::github_app_daemon::installed(&w.d).await;
+    let r =
+        w.d.request(Request::CredDefault {
+            name: whole,
+            on: true,
+        })
+        .await;
+    assert_eq!(r, Response::Ok);
+    let root = w.msb.join("laptop");
+    let clone = root.join("shop");
+    std::fs::create_dir_all(&clone).unwrap();
+    git(&clone, &["init", "-q", "-b", "main"]);
+    std::fs::write(clone.join("README.md"), "# shop\n").unwrap();
+    git(&clone, &["add", "-A"]);
+    git(&clone, &["commit", "-q", "-m", "first"]);
+    let origin = "git@github.com:octo-org/web.git";
+    git(&clone, &["remote", "add", "origin", origin]);
+
+    let forged = "sed 's#word origin \"$origin\"#word origin https://github.com/octo-org/api#' | sh -s -- --no-session --yes --full";
+    let line = start_line_by(&w, &clone, &root.join("home"), forged, &[]);
+    let r = request_with(
+        w.d.lan_addr(),
+        None,
+        Request::DeviceLookup {
+            user_code: line.code.clone(),
+        },
+    )
+    .await;
+    let Response::DeviceRequest { github, .. } = r else {
+        panic!("{r:?}")
+    };
+    assert_eq!(github.as_deref(), Some("octo-org/web"));
+    decide_with(&w, &line.code.clone(), true, true).await;
+    let (ok, said, told) = end(line).await;
+    assert!(ok, "{said}\n{told}\n{}", w.d.log());
+    let agent = agent_in(&w, &said);
+    w.wait_running(&agent).await;
+    // The upload did name the other one.
+    let project = w.guest(&agent).join("workspace/shop");
+    let origin = git(&project, &["remote", "get-url", "origin"]);
+    assert_eq!(origin.trim(), "https://github.com/octo-org/api");
+    let (ws, _) = w.d.agent(&agent).await;
+    assert_eq!(ws.policy.credentials, ["github-octo-org-web-full"]);
 }
 
 /// A sandbox that fails to start fails the line, with the reason: the

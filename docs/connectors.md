@@ -92,17 +92,49 @@ Each connection shows when its token was last renewed and when it next is. When 
 
 **What you should see:** a connection named `github-<account>-app`. Grant it like any credential; the sandbox gets `GH_TOKEN` with a placeholder. dinery mints a new hour-long token from the app's key before each one ends, so you never sign in again. Uninstall the app on GitHub to remove its access there.
 
+**Each agent reaches only its own repositories.** An agent given this connection gets a token limited to the repositories it starts on, whatever else the app is installed on. GitHub enforces the limit. So install the app once on every repository you may want agents in, and switch the connection on for new agents (`dine cred default github-<account>-app on`):
+
+```sh
+dine new https://github.com/octo-org/website --agent claude "fix the login test"    # octo-org/website only
+```
+
+Choose more or less when you start it, or under **GitHub access** in New agent:
+
+| Flag | What the agent may do |
+| --- | --- |
+| `--github full` | All the connection may do (see below). The default. |
+| `--github read` | Read all of that, change nothing. |
+| `--github contents=write,issues=read` | Only what you list, from `contents`, `pull_requests`, `issues` (read or write), `actions`, `checks` (read) and `workflows` (write). More than the connection may do is refused. |
+| `--github-repo octo-org/api` | Another repository as well. Repeat for more. |
+| `--github-all-repos` | Every repository the connection reaches. |
+
+Any of these also gives the agent GitHub when the connection is not on for new agents. For each such limit dinery makes a connection of its own, named after its repositories (`github-octo-org-website-full`), and agents with the same limit share it. It never reaches more than the connection it is a part of: limit that one and its parts follow at once, remove it and they go too (not while an agent holds one). A part no agent holds is not renewed, and is removed after a week. An agent that starts another ([delegation.md](delegation.md)) gives it no more of GitHub than it has itself.
+
+What to know:
+
+- An agent that starts on no repository gets the connection whole, if it is on or you name it: there is nothing to limit it to. dinery says so when it starts.
+- An agent that starts only on someone else's repositories, or on ones the app is not installed on, starts without a connection that is merely on for new agents, and says so. If you named the connection, it does not start: add `--github-repo` or `--github-all-repos` to say what it may use.
+- Other private repositories the work needs, such as a submodule or a private dependency, need `--github-repo`.
+- A schedule's runs are limited to its repositories like any new agent, also when it names the connection. `dine schedule add` takes the same flags, and a schedule's form has the same **GitHub access**. A run that cannot have GitHub starts without it and says so in its details; one whose schedule asks for more than there is fails with the reason.
+- Work you send with `dine handoff` is limited to the repository the clone's `origin` names; it takes the same flags. When you approve a terminal in the app, it shows that repository.
+- Custom agents (workflows) that name credentials get exactly those. To limit one, make a connection with `dine connect github limit ... --as` (below) and name that. `dine cred grant` also gives a running sandbox the connection as it is.
+- Two connections on one account that are both on for new agents: an agent gets one, the first unless only the other reaches its repositories. Name both with `--cred` for both.
+- A sandbox with repositories of two accounts holds a token for each, but `git` and `gh` use the first; the other is in its own `GH_TOKEN_...` variable.
+- A personal access token stored as `github` is not limited: it reaches whatever it was made for.
+- Update workers along with the control plane. A worker older than this gets no GitHub App connection for a new agent until it is updated.
+
 **What its tokens can do.** Each token dinery mints asks GitHub for less than the app holds: contents, pull requests and issues (write), actions and checks (read), and no workflow files. An agent can clone, push branches, open and merge pull requests, comment, and read CI results with `git` and `gh`. GitHub refuses a push that changes a file under `.github/workflows/`, whoever wrote the change: a branch that merges in or rebases onto a `main` whose workflows changed cannot be pushed with it either. Update such a branch on GitHub (**Update branch** on the pull request), or use a connection that may change workflows.
 
-Limit a connection further, or let it change workflow files, from the terminal. Each run sets every limit (no `--repo`: every repository the app is installed on; no `--workflows`: no workflow files), mints a token with the new limits at once and revokes the old one:
+Limit a connection further, or let it change workflow files, from the terminal. Each run sets every limit (no `--repo`: every repository the app is installed on; no `--workflows`: no workflow files; no `--access`: `full`), mints a token with the new limits at once and revokes the old one:
 
 ```sh
 dine connect github limit github-octo-org-app --repo octo-org/website          # only that repository
 dine connect github limit github-octo-org-app                                  # every repository again
 dine connect github limit github-octo-org-app --repo octo-org/website --workflows --as "Website CI"
+dine connect github limit github-octo-org-app --repo octo-org/website --access read --as "Website, reading"
 ```
 
-`--as` keeps the connection as it is and makes a second one on the same installation with the limits given (not the first one's), so only the sandboxes you grant it can change workflows. Installing the app again keeps a connection's limits and never changes a second one. Removing a connection revokes its token. If GitHub refuses a connection's limits (a repository was renamed or removed from the installation), the connection asks to be fixed with `dine connect github limit`. An installation whose permissions you reduced on GitHub gets tokens with what it still holds.
+`--as` keeps the connection as it is and makes a second one on the same installation with the limits given (not the first one's), so only the sandboxes you grant it can change workflows. One made for chosen repositories is given to agents as it is. `--access` takes what `dine new --github` does. Installing the app again keeps a connection's limits and never changes a second one. Removing a connection revokes its token. If GitHub refuses a connection's limits (a repository was renamed or removed from the installation), the connection asks to be fixed with `dine connect github limit`. An installation whose permissions you reduced on GitHub gets tokens with what it still holds.
 
 The app itself keeps workflows (write), so that a connection can be allowed them. If no connection of yours needs workflow files, remove the permission from the app on GitHub (the app's settings, **Permissions & events**); `--workflows` then fails. A dinery older than this one ignores the limits and mints tokens for every repository and permission again: do not move the control plane to an older build while connections are limited.
 

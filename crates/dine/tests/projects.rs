@@ -1,4 +1,6 @@
-use dine::projects::{ProjectError, clone_argv, github_repo, project_name, valid_branch};
+use dine::projects::{
+    ProjectError, clone_argv, github_origin, github_repo, project_name, valid_branch,
+};
 
 #[test]
 fn names_come_from_the_last_url_segment() {
@@ -89,6 +91,53 @@ fn a_project_cloned_from_github_names_its_repository() {
     assert_eq!(github_repo("https://gitlab.example.com/acme/widget"), None);
     assert_eq!(github_repo("https://github.com/acme"), None);
     assert_eq!(github_repo("https://github.com/acme/widget/tree/x"), None);
+    for same in [
+        "https://GitHub.com/acme/widget",
+        "https://www.github.com/acme/widget",
+        "https://github.com:443/acme/widget.git/",
+        "https://github.com//acme/widget",
+    ] {
+        assert_eq!(github_repo(same).as_deref(), Some("acme/widget"), "{same}");
+    }
+    for not in [
+        "http://github.com/acme/widget",
+        "https://github.com:8443/acme/widget",
+        "https://github.com.evil.example/acme/widget",
+        "https://github.com@evil.example/acme/widget",
+        "https://me@github.com/acme/widget",
+        "https://github.com/acme/..",
+        "https://github.com/acme/wid%67et",
+    ] {
+        assert_eq!(github_repo(not), None, "{not}");
+    }
+}
+
+#[test]
+fn a_clones_origin_names_its_github_repository_without_whose_token_it_is() {
+    for o in [
+        "https://github.com/acme/widget.git",
+        "https://me:ghp_secret@github.com/acme/widget",
+        "git@github.com:acme/widget.git",
+        "github.com:acme/widget",
+        "ssh://git@github.com/acme/widget.git",
+        "ssh://git@github.com:22/acme/widget",
+        "ssh://git@ssh.github.com:443/acme/widget.git",
+    ] {
+        assert_eq!(github_origin(o).as_deref(), Some("acme/widget"), "{o}");
+    }
+    for o in [
+        "",
+        "/srv/git/widget.git",
+        "../widget",
+        "file:///srv/widget.git",
+        "http://github.com/acme/widget",
+        "git@gitlab.com:acme/widget.git",
+        "git@github.com.evil.example:acme/widget",
+        "https://github.com:x@evil.example/acme/widget",
+        "git@github-work:acme/widget.git",
+    ] {
+        assert_eq!(github_origin(o), None, "{o}");
+    }
 }
 
 fn git(dir: &std::path::Path, args: &[&str]) -> String {

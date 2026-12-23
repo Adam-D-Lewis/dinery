@@ -1082,6 +1082,7 @@ async fn a_workflow_and_a_schedule_start_chrome_on_the_profile_they_name() {
             delegate: 0,
             browser_profiles: vec!["Work".into()],
             bare: None,
+            github: None,
         },
         when: dine_proto::schedule::When::Cron {
             expr: "0 8 * * *".into(),

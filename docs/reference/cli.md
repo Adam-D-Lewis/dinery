@@ -99,6 +99,9 @@ dine new https://github.com/octocat/Hello-World --agent claude "explain this rep
 | `--no-attach` | Print the agent id and return instead of opening the terminal. |
 | `--cred NAME` | Give the sandbox only this stored credential (a placeholder, never the value). Repeat for more. Without it, the credentials switched on with `dine cred default NAME on` are given. |
 | `--no-creds` | Give the sandbox no credentials. |
+| `--github ACCESS` | Give it GitHub through the fleet's GitHub App, in the repositories it starts on: `full`, `read`, or a list like `contents=write,issues=read`. Without it, a GitHub App connection it gets is limited to those repositories, with all the connection may do. [connectors.md](../connectors.md#github) |
+| `--github-repo OWNER/NAME` | Another repository it may use as well. Repeat for more. |
+| `--github-all-repos` | Every repository the connection reaches, not only its own. |
 | `--net open\|dev\|only\|none` | Which hosts it can reach: the public internet, only common dev hosts (package registries, GitHub, model APIs), only the `--allow` hosts, or nothing. Default: your `dine net default`, else `open`. |
 | `--allow HOST` | A host it may reach: a name, `*.suffix`, IP or CIDR (an address on your network, like `10.0.0.20`). Repeat for more. |
 | `--deny HOST` | A host to block on the open internet. Repeat for more. |
@@ -154,7 +157,7 @@ dine new https://github.com/octocat/Hello-World --agent claude "explain this rep
 
 `dine pull` flags: `--into DIR` (a clone of the project, or a new folder), `--stash` (set uncommitted changes aside first), `--no-session` (the code only), `--trust-config` (also take files that run commands by themselves: any file or folder whose name starts with `.`, and `CLAUDE.md`, `AGENTS.md`, `opencode.json` and the other names [work-handoff.md](../work-handoff.md) lists), `--save FILE` (save the pack instead of running it; `sh FILE` runs it).
 
-`dine handoff` flags: `--dir DIR` (the clone; default the one you are in), `--session ID`, `--no-session`, `--no-attach`, `--cred NAME`, `--no-creds`, `--yes` / `-y` (send without asking).
+`dine handoff` flags: `--dir DIR` (the clone; default the one you are in), `--session ID`, `--no-session`, `--no-attach`, `--cred NAME`, `--no-creds`, `--github ACCESS`, `--github-repo OWNER/NAME` and `--github-all-repos` (as in [`dine new`](#dine-new); its own repository is the one `origin` names), `--yes` / `-y` (send without asking).
 
 [work-handoff.md](../work-handoff.md) explains what a pack holds and what to check before you resume.
 
@@ -206,6 +209,7 @@ dine cred add github < token.txt
 | Command | What it does |
 | --- | --- |
 | `dine connect PROVIDER` | Connect an API token service (`cloudflare`, or one you added) with a token read from stdin. Flags: `--label NAME`, `--tag TAG` (repeat), `--scope S` (for a service whose tokens come in several kinds). |
+| `dine connect github limit CRED` | Set what a GitHub App connection reaches: `--repo OWNER/NAME` (repeat; none: every repository), `--access full\|read\|contents=write,...`, `--workflows` (it may change workflow files). `--as NAME` makes a second connection with these limits instead. `dine new` makes the one an agent needs by itself. |
 | `dine connect client add PROVIDER --client-id ID --redirect-uri URL` | Add an OAuth client (such as `google`) accounts connect through. The secret is read from stdin. `--label NAME` names it. |
 | `dine connect client ls [PROVIDER]` | List OAuth clients and the accounts connected through each. |
 | `dine connect client rm PROVIDER CLIENT` | Remove an OAuth client no connection uses. |

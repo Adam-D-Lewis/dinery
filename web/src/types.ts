@@ -334,7 +334,7 @@ export interface MachineInfo {
 export type ProjectSource = { kind: "git"; url: string; branch?: string } | { kind: "empty"; name: string };
 
 export type Request =
-	| { op: "new"; projects: ProjectSource[]; agent: { harness: Harness; prompt: string | null }; credentials?: string[]; files?: Attachment[]; network?: Network; delegate?: number; browser_profiles?: string[]; bare?: Bare; model?: string; instructions?: string; size?: { cpus: number | null; memory_mib: number | null } }
+	| { op: "new"; projects: ProjectSource[]; agent: { harness: Harness; prompt: string | null }; credentials?: string[]; files?: Attachment[]; network?: Network; delegate?: number; browser_profiles?: string[]; bare?: Bare; model?: string; instructions?: string; size?: { cpus: number | null; memory_mib: number | null }; github?: GithubAsk }
 	| { op: "chrome_profile_list" }
 	| { op: "chrome_profile_import"; name: string; archive: string }
 	| { op: "chrome_profile_set"; profile: string; rename?: string; read_only?: boolean }
@@ -553,7 +553,7 @@ export type Response =
 	| { result: "pairing"; pairing: PairingInfo }
 	| { result: "pair_invited"; token: string; expires_secs: number }
 	| { result: "pair_invite_status"; pairing?: PairingInfo }
-	| { result: "device_request"; user_code: string; folder: string; branch: string; prompt?: string; from: string; age_secs: number; expires_secs: number }
+	| { result: "device_request"; user_code: string; folder: string; branch: string; prompt?: string; github?: string; from: string; age_secs: number; expires_secs: number }
 	| { result: "profile"; profile: Profile; /** The largest file this dined takes, in bytes. Absent from a dined before it said. */ max_file?: number }
 	| { result: "me"; email: string | null; role: Role }
 	| { result: "avatar"; login: string | null; image: string | null; source?: "sign_in" | "github" | null }
@@ -1066,6 +1066,30 @@ export interface ConnectionInfo {
 	zones?: Reached[];
 	/** When the token stops working, Unix seconds. */
 	expires?: number;
+	/** For a GitHub App connection: what its tokens reach. */
+	github?: GithubReach;
+}
+
+export type GithubLevel = "read" | "write";
+export type GithubAccess = { level: "full" } | { level: "read" } | { level: "custom"; permissions: Record<string, GithubLevel> };
+
+/** What the tokens of a GitHub App connection reach. */
+export interface GithubReach {
+	/** "owner/name"; none: every repository the app is installed on. */
+	repos?: string[];
+	permissions: Record<string, GithubLevel>;
+	/** dine made it for the agents on `repos`, as a part of the connection with this id. */
+	part_of?: string;
+	/** An agent given it gets it as it is, not the part for its own repositories. */
+	exact?: boolean;
+}
+
+/** What a new agent may do on GitHub, when not all its connection may in its own repositories. */
+export interface GithubAsk {
+	access: GithubAccess;
+	/** "owner/name", besides the ones it starts on. */
+	repos?: string[];
+	all_repos?: boolean;
 }
 
 /** What a notification is about; each is switched on or off per channel. */

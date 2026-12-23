@@ -368,6 +368,7 @@ fn paused_schedule(id: &str, machine: &str) -> dine_proto::schedule::Schedule {
             delegate: 0,
             browser_profiles: vec![],
             bare: None,
+            github: None,
         },
         when: When::Cron {
             expr: "0 3 * * *".into(),

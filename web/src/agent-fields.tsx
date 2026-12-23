@@ -3,6 +3,7 @@ import type { ComponentChildren } from "preact";
 // form: the machine, the prompt, which agent to start, and the one account
 // of each kind it may use.
 
+import { isGithubPart } from "./github-access";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Dine, MachineState } from "./dine";
 import { brandOf } from "./brand";
@@ -166,7 +167,8 @@ export function usePresets(dine: Dine, m: MachineState | undefined, wanted: stri
  * whether it gets one. Switches start from each credential's "new agents get
  * it" setting; the agent's own sign-in is on and cannot be turned off, and
  * other agents' sign-ins start off. `initial`, when given, is the list chosen
- * before (an edited schedule's).
+ * before (an edited schedule's). A GitHub connection dine made for some
+ * agent's repositories is not among them, unless it was chosen before.
  */
 export function useAccess(dine: Dine, m: MachineState | undefined, preset: PresetInfo | undefined, presets: PresetInfo[] | null, initial?: string[] | null, profile: Profile = "full") {
 	const [creds, setCreds] = useState<Cred[] | null>(null);
@@ -177,7 +179,7 @@ export function useAccess(dine: Dine, m: MachineState | undefined, preset: Prese
 		m
 			? dine
 					.request(m.machine, { op: "cred_list" })
-					.then((r) => setCreds(r.result === "credentials" ? r.credentials : []))
+					.then((r) => setCreds(r.result === "credentials" ? r.credentials.filter((c) => !isGithubPart(c) || !!initial?.includes(c.id || c.name)) : []))
 					.catch(() => setCreds([]))
 			: Promise.resolve();
 	useEffect(() => {
@@ -201,6 +203,8 @@ export function useAccess(dine: Dine, m: MachineState | undefined, preset: Prese
 		rows,
 		set,
 		picked,
+		/** Whether the person switched or picked anything here. */
+		touched: () => Object.keys(edits.current).length > 0,
 		reload: load,
 	};
 }

@@ -3,7 +3,7 @@
 import { useState } from "preact/hooks";
 import { Link } from "./link";
 import { cellClass, cellTip, historyPage, runAt, stripRuns, stripSummary } from "./run-strip";
-import { lastResult, ownerZone, runDetail, runDuration, runPreview, showTime, type Run, type Tone } from "./schedules-view";
+import { lastResult, noteText, ownerZone, runDetail, runDuration, runPreview, showTime, type Run, type Tone } from "./schedules-view";
 import { Button, Icon } from "./ui";
 import type { View } from "./view";
 import "./run-strip.css";
@@ -68,7 +68,7 @@ export function RunHistory({ runs, to, sandbox }: { runs: Run[]; to: (r: Run) =>
 										{took && <span class="run-history-took">{took}</span>}
 										<span class={`tone-${d.tone}`}>{d.text}</span>
 									</span>
-									{d.note && <span class="run-history-preview">{d.note.charAt(0).toUpperCase() + d.note.slice(1)}.</span>}
+									{d.note && <span class="run-history-preview">{noteText(d.note)}</span>}
 									{d.error && !d.text.includes(d.error) && <span class="run-history-preview tone-bad">{d.error}</span>}
 									{preview && <span class="run-history-preview">{preview}</span>}
 								</span>

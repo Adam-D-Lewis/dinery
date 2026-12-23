@@ -55,7 +55,7 @@ Nothing else is possible from a sandbox: it cannot remove or stop sandboxes, tou
 
 Never more than its parent holds (`delegate::child_policy`, applied where the child is made and again by the control plane's grant ledger):
 
-- Of the machine's default credentials (as a `dine new` with no `--cred` gives), only those its parent holds too (placeholders only). A parent started with `--no-creds` starts children with none. If a signed-in person owns the parent, the child is theirs and gets only their credentials.
+- Of the machine's default credentials (as a `dine new` with no `--cred` gives), only those its parent holds too (placeholders only). A parent started with `--no-creds` starts children with none. When its GitHub App connection is limited to its own repositories ([connectors.md](connectors.md#github)), its children hold that same limited one. If a signed-in person owns the parent, the child is theirs and gets only their credentials.
 - Its parent's network, exactly: a parent limited to `example.com` cannot start a child on the open internet.
 - No mounts and no Chrome profiles, and no more CPUs or memory than its parent.
 - A child of a sandbox that reads untrusted input (a bare sandbox, or a workflow marked so) reads untrusted input too.

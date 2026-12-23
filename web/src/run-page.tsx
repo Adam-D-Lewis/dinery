@@ -14,7 +14,7 @@ import { ArtifactsPanel } from "./artifact-page";
 import { useArtifacts } from "./artifacts-store";
 import { ofRun } from "./artifacts-view";
 import { machineOfAgent, useSchedules } from "./schedules";
-import { agentName, lastResult, ownerZone, runDuration, showTime, type Run, type Schedule } from "./schedules-view";
+import { agentName, lastResult, noteText, ownerZone, runDuration, showTime, type Run, type Schedule } from "./schedules-view";
 import { Button, Icon, toast } from "./ui";
 import { useAgentDefs } from "./agent-defs-store";
 import { defRunKey } from "./agent-defs";
@@ -125,6 +125,7 @@ function RunView({ dine, name, r, facts: list, onOpenAgent }: { dine: Dine; name
 				)}
 			</header>
 			{failed && <p class="run-error tone-bad">{r.message}</p>}
+			{r.note && <p class="hint">{noteText(r.note)}</p>}
 			<ArtifactsPanel list={ofRun(artifacts.list, r.schedule, r.id)} />
 			{answer ? (
 				<article class="run-answer" dangerouslySetInnerHTML={{ __html: html }} />

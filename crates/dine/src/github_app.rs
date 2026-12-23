@@ -16,6 +16,9 @@ pub fn access(r: &Refresh) -> String {
         [] => "The repositories the app is installed on".to_owned(),
         names => format!("Only {}", names.join(", ")),
     };
+    if let Some(p) = &r.github_permissions {
+        return format!("{repos}: {}", dine_proto::github_access::describe(p));
+    }
     match r.github_workflows {
         true => format!(
             "{repos}: code, pull requests, issues and workflow files (a pushed workflow runs with the repository's Actions secrets)"
@@ -40,28 +43,34 @@ pub fn repository_names(account: &str, given: &[String]) -> Result<Vec<String>, 
             }
             None => g,
         };
-        let ok = !name.is_empty()
-            && name.len() <= 100
-            && name != "."
-            && name != ".."
-            && name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
-        if !ok {
+        if !dine_proto::github_access::repo_name(name) {
             return Err(format!("{g:?} is not a GitHub repository name"));
         }
         out.push(name.to_owned());
     }
     out.sort_by_key(|n| n.to_ascii_lowercase());
     out.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    let most = dine_proto::github_access::MAX_REPOS;
+    if out.len() > most {
+        return Err(format!(
+            "GitHub limits a token to at most {most} repositories"
+        ));
+    }
     Ok(out)
 }
+
+/// Kept in place of a token that was given up before there was another: it
+/// opens nothing.
+pub const NO_TOKEN: &str = "no-token";
 
 /// Revokes installation token `token` (`DELETE /installation/token`, as
 /// the token itself), so a token minted before narrower limits stops
 /// working at once instead of within the hour. Nothing secret is in an
 /// error.
 pub async fn revoke(http: &reqwest::Client, token: &str) -> anyhow::Result<()> {
+    if token == NO_TOKEN {
+        return Ok(());
+    }
     let url = format!("{}/installation/token", api().trim_end_matches('/'));
     let r = github(http, reqwest::Method::DELETE, &url, token)
         .send()
@@ -235,7 +244,7 @@ async fn held(
 /// told. Nothing secret is in an error.
 pub async fn mint(http: &reqwest::Client, r: &Refresh, now: u64) -> Result<Fresh, RefreshError> {
     let jwt = app_jwt(&pem_of(r)?, &r.client_id, now).map_err(RefreshError::Refused)?;
-    let mut permissions = token_permissions(r.github_workflows);
+    let mut permissions = asked(&crate::github_limit::Limits::of(r).permissions);
     let mut narrowed = false;
     let answer = loop {
         let answer = github(http, reqwest::Method::POST, &r.token_url, &jwt)
@@ -278,6 +287,12 @@ pub async fn mint(http: &reqwest::Client, r: &Refresh, now: u64) -> Result<Fresh
                         .collect()
                 })
                 .unwrap_or_else(|| "no reason given".to_owned());
+            if r.github_part_of.is_some() && !r.github_repositories.is_empty() {
+                return Err(RefreshError::Refused(format!(
+                    "GitHub would not give a token for {} ({why}): check that dine's GitHub App is installed there",
+                    r.github_repositories.join(", ")
+                )));
+            }
             return Err(RefreshError::Refused(format!(
                 "GitHub would not give a token with the connection's limits ({why}); change them with dine connect github limit"
             )));
@@ -357,25 +372,25 @@ pub fn api() -> String {
     std::env::var("DINE_GITHUB_API").unwrap_or_else(|_| API.into())
 }
 
-/// The permissions a token is minted with: what agents do with a
-/// repository through git and gh (clone, push, pull requests, issues, CI
-/// results), and workflow files only with `workflows`. A token that may
-/// change workflow files can push one that runs on GitHub's runners with
-/// the repository's Actions secrets, so that is the owner's choice per
-/// connection.
+/// The permissions `p` as GitHub takes them. `metadata: read` is part of
+/// every token.
+fn asked(p: &dine_proto::github_access::Permissions) -> serde_json::Value {
+    let mut out: serde_json::Map<_, _> = p
+        .iter()
+        .map(|(id, level)| (id.clone(), level.as_str().into()))
+        .collect();
+    out.insert("metadata".into(), "read".into());
+    out.into()
+}
+
+/// The permissions a connection's token is minted with unless its owner
+/// chose fewer: what agents do with a repository through git and gh
+/// (clone, push, pull requests, issues, CI results), and workflow files
+/// only with `workflows`. A token that may change workflow files can push
+/// one that runs on GitHub's runners with the repository's Actions secrets,
+/// so that is the owner's choice per connection.
 pub fn token_permissions(workflows: bool) -> serde_json::Value {
-    let mut p = serde_json::json!({
-        "contents": "write",
-        "pull_requests": "write",
-        "issues": "write",
-        "actions": "read",
-        "checks": "read",
-        "metadata": "read",
-    });
-    if workflows {
-        p["workflows"] = "write".into();
-    }
-    p
+    asked(&dine_proto::github_access::all(workflows))
 }
 
 /// The permissions the app asks for: the most a token may have, workflow

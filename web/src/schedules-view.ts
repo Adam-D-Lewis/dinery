@@ -4,7 +4,7 @@ import type { ShareWith } from "./types";
 
 import { describe } from "./recurrence.ts";
 import type { Attachment } from "./files.ts";
-import type { Network } from "./types";
+import type { GithubAsk, Network } from "./types";
 import { NO_NETWORK, type Bare } from "./bare.ts";
 import { agentFor, presetName } from "./presets.ts";
 import { previewText } from "./markdown.ts";
@@ -37,6 +37,8 @@ export type Target = {
 	delegate?: number;
 	/** Each run is bare: none of the owner's agent profile (bare.ts). Absent: the full profile. */
 	bare?: Bare | null;
+	/** What each run may do on GitHub, besides everything in the repositories above. */
+	github?: GithubAsk | null;
 };
 export type RunStatus = "queued" | "running" | "succeeded" | "failed" | "timed_out" | "skipped";
 
@@ -160,6 +162,9 @@ export function lastResult(runs: Run[]): { text: string; tone: Tone } {
 	}
 }
 
+/** A run's note as a sentence, however the machine wrote it. */
+export const noteText = (note: string): string => `${note.charAt(0).toUpperCase()}${note.slice(1).replace(/\.$/, "")}.`;
+
 /** What to show of one run: how it went, why it failed, what it produced, and where it ran when not as scheduled. */
 export function runDetail(r: Run): { text: string; tone: Tone; error: string | null; output: string | null; note: string | null } {
 	const { text, tone } = lastResult([r]);
@@ -224,6 +229,23 @@ export interface SandboxFields {
 	browser?: string[];
 	/** Each run is bare; then it starts no other agents. */
 	bare?: Bare;
+	/** What each run may do on GitHub; absent: everything, in its own repositories. */
+	github?: GithubAsk;
+}
+
+/**
+ * The credentials to save and what runs may do on GitHub. A schedule that
+ * named none (each run gets the defaults of its time) still names none when
+ * its access was left alone, its GitHub access too: asking for more of that
+ * without naming a connection would open others that are off by default.
+ * Nothing it says is lost while the machine has not listed its credentials. `github` is what the GitHub field asks
+ * for; `conns` whether it showed, for a connection that is switched on.
+ */
+export function savedAccess(o: { was?: Target | null; listed: boolean; touched: boolean; bare: boolean; picked: string[]; conns: boolean; github?: GithubAsk }): Pick<SandboxFields, "credentials" | "github"> {
+	const same = !o.conns || JSON.stringify(o.github ?? null) === JSON.stringify(o.was?.github ?? null);
+	const keep = !o.listed || (!!o.was && o.was.credentials === null && !o.touched && !o.bare && same);
+	const github = o.conns ? o.github : keep ? (o.was?.github ?? undefined) : undefined;
+	return { credentials: keep ? (o.was?.credentials ?? null) : o.picked, ...(github ? { github } : {}) };
 }
 
 /** The target the schedule form saves, or what it still needs. */
@@ -244,6 +266,7 @@ export function sandboxTarget(f: SandboxFields, prompt: string): Target | string
 		...(f.network ? { network: f.network } : f.bare ? { network: NO_NETWORK } : {}),
 		...(f.bare ? { bare: f.bare } : f.delegate ? { delegate: f.delegate } : {}),
 		...(f.browser?.length ? { browser_profiles: f.browser } : {}),
+		...(f.github ? { github: f.github } : {}),
 	};
 }
 

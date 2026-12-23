@@ -39,6 +39,8 @@ import type { MachineInfo } from "./types";
 import { reachLabel, type ProposedFill } from "./intent";
 import { gets, ProposalFacts } from "./proposal-facts";
 import { BrowserField } from "./browser-profiles";
+import { GITHUB_FORM, githubAsk, githubConns, githubLeft, githubProblem } from "./github-access";
+import { GithubAccessField } from "./github-access-field";
 import { credOf, GetsCreds } from "./cred-name";
 import { BootAccess } from "./boot-access";
 import { ModelNeeds, ModelPicker, modelBlocker, modelLabel, useModels } from "./model-picker";
@@ -123,7 +125,7 @@ export function NewAgent({ dine, onStarted, fill = {}, onCancel: cancel }: { din
 	const screen = useRef<HTMLDivElement>(null);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const [started, setStarted] = useState<{ machine: string; agent: string; at: number } | null>(null);
+	const [started, setStarted] = useState<{ machine: string; agent: string; at: number; notes?: string[] } | null>(null);
 	const recent = recentStarts();
 	// Once started, the boot is followed on the machine it started on, whatever the default does next.
 	const m = dine.states.get(started?.machine ?? machine ?? "");
@@ -142,6 +144,9 @@ export function NewAgent({ dine, onStarted, fill = {}, onCancel: cancel }: { din
 	};
 	const repoList = useRepoList(dine, m);
 	const picked = access.picked;
+	// The GitHub connections it gets for its own repositories, unless chosen otherwise here; never remembered.
+	const [github, setGithub] = useState(GITHUB_FORM);
+	const conns = githubConns(picked);
 	const net = useNetworkChoice(dine, m, asked?.network ?? null);
 	// A bare start reaches nothing until a network is picked here.
 	const network = startNetwork(profile, net.network, !net.isDefault);
@@ -228,6 +233,11 @@ export function NewAgent({ dine, onStarted, fill = {}, onCancel: cancel }: { din
 					</div>
 					<BootSteps detail={detail} state={workspace?.state ?? "creating"} install={install} />
 					<BootAccess granted={granted} />
+					{started.notes?.map((n) => (
+						<p class="hint" key={n}>
+							{n}
+						</p>
+					))}
 					{failed ? (
 						<div class="boot-leave boot-retry">
 							<Button class="btn-primary" onClick={() => setStarted(null)}>
@@ -250,12 +260,15 @@ export function NewAgent({ dine, onStarted, fill = {}, onCancel: cancel }: { din
 		);
 	}
 
+	// One that reaches none of its repositories is not sent: the machine would ask which ones it may use.
+	const left = githubLeft(github, conns, urls);
+	const given = conns.filter((c) => !left.includes(c));
 	const blocked = def
 		? (def.setup ?? (!m ? noMachineReason(machines) : m.link !== "online" ? `${m.machine.name} is ${m.link}; ${def.name} starts only there.` : null))
 		: from && defs.loaded
 			? "That workflow is not there any more."
 			: startBlocker({ machine: m ? { name: m.machine.name, link: m.link } : undefined, none: noMachineReason(machines), presets, preset: p, command, repo: chosen.join(" ") });
-	const blocker = blocked ?? (def ? null : modelBlocker(models.providers, model.trim())) ?? reachBlocker(unreachable);
+	const blocker = blocked ?? (def ? null : modelBlocker(models.providers, model.trim())) ?? reachBlocker(unreachable) ?? (def ? null : githubProblem(github, given));
 	const start = async (e: Event) => {
 		e.preventDefault();
 		if (def && m && !blocker) return startDef(m.machine);
@@ -265,7 +278,7 @@ export function NewAgent({ dine, onStarted, fill = {}, onCancel: cancel }: { din
 		// The pull request's repository is checked out on its branch.
 		const projects: ProjectSource[] = [...urls.map((url): ProjectSource => (fill.branch && url === fill.repo ? { kind: "git", url, branch: fill.branch } : { kind: "git", url })), ...names.map((name): ProjectSource => ({ kind: "empty", name }))];
 		// The account chosen for each kind: never two for one variable.
-		const credentials = picked.map((c) => c.id || c.name);
+		const credentials = picked.map((c) => c.id || c.name).filter((id) => !left.some((c) => c.id === id));
 		setBusy(true);
 		setError(null);
 		try {
@@ -275,12 +288,12 @@ export function NewAgent({ dine, onStarted, fill = {}, onCancel: cancel }: { din
 			const grants = startGrants({ profile, notify, credentials, network: net.network, networkPicked: !net.isDefault, delegate });
 			const mib = Number(memory.trim());
 			const tune = { ...(model.trim() ? { model: model.trim() } : {}), ...(wf && instructions.trim() ? { instructions: instructions.trim() } : {}), ...(wf && mib > 0 ? { size: { cpus: null, memory_mib: Math.round(mib) } } : {}) };
-			const r = await dine.request(m.machine, { op: "new", projects, agent: agentFor(p, command, prompt), ...grants, ...tune, ...(browser.length ? { browser_profiles: browser } : {}), ...(files.length ? { files } : {}) });
+			const r = await dine.request(m.machine, { op: "new", projects, agent: agentFor(p, command, prompt), ...grants, ...tune, ...(githubAsk(github, given) ? { github: githubAsk(github, given) } : {}), ...(browser.length ? { browser_profiles: browser } : {}), ...(files.length ? { files } : {}) });
 			if (r.result === "created") {
 				remember(urls);
 				rememberAgent(p.id);
 				picked.forEach((c) => rememberAccount(c.env, c.name));
-				setStarted({ machine: m.machine.id, agent: r.agent, at: Date.now() });
+				setStarted({ machine: m.machine.id, agent: r.agent, at: Date.now(), notes: r.notes });
 			} else setError(r.result === "error" ? r.message : `Unexpected reply: ${r.result}`);
 		} catch (err) {
 			setError(err instanceof Error ? err.message : String(err));
@@ -454,6 +467,7 @@ export function NewAgent({ dine, onStarted, fill = {}, onCancel: cancel }: { din
 							)}
 							{machines.length > 1 && <MachineField dine={dine} value={machine ?? ""} onChange={setMachine} summary={machineLine} open={!wf && !!asked?.machine} />}
 							<AccessField dine={dine} m={m} access={access} preset={pAccess} open={!wf && !!asked?.credentials} />
+							{conns.length > 0 && <GithubAccessField form={github} onChange={setGithub} conns={conns} urls={urls} />}
 							<ReachNote dine={dine} problem={unreachable} onPick={setMachine} />
 							<Disclosure section="network" title="Network" icon={<Icon.network size={14} />} summary={{ text: asked ? reachLabel(network) : netLabel(network), attention: null }} open={!wf && !!asked?.network}>
 								<NetworkField

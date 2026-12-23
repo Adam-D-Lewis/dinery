@@ -62,11 +62,11 @@ fn holds(dir: &Path, needle: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-fn events(msb: &Path) -> String {
+pub(crate) fn events(msb: &Path) -> String {
     std::fs::read_to_string(msb.join("events")).unwrap_or_default()
 }
 
-async fn wait_running(d: &Dine, id: &dine_proto::AgentId) {
+pub(crate) async fn wait_running(d: &Dine, id: &dine_proto::AgentId) {
     let deadline = Instant::now() + Duration::from_secs(90);
     loop {
         let (w, _) = d.agent(id).await;
@@ -225,7 +225,7 @@ async fn a_chatgpt_connection_made_on_a_worker_is_kept_on_the_control_plane() {
 /// The worker's CLI signed in as a device: `dine device key` there makes
 /// the key and says what to run on the control plane, which admits it.
 /// Returns the key, once the worker knows it.
-async fn cli_key_on_worker(f: &Fleet) -> String {
+pub(crate) async fn cli_key_on_worker(f: &Fleet) -> String {
     let o = run(&f.worker.d, &["device", "key"], "");
     assert!(!o.status.success(), "a worker let its own CLI in");
     let key = String::from_utf8_lossy(&o.stdout).trim().to_owned();
@@ -837,6 +837,7 @@ fn seed_database(data: &Path) {
             delegate: 0,
             browser_profiles: vec![],
             bare: None,
+            github: None,
         },
         when: When::Cron {
             expr: "0 9 * * 1-5".into(),
@@ -1770,7 +1771,7 @@ async fn with_the_control_plane_down_a_restarted_worker_still_serves_its_sandbox
 
 /// A connection to the control plane made with the worker's own key, as a
 /// compromised worker holds it.
-async fn as_worker(f: &Fleet, req: &Request) -> Response {
+pub(crate) async fn as_worker(f: &Fleet, req: &Request) -> Response {
     as_machine(f, &f.worker.d.home, req).await
 }
 
@@ -2194,6 +2195,7 @@ async fn a_run_started_on_a_worker_holds_its_credentials_and_the_worker_cannot_i
             delegate: 0,
             browser_profiles: vec![],
             bare: None,
+            github: None,
         },
         when: When::At { at: 1_600_000_000 },
         tz: "Europe/Lisbon".into(),

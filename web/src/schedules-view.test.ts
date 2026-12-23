@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { lastResult, runDetail, scheduleSummary, runDuration, runPreview, runsOf, sandboxTarget, showTime, targetLine, whenLabel, zonedToUnix, type Run, type Schedule, type Target } from "./schedules-view.ts";
+import { lastResult, noteText, runDetail, scheduleSummary, runDuration, runPreview, runsOf, sandboxTarget, savedAccess, showTime, targetLine, whenLabel, zonedToUnix, type Run, type Schedule, type Target } from "./schedules-view.ts";
 
 const base: Schedule = {
 	id: "abcd1234",
@@ -73,6 +73,8 @@ test("a run of an old workspace schedule that went to a new sandbox still says s
 	assert.equal(runDetail(run({ status: "succeeded", note, output: "ok" })).note, note);
 	assert.equal(runDetail(run({ status: "failed", note, message: "the agent exited with code 1" })).note, note);
 	assert.equal(runDetail(run({ status: "succeeded" })).note, null);
+	assert.equal(noteText("started without GitHub"), "Started without GitHub.");
+	assert.equal(noteText("Started without GitHub: no token. Name one."), "Started without GitHub: no token. Name one.");
 });
 
 test("a schedule's row says which agent starts on which code, and what happens to the sandbox", () => {
@@ -122,6 +124,31 @@ test("the schedule form makes a new-sandbox target from New agent's fields", () 
 	assert.equal(sandboxTarget({ ...fields, preset: undefined }, "p"), "Pick an agent.");
 	assert.equal(sandboxTarget({ ...fields, preset: { id: "command", prompt: false } }, "p"), "Write the command to run.");
 	assert.equal(sandboxTarget(fields, "  "), "Write what the agent should do.");
+});
+
+test("saving a schedule keeps it to the defaults, and to its GitHub limits, unless its access was changed", () => {
+	const read = { access: { level: "read" } } as const;
+	const was = sandboxTarget({ preset: { id: "claude", prompt: true }, command: "", chosen: ["https://github.com/example/app"], draft: "", credentials: null, machine: "any", memory: null, keep: "delete", network: null, github: read }, "p") as Target;
+	assert.deepEqual(was.github, read);
+	const left = { was, listed: true, touched: false, bare: false, picked: ["github-example-app", "claude"], conns: true, github: read };
+	// Only its time changed: it still names nothing.
+	assert.deepEqual(savedAccess(left), { credentials: null, github: read });
+	assert.deepEqual(savedAccess({ ...left, was: { ...was, github: undefined }, github: undefined }), { credentials: null });
+	// Its GitHub access changed: only the connections shown get that.
+	assert.deepEqual(savedAccess({ ...left, github: undefined }), { credentials: ["github-example-app", "claude"] });
+	const all = { access: { level: "full" }, all_repos: true } as const;
+	assert.deepEqual(savedAccess({ ...left, github: all }), { credentials: ["github-example-app", "claude"], github: all });
+	// Its GitHub connection is not among the defaults shown: what it asks for stays.
+	assert.deepEqual(savedAccess({ ...left, conns: false, github: undefined }), { credentials: null, github: read });
+	// Something was switched, or it became bare, which has no defaults.
+	assert.deepEqual(savedAccess({ ...left, touched: true }), { credentials: ["github-example-app", "claude"], github: read });
+	assert.deepEqual(savedAccess({ ...left, bare: true, picked: ["claude"], conns: false, github: undefined }), { credentials: ["claude"] });
+	// A new one, and one that named some, name what is switched on.
+	assert.deepEqual(savedAccess({ ...left, was: undefined, github: undefined }), { credentials: ["github-example-app", "claude"] });
+	assert.deepEqual(savedAccess({ ...left, was: { ...was, credentials: ["claude"] }, picked: ["claude"], conns: false, github: undefined }), { credentials: ["claude"] });
+	// The machine has not said which there are: nothing is lost or added.
+	assert.deepEqual(savedAccess({ ...left, was: { ...was, credentials: ["claude"] }, listed: false, picked: [], conns: false, github: undefined }), { credentials: ["claude"], github: read });
+	assert.deepEqual(savedAccess({ ...left, was: undefined, listed: false, picked: [], conns: false, github: undefined }), { credentials: null });
 });
 
 test("a run's preview is the first lines of the agent's answer, or of its terminal when it kept no answer", () => {
