@@ -95,8 +95,27 @@ impl Client {
     /// A request already in JSON form, such as one a device signed.
     pub async fn request_value(mut self, req: &serde_json::Value) -> anyhow::Result<Response> {
         let req = Self::outgoing(self.cli, req.clone()).await?;
-        write_frame(&mut self.stream, &req).await.map_err(lost)?;
-        read_frame(&mut self.stream).await.map_err(lost)
+        let sent = match write_frame(&mut self.stream, &req).await {
+            Ok(()) => read_frame(&mut self.stream).await,
+            Err(e) => Err(e),
+        };
+        match sent {
+            Ok(r) => Ok(r),
+            Err(e) => Err(Self::failed(self.cli, e).await),
+        }
+    }
+
+    /// `e`, a request that failed on its way: the machine `dine --on`
+    /// aimed at refusing this device, when it did (`Remote::refusal`),
+    /// else as `lost` says it.
+    async fn failed(cli: bool, e: anyhow::Error) -> anyhow::Error {
+        if cli
+            && let Some(r) = crate::remote::get()
+            && let Some(why) = r.refusal().await
+        {
+            return e.context(why);
+        }
+        lost(e)
     }
 
     pub async fn request(self, req: &Request) -> anyhow::Result<Response> {

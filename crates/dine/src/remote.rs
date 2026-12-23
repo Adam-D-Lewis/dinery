@@ -110,6 +110,30 @@ pub async fn aim(paths: &Paths, target: &str) -> anyhow::Result<()> {
         .map_err(|_| anyhow::anyhow!("already aimed at a machine"))
 }
 
+impl Remote {
+    /// Why the machine closed this device's connection, when it refused
+    /// the device: dined closes a device's connections with code 2
+    /// ("revoked") when it leaves the fleet, and one that is not a member
+    /// with code 1 (`net`). A request under way when that came failed with
+    /// the bare close ("connection lost: closed by peer: revoked"), not
+    /// the refusal a later request is told.
+    pub(crate) async fn refusal(&self) -> Option<String> {
+        use iroh::endpoint::ConnectionError;
+        let conn = self.conn.lock().await;
+        let ConnectionError::ApplicationClosed(c) = conn.as_ref()?.close_reason()? else {
+            return None;
+        };
+        let name = &self.machine.name;
+        if c.error_code == 2u32.into() {
+            Some(format!("{name}: this device was removed from the fleet"))
+        } else if c.error_code == 1u32.into() {
+            Some(format!("{name}: this device is not a member of the fleet"))
+        } else {
+            None
+        }
+    }
+}
+
 /// Ends the connection, so the machine is told at once.
 pub async fn close() {
     if let Some(r) = REMOTE.get() {
