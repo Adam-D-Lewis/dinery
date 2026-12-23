@@ -8,8 +8,8 @@
 
 use super::Daemon;
 use crate::messages::{
-    MAX_ATTEMPTS, in_turn, left_in_box, mark_read, next, proves, push, ready_for, shows_typed,
-    taken,
+    MAX_ATTEMPTS, holds_only, in_turn, left_in_box, mark_read, next, proves, push, ready_for,
+    shows_typed, taken,
 };
 use crate::presets::{Input, InputBox, Paste};
 use crate::sandbox::As;
@@ -629,7 +629,10 @@ impl<W: tokio::io::AsyncWrite + Unpin> Typist<W> {
                 // (Esc twice in Claude Code), then typed afresh. Anyone
                 // else's draft is left alone, as is all text in a box dine
                 // knows no keys to clear.
-                Some(InputBox::Holds(first)) if !clear.is_empty() && ours(&first, &how.left) => {
+                Some(InputBox::Holds(shown))
+                    if !clear.is_empty()
+                        && ours(shown.lines().next().unwrap_or_default(), &how.left) =>
+                {
                     for key in clear {
                         self.send(&[TermFrame::Data(key.to_vec())]).await?;
                         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -669,7 +672,10 @@ impl<W: tokio::io::AsyncWrite + Unpin> Typist<W> {
         }
         if let Some(read) = read {
             let deadline = tokio::time::Instant::now() + SHOWS;
-            while !matches!(self.input_box(read).await?, Some(InputBox::Holds(_))) {
+            // Only this paste: one typed before that showed late, or a
+            // draft begun meanwhile, would go in with it.
+            while !matches!(self.input_box(read).await?, Some(InputBox::Holds(shown)) if holds_only(&shown, &text))
+            {
                 if tokio::time::Instant::now() >= deadline {
                     return Ok(Typed::NotEntered);
                 }

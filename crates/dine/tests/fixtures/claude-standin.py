@@ -31,6 +31,8 @@ What a test turns on, as files in ~/standin:
   flag goes with it).
 - `paste-delay`: a paste shows in the input box that many seconds late
   (once: the flag goes with it), as a busy program draws it.
+- `paste-shows-with-next`: a paste shows only as the next one arrives,
+  just before it (once: the flag goes with it).
 
 What it did is ~/standin/events.jsonl, one JSON object per line.
 """
@@ -177,6 +179,18 @@ def on_enter():
 
 pasted_turn = False
 late_paste = None
+held_paste = None
+
+
+def add_text(text, paste):
+    global buf, shown, pastes
+    buf += text
+    if paste and text.count("\n") >= 3:
+        pastes += 1
+        shown += f"[Pasted text #{pastes} +{text.count(chr(10))} lines]"
+    else:
+        shown += text
+    draw()
 last_esc = 0.0
 
 
@@ -185,7 +199,15 @@ def on_text(text, paste):
     if mode != "input":
         log("input-dropped", mode=mode, text=text)
         return
-    global late_paste
+    global late_paste, held_paste
+    if paste and held_paste is not None:
+        earlier, held_paste = held_paste, None
+        add_text(earlier, True)
+    elif paste and flag("paste-shows-with-next") is not None:
+        held_paste = text
+        os.remove(os.path.join(ST, "paste-shows-with-next"))
+        log("paste-held")
+        return
     if paste and flag("paste-delay") is not None:
         late_paste = (time.time() + flag("paste-delay"), text)
         os.remove(os.path.join(ST, "paste-delay"))
@@ -196,13 +218,7 @@ def on_text(text, paste):
         log("crashed")
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
         os._exit(1)
-    buf += text
-    if paste and text.count("\n") >= 3:
-        pastes += 1
-        shown += f"[Pasted text #{pastes} +{text.count(chr(10))} lines]"
-    else:
-        shown += text
-    draw()
+    add_text(text, paste)
     turn = flag("turn-on-paste")
     if paste and turn is not None and not pasted_turn and working_until is None:
         pasted_turn = True
@@ -271,7 +287,7 @@ try:
     while True:
         if late_paste is not None and time.time() >= late_paste[0]:
             text, late_paste = late_paste[1], None
-            on_text(text, False)
+            add_text(text, True)
         if mode == "dialog" and os.path.exists(os.path.join(ST, "answer")):
             os.remove(os.path.join(ST, "answer"))
             log("dialog-answered", by="owner")

@@ -203,7 +203,7 @@ pub enum Input {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputBox {
     Empty,
-    /// Text, its first line shown.
+    /// Text: all it shows, a line each.
     Holds(String),
 }
 
@@ -228,14 +228,24 @@ fn sees_all(_: &str) -> bool {
 pub fn cursor_box(screen: &str) -> Option<InputBox> {
     let lines: Vec<&str> = screen.lines().collect();
     let from = lines.len().saturating_sub(15);
-    let line = lines[from..]
+    let at = from
+        + lines[from..]
+            .iter()
+            .rposition(|l| l.trim_start().starts_with('→'))?;
+    let first = lines[at].trim_start()['→'.len_utf8()..].trim();
+    // What it wraps onto the lines below, up to the first empty one.
+    let more = lines[at + 1..]
         .iter()
-        .rev()
-        .find(|l| l.trim_start().starts_with('→'))?;
-    let first = line.trim_start()['→'.len_utf8()..].trim();
+        .map(|l| l.trim())
+        .take_while(|l| !l.is_empty());
     Some(match first {
         "" | "Plan, search, build anything" | "Add a follow-up" => InputBox::Empty,
-        _ => InputBox::Holds(first.to_owned()),
+        _ => InputBox::Holds(
+            std::iter::once(first)
+                .chain(more)
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
     })
 }
 
@@ -259,12 +269,19 @@ pub fn claude_box(screen: &str) -> Option<InputBox> {
         return None;
     }
     let first = lines[top]['❯'.len_utf8()..].trim();
-    let more = lines[top + 1..bottom].iter().any(|l| !l.trim().is_empty());
+    let more: Vec<&str> = lines[top + 1..bottom].iter().map(|l| l.trim()).collect();
     let hint = first == "Press up to edit queued messages";
-    Some(match (first.is_empty() || hint) && !more {
-        true => InputBox::Empty,
-        false => InputBox::Holds(first.to_owned()),
-    })
+    Some(
+        match (first.is_empty() || hint) && more.iter().all(|l| l.is_empty()) {
+            true => InputBox::Empty,
+            false => InputBox::Holds(
+                std::iter::once(first)
+                    .chain(more)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+        },
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1983,7 +2000,10 @@ mod tests {
             RULE,
             "  ⏵⏵ auto mode on (shift+tab to cycle)",
         ]);
-        assert_eq!(claude_box(&lines), Some(InputBox::Holds("multi".into())));
+        assert_eq!(
+            claude_box(&lines),
+            Some(InputBox::Holds("multi\nline\ntext".into()))
+        );
         // Starting: nothing drawn yet; a dialog in place of the box.
         assert_eq!(claude_box(""), None);
         let dialog = screen(&[

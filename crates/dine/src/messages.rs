@@ -141,6 +141,30 @@ pub fn shows_typed(screen: &str, text: &str) -> bool {
     (!start.is_empty() && bottom.contains(&start)) || bottom.contains("[Pasted")
 }
 
+/// Whether an input box's text (`presets::InputBox::Holds`) is `text`
+/// pasted, and nothing else: the text itself (whitespace aside), or one
+/// paste folded as "[Pasted text #N +M lines]" with M its lines (Cursor)
+/// or one fewer (Claude Code).
+pub fn holds_only(shown: &str, text: &str) -> bool {
+    let keep = |s: &str| -> String {
+        s.chars()
+            .filter(|c| !c.is_whitespace() && !c.is_control())
+            .collect()
+    };
+    if keep(shown) == keep(text) {
+        return true;
+    }
+    let lines = text.trim_end().lines().count();
+    let folded = shown
+        .trim()
+        .strip_prefix("[Pasted text #")
+        .and_then(|r| r.strip_suffix(" lines]"))
+        .and_then(|r| r.split_once(" +"))
+        .filter(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+        .and_then(|(_, m)| m.parse::<usize>().ok());
+    folded.is_some_and(|m| m == lines || m + 1 == lines)
+}
+
 /// Typed in and not taken yet, with tries left (`AgentMessage::proof`).
 fn not_taken(m: &AgentMessage) -> bool {
     m.proof && m.read_ms.is_none() && !m.attempts.is_empty() && m.attempts.len() < MAX_ATTEMPTS
@@ -565,6 +589,29 @@ mod tests {
         typed(&mut v, 0, "a1", 2_000);
         assert_eq!(next(&v, at, true, false, 0, true), Some(2), "its answer");
         assert_eq!(next(&v, at, true, false, 0, false), None, "idle: waits");
+    }
+
+    /// Enter goes only when the input box holds this paste and nothing
+    /// else: a paste typed before that showed late, or a draft, would go
+    /// with it.
+    #[test]
+    fn the_box_must_hold_only_this_paste_before_enter() {
+        let long: String = (0..45).map(|i| format!("line {i}\n")).collect();
+        assert!(holds_only("one line text", "one line text"));
+        assert!(holds_only("multi\nline\ntext", "multi\nline\ntext\n"));
+        assert!(
+            holds_only("[Pasted text #1 +44 lines]", &long),
+            "Claude Code"
+        );
+        assert!(holds_only("[Pasted text #3 +45 lines]", &long), "Cursor");
+        assert!(!holds_only(
+            "[Pasted text #1 +44 lines][Pasted text #2 +44 lines]",
+            &long
+        ));
+        let late = format!("{}[Pasted text #1 +44 lines]", long.trim_end());
+        assert!(!holds_only(&late, &long), "the late paste and this one");
+        assert!(!holds_only("[Pasted text #1 +3 lines]", &long));
+        assert!(!holds_only("half a thoughtone line text", "one line text"));
     }
 
     #[test]

@@ -496,3 +496,24 @@ async fn a_program_started_by_an_earlier_build_keeps_the_turn_rule() {
     tokio::time::sleep(Duration::from_secs(7)).await;
     assert_eq!(submitted(&w, &id, "bump the version"), 1);
 }
+
+/// An earlier paste that shows only as dine types the next one in (a
+/// program that draws late) would put the text in the box twice: Enter
+/// goes only when the box holds this one paste, and the agent never gets
+/// the text doubled.
+#[tokio::test(flavor = "multi_thread")]
+async fn enter_goes_only_when_the_box_holds_this_one_paste() {
+    let (w, id) = up().await;
+    set(&w, &id, "paste-shows-with-next", "");
+    let text = long();
+    let n = send(&w, &id, &text).await;
+    taken_once(&w, &id, n, &text).await;
+    let e = events(&w, &id);
+    assert_eq!(of(&e, "paste-held").len(), 1, "{e:#?}");
+    let all = of(&e, "submitted");
+    assert!(
+        all.iter()
+            .all(|v| v["text"] == text.as_str() || v["text"] == PROMPT),
+        "the agent got it with something else: {e:#?}"
+    );
+}
