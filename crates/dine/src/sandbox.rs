@@ -972,9 +972,13 @@ impl MsbCli {
     /// mounted again. The sandbox's policy is the whole list of its mounts:
     /// one the snapshot recorded that the policy no longer has was taken
     /// out (`dine unmount`), so `--allow-missing-resources` lets msb boot
-    /// without it. For a disk snapshot that waives only this check: msb
-    /// inherits nothing from the old VM and still checks every `-v` given
-    /// (microsandbox v0.7.15, `require_recorded_mounts`).
+    /// without it. For a disk snapshot, the only kind dine makes, that
+    /// waives only this check: msb inherits nothing from the old VM and
+    /// applies each `-v` as given (microsandbox v0.7.15,
+    /// `require_recorded_mounts`). Each host folder is checked by dine
+    /// before (`check_mounts`). A full snapshot (`--full`, with memory)
+    /// would also drop a `-v` whose folder is missing: never restore one
+    /// with this flag.
     pub async fn restore(
         &self,
         snapshot: &str,
