@@ -17,6 +17,21 @@ pub struct Client {
     cli: bool,
 }
 
+/// `e`, said as dined dropping the request when that is what it is: a
+/// broken pipe before the request went, a reset or end of file before the
+/// answer came (dined stopped or restarted meanwhile), all said alike.
+fn lost(e: anyhow::Error) -> anyhow::Error {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+    match e.downcast_ref::<std::io::Error>().map(std::io::Error::kind) {
+        Some(BrokenPipe | ConnectionAborted | ConnectionReset | UnexpectedEof) => {
+            anyhow::anyhow!(
+                "dined closed the connection before it answered (it may be restarting): {e}"
+            )
+        }
+        _ => e,
+    }
+}
+
 impl Client {
     /// This machine's dined, or the machine `dine --on` aimed at.
     pub async fn connect(socket: &Path) -> anyhow::Result<Client> {
@@ -80,8 +95,8 @@ impl Client {
     /// A request already in JSON form, such as one a device signed.
     pub async fn request_value(mut self, req: &serde_json::Value) -> anyhow::Result<Response> {
         let req = Self::outgoing(self.cli, req.clone()).await?;
-        write_frame(&mut self.stream, &req).await?;
-        read_frame(&mut self.stream).await
+        write_frame(&mut self.stream, &req).await.map_err(lost)?;
+        read_frame(&mut self.stream).await.map_err(lost)
     }
 
     pub async fn request(self, req: &Request) -> anyhow::Result<Response> {
@@ -214,5 +229,38 @@ impl Attached {
     pub fn split(self) -> (StreamReader, StreamWriter, TermDecoder) {
         let (r, w) = tokio::io::split(self.stream);
         (r, w, self.dec)
+    }
+}
+
+#[cfg(test)]
+mod lost_tests {
+    use super::*;
+
+    /// A request dined drops (it stops, or restarts for an update) reads
+    /// the same however the drop shows: before the request went (a broken
+    /// pipe) or before the answer came (end of file, a reset). Before,
+    /// each showed as its own OS error ("Broken pipe (os error 32)"), and
+    /// a caller waiting out a restart could not tell it from a failure.
+    #[tokio::test]
+    async fn a_request_dined_drops_says_dined_closed_the_connection() {
+        // Gone before the request is sent.
+        let (mine, theirs) = tokio::io::duplex(64);
+        drop(theirs);
+        let e = Client::from_stream(mine)
+            .request(&Request::Fleet)
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("dined closed the connection"), "{e}");
+        // Gone after it read the request, before answering.
+        let (mine, mut theirs) = tokio::io::duplex(64 * 1024);
+        let dined = tokio::spawn(async move {
+            let _: serde_json::Value = read_frame(&mut theirs).await.unwrap();
+        });
+        let e = Client::from_stream(mine)
+            .request(&Request::Fleet)
+            .await
+            .unwrap_err();
+        dined.await.unwrap();
+        assert!(e.to_string().contains("dined closed the connection"), "{e}");
     }
 }

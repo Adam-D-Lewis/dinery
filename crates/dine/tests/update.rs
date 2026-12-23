@@ -923,7 +923,8 @@ impl Machine {
                 return text;
             }
             assert!(
-                (text.contains("cannot reach dined") || text.contains("Connection reset"))
+                (text.contains("cannot reach dined")
+                    || text.contains("dined closed the connection"))
                     && std::time::Instant::now() < deadline,
                 "dine {args:?}: {text}\n{}",
                 self.log()
