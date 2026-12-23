@@ -7,4 +7,11 @@ ignore = [
   # and Web Push endpoints, which must be https on an allowlisted host, so a
   # blob: URL never reaches them. Remove when url ships a fix.
   "RUSTSEC-2026-0592",
+  # ammonia 4.2.5: a javascript: href let through on <set> inside <math>,
+  # only when a policy allows the math and set tags and href on set.
+  # dine's (artifacts::sanitize_html) allows neither: math is removed with
+  # its content and set is not a kept tag (tests/artifacts.rs checks the
+  # advisory's own example). The fix, 4.2.7, is under the week lock-age
+  # asks of a new crate; bump to it from 2026-12-30 and remove this.
+  "RUSTSEC-2026-0716",
 ]

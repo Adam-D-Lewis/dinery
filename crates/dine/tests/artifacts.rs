@@ -859,3 +859,16 @@ fn nothing_is_kept_that_would_leave_the_disk_below_its_floor() {
     assert!(e.contains("disk"), "{e}");
     s.begin(&other, begin(50 << 20), 1).unwrap();
 }
+
+/// RUSTSEC-2026-0716 (.cargo/audit.toml): a `<set>` with a script address
+/// inside `<math>` leaves nothing that runs, as dine's policy keeps neither.
+#[test]
+fn a_mathml_set_with_a_script_address_leaves_nothing() {
+    let h = shown(
+        r#"<p>x</p><math xmlns="http://www.w3.org/1998/Math/MathML"><set href="javascript:alert(1)"><mi>x</mi></set></math>"#,
+    );
+    let lower = h.to_ascii_lowercase();
+    for bad in ["javascript:", "<set", "<math", "href"] {
+        assert!(!lower.contains(bad), "{bad} in {h}");
+    }
+}
