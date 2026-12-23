@@ -643,6 +643,30 @@ fn an_image_is_a_document_of_its_own_kind_kept_as_sent_with_its_type() {
     assert!(s.get_as(&Principal::Owner, &a.id).is_err());
 }
 
+const PDF: &[u8] = b"%PDF-1.7\n1 0 obj << /Type /Catalog /OpenAction << /S /JavaScript /JS (app.alert(1)) >> >> endobj\n%%EOF\n";
+
+/// A PDF can carry script, so it is kept as sent and only ever handed over
+/// whole, for its reader to save: never sanitised, never sent to an older
+/// app as text, never served at the address the app shows images from.
+#[test]
+fn a_pdf_is_a_document_of_its_own_kind_kept_as_sent_and_never_shown() {
+    let s = store();
+    let a = upload(&s, "Q3 report.PDF", PDF).unwrap();
+    assert_eq!(a.format, Format::Pdf);
+    assert_eq!(a.media.as_deref(), Some("application/pdf"));
+    assert_eq!(a.title, "Q3 report");
+    assert_eq!(read_all(&s, &Principal::Owner, &a.id).unwrap(), PDF);
+    assert!(s.get_as(&Principal::Owner, &a.id).is_err());
+    assert!(
+        s.read_image(&Principal::Owner, &users(), &a.id, None, 0)
+            .is_err()
+    );
+    // What it says it is, or refused; and it brings no files.
+    let e = upload(&s, "fake.pdf", b"<html><script>x()</script>").unwrap_err();
+    assert!(e.contains("fake.pdf"), "{e}");
+    assert!(upload_with(&s, "r.pdf", PDF, &[("chart.png", PNG)]).is_err());
+}
+
 #[test]
 fn a_documents_own_images_are_kept_with_it_and_read_by_their_path_by_whom_may_see_it() {
     let s = store();

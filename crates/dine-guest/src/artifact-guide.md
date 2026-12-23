@@ -11,12 +11,14 @@ You run inside a dine sandbox. When you are asked to produce a report, summary, 
 dine artifact publish report.md                       # Markdown
 dine artifact publish dashboard.html --title "Q3 sales"  # HTML
 dine artifact publish chart.png                       # an image on its own
+dine artifact publish report.pdf                      # a PDF, which your user downloads
 dine artifact list                                    # what this sandbox published
 ```
 
 - It prints the document's page in the dine app; give that link to the user. The user can copy it, download it (.md or .html) and delete it there.
 - It is kept on this machine after this sandbox is deleted, until the user deletes it. Only the user who owns this sandbox (and the fleet's owners) can see it.
-- Markdown (`.md`, `.markdown`, `.txt`), HTML (`.html`, `.htm`, UTF-8), or an image (`.png`, `.jpg`, `.gif`, `.webp`, `.svg`), of any size (a sandbox's documents may take 4 GiB together). Without `--title` the title is the first heading (or HTML `<title>`), else the file name.
+- Markdown (`.md`, `.markdown`, `.txt`), HTML (`.html`, `.htm`, UTF-8), a PDF (`.pdf`), or an image (`.png`, `.jpg`, `.gif`, `.webp`, `.svg`), of any size (a sandbox's documents may take 4 GiB together). Without `--title` the title is the first heading (or HTML `<title>`), else the file name.
+- **PDF**: asked for a PDF, publish the PDF itself: its page offers a Download button and the PDF is never shown inside the app. Do not wrap it in an HTML page or a `data:` link.
 - Prefer Markdown: headings, lists, tables, links, code blocks, images and Mermaid diagrams all render.
 - **Images**: reference image files beside the document by relative path, `![Flow](diagram.png)` in Markdown or `<img src="img/a.svg">` in HTML. `dine artifact publish` sends them along with it. They must be inside the document's folder (or below it): a path with `..` or a symlink out of it is refused. PNG, JPEG, GIF, WebP and SVG all work, as do `https:` and `data:image/...` images. SVG is shown as an image, so scripts and event handlers in it never run.
 - **Diagrams**: a ```` ```mermaid ```` block in Markdown is drawn as a diagram in a fixed hand-drawn style (Fira Sans, lavender boxes); a front matter `config:` block is ignored. Use `<b>` in labels for emphasis and these `classDef`s for colour:

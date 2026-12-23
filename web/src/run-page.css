@@ -316,3 +316,8 @@
 		color: var(--ink);
 	}
 }
+
+/* A PDF's page: what it is and its download, never the PDF itself. */
+.panel.artifact-pdf > .btn {
+	align-self: center;
+}

@@ -26,7 +26,7 @@ export function ofRun(all: Kept[], schedule: string, run?: string): Kept[] {
 }
 
 /** The file a download is saved as. */
-export function downloadName(a: Artifact, ext: "md" | "html"): string {
+export function downloadName(a: Artifact, ext: "md" | "html" | "pdf"): string {
 	const base = a.title.replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "") || "document";
 	return `${base}-${a.id}.${ext}`;
 }
@@ -83,6 +83,7 @@ export async function readWhole(ask: (req: ReadReq) => Promise<ReadReply>, id: s
 export function kindText(a: Artifact): string {
 	if (a.format === "html") return "HTML page";
 	if (a.format === "markdown") return "Markdown";
+	if (a.format === "pdf") return "PDF";
 	const kind = { "image/svg+xml": "SVG", "image/png": "PNG", "image/jpeg": "JPEG", "image/gif": "GIF", "image/webp": "WebP" }[a.media ?? ""];
 	return kind ? `${kind} image` : "Image";
 }
@@ -92,7 +93,7 @@ export type ArtifactSort = "newest" | "oldest" | "name" | "size";
 
 /** How many documents of each kind, for the artifacts page's tabs. */
 export function kindCounts(list: Kept[]): Record<ArtifactKind, number> {
-	const n = { all: list.length, markdown: 0, html: 0, image: 0 };
+	const n = { all: list.length, markdown: 0, html: 0, image: 0, pdf: 0 };
 	for (const k of list) n[k.artifact.format]++;
 	return n;
 }

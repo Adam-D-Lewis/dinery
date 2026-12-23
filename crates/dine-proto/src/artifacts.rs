@@ -27,6 +27,9 @@ pub enum Format {
     Html,
     /// A picture on its own: PNG, JPEG, GIF, WebP or SVG.
     Image,
+    /// A PDF: it can carry script, so it is only ever handed over whole to
+    /// be saved, never shown inside the app.
+    Pdf,
 }
 
 /// The most files (images) one document may bring along.
@@ -67,8 +70,8 @@ pub fn image_media(name: &str) -> Option<&'static str> {
     })
 }
 
-/// Whether `head`, a file's first bytes (4 KiB is enough), is an image of
-/// type `media`.
+/// Whether `head`, a file's first bytes (4 KiB is enough), is an image (or
+/// a PDF) of type `media`.
 pub fn looks_like(media: &str, head: &[u8]) -> bool {
     match media {
         "image/png" => head.starts_with(b"\x89PNG\r\n\x1a\n"),
@@ -76,6 +79,7 @@ pub fn looks_like(media: &str, head: &[u8]) -> bool {
         "image/gif" => head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a"),
         "image/webp" => head.len() >= 12 && head.starts_with(b"RIFF") && &head[8..12] == b"WEBP",
         "image/svg+xml" => String::from_utf8_lossy(&head[..head.len().min(4096)]).contains("<svg"),
+        "application/pdf" => head.starts_with(b"%PDF-"),
         _ => false,
     }
 }

@@ -6,6 +6,7 @@ All notable changes to dine are listed here. The format follows [Keep a Changelo
 
 ### Added
 
+- `dine artifact publish report.pdf`: an agent hands over a PDF. Its page in the app says it is a PDF and offers **Download**; the PDF itself, which can carry scripts, is never shown inside the app.
 - Profile > Devices shows when each device was last used, on which machine and how ("Last used 3 min ago on studio, through the relay"; the exact time on hover or a long press), "Never used" and "This device", most recently used first, with an icon for each kind (phone, browser, CLI, LAN gateway). Only owners see when devices were used. `dined` keeps it in memory and saves it once a minute, in a file of its own beside the control plane's database (`devices` in docs/api.md).
 - Experimental, behind `DINE_GVISOR_CREDS=1`: gVisor sandboxes (Linux machines without KVM) can be granted header credentials (GitHub, the agents' keys, `dine cred add ... --host`). Each sandbox's only way out is microsandbox's own proxy, run by dine in a new program beside it, `dine-net`, so the sandbox holds only placeholders, as on a microVM.
 

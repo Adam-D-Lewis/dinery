@@ -687,7 +687,8 @@ export interface ChatEntry {
 export interface Artifact {
 	id: string;
 	title: string;
-		format: "markdown" | "html" | "image";
+	/** A PDF is only ever saved, never shown inside the app (docs/artifacts.md, Safe to open). */
+	format: "markdown" | "html" | "image" | "pdf";
 	/** The document's size, without its files. */
 	size: number;
 	created_ms: number;

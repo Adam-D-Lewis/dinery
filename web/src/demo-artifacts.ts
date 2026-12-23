@@ -1,6 +1,6 @@
 // Published documents in the demo: the first machine keeps a Markdown
 // report, an HTML page (already sanitised, as a machine sends it) and an
-// HTML document of 16 page images, 4.8 MB in all.
+// HTML document of 16 page images, 4.8 MB in all, and a PDF.
 //
 // The connection to it can be slowed and broken, as a relay can: &net=<n>k
 // sends every reply at n KB/s, one after another as over one link; &imgfail=<i>
@@ -41,6 +41,9 @@ function pageSvg(i: number): string {
 }
 const SCAN = `<h1>Signed supplier contract</h1><p>The scan, one image per page.</p>${Array.from({ length: PAGES }, (_, k) => `<p><img src="https://dine-file.invalid/${pagePath(k + 1)}" alt="Page ${k + 1}"></p>`).join("")}`;
 
+/** A one-page PDF that says hello. */
+const PDF = "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n";
+
 let kept: { a: Artifact; body: string }[] | null = null;
 
 function seed(): { a: Artifact; body: string }[] {
@@ -51,7 +54,9 @@ function seed(): { a: Artifact; body: string }[] {
 	});
 	const scan = doc("2c3d4e5f60718293", "Signed supplier contract", "html", SCAN, 30);
 	scan.a.files = Array.from({ length: PAGES }, (_, k) => ({ path: pagePath(k + 1), size: PAGE_BYTES, media: "image/svg+xml" }));
-	return [doc("0a1b2c3d4e5f6071", "Billing migration report", "markdown", REPORT, 8), doc("1b2c3d4e5f607182", "Weekly dependency audit", "html", PAGE, 95), scan];
+	const pdf = doc("3d4e5f6071829304", "Invoice summary", "pdf", PDF, 50);
+	pdf.a.media = "application/pdf";
+	return [doc("0a1b2c3d4e5f6071", "Billing migration report", "markdown", REPORT, 8), doc("1b2c3d4e5f607182", "Weekly dependency audit", "html", PAGE, 95), scan, pdf];
 }
 
 // Read when the app loads, before it moves to another address.

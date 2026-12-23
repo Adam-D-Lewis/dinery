@@ -56,7 +56,8 @@ export function ArtifactPage({ dine, id }: { dine: Dine; id: string }) {
 	useEffect(() => {
 				const m = k && dine.states.get(k.machine);
 		if (!k || !m || (body && body.id === id)) return;
-		if (k.artifact.format === "image") return setBody({ id, text: "" });
+		// An image is shown from its own address; a PDF is never read to be shown, only saved.
+		if (k.artifact.format === "image" || k.artifact.format === "pdf") return setBody({ id, text: "" });
 		void readWhole((req) => dine.request(m.machine, req), id).then(
 			(bytes) => setBody({ id, text: new TextDecoder().decode(bytes) }),
 			(e) => setBody({ id, error: inPlainWords(e instanceof Error ? e.message : String(e), m.machine.name) }),
@@ -97,6 +98,7 @@ async function inlined(dine: Dine, k: Kept, path: string | null, media: string):
 
 /** The images of `k`: its own files by path, and "" for an image document itself. */
 function imagePaths(a: Kept["artifact"]): string[] {
+	if (a.format === "pdf") return [];
 	return a.format === "image" ? [""] : (a.files ?? []).map((f) => f.path);
 }
 
@@ -173,7 +175,7 @@ function ArtifactView({ dine, k, text, error, facts, agent, run, onDelete }: { d
 	const loader = useImages(dine, k);
 	const paths = useMemo(() => imagePaths(a), [a.id]);
 	const rendered = useMemo(() => {
-		if (text === null || a.format === "image") return "";
+		if (text === null || a.format === "image" || a.format === "pdf") return "";
 		const files = new Map(paths.map((p, i) => [p, slotUrl(i)]));
 		return slots(a.format === "html" ? withFiles(text, files) : renderMarkdown(text, { untrusted: a.untrusted, files }));
 	}, [text, a.format, a.untrusted, paths]);
@@ -238,16 +240,6 @@ function ArtifactView({ dine, k, text, error, facts, agent, run, onDelete }: { d
 			setSaving(null);
 		}
 	};
-	const saveImage = async () => {
-		try {
-			const m = dine.states.get(k.machine);
-			if (!m) throw new Error("Its machine is not online");
-			const bytes = await readWhole((req) => dine.request(m.machine, req), a.id);
-			saveFile(imageName(a), new Uint8Array(bytes), a.media ?? "application/octet-stream");
-		} catch (e) {
-			toast(e instanceof Error ? e.message : String(e), "bad");
-		}
-	};
 	const copy = async () => {
 		const ok = await copyText(text ?? "", { clipboard: navigator.clipboard, fallback: domFallback });
 		toast(ok ? (a.format === "html" ? "Copied the HTML" : "Copied as Markdown") : "Could not copy", ok ? "ok" : "bad");
@@ -276,11 +268,16 @@ function ArtifactView({ dine, k, text, error, facts, agent, run, onDelete }: { d
 				</dl>
 				<div class="run-actions" role="toolbar" aria-label="This document">
 					{a.format === "image" && (
-						<Button class="btn-quiet run-action" icon={Icon.download} aria-label="Download the image" title="Download the image" onClick={() => void saveImage()}>
+						<Button class="btn-quiet run-action" icon={Icon.download} aria-label="Download the image" title="Download the image" onClick={() => void saveOriginal(dine, k)}>
 							<span class="run-action-label">Download image</span>
 						</Button>
 					)}
-					{text !== null && a.format !== "image" && (
+					{a.format === "pdf" && (
+						<Button class="btn-quiet run-action" icon={Icon.download} aria-label="Download the PDF" title="Download the PDF" onClick={() => void saveOriginal(dine, k)}>
+							<span class="run-action-label">Download</span>
+						</Button>
+					)}
+					{text !== null && (a.format === "markdown" || a.format === "html") && (
 						<>
 							<Button class="btn-quiet run-action" icon={Icon.copy} aria-label={a.format === "html" ? "Copy HTML" : "Copy as Markdown"} title={a.format === "html" ? "Copy the HTML" : "Copy as Markdown"} onClick={() => void copy()}>
 								<span class="run-action-label">{a.format === "html" ? "Copy HTML" : "Copy as Markdown"}</span>
@@ -300,6 +297,14 @@ function ArtifactView({ dine, k, text, error, facts, agent, run, onDelete }: { d
 			</header>
 						{error ? (
 				<p class="run-error tone-bad">{error}</p>
+			) : a.format === "pdf" ? (
+				<div class="panel empty-panel artifact-pdf">
+					<Icon.file size={20} />
+					<p class="hint">A PDF can carry scripts, so it is not opened inside the app. Download it and open it in your PDF reader.</p>
+					<Button class="btn-quiet" icon={Icon.download} onClick={() => void saveOriginal(dine, k)}>
+						Download {kindText(a)}, {sizeText(a.size)}
+					</Button>
+				</div>
 			) : a.format === "image" ? (
 				image?.state === "ready" ? (
 					<figure class="artifact-image">
@@ -359,6 +364,7 @@ const KINDS: { value: ArtifactKind; label: string }[] = [
 	{ value: "markdown", label: "Markdown" },
 	{ value: "html", label: "HTML" },
 	{ value: "image", label: "Images" },
+	{ value: "pdf", label: "PDFs" },
 ];
 const SORTS: { value: ArtifactSort; label: string }[] = [
 	{ value: "newest", label: "Newest first" },
@@ -366,7 +372,7 @@ const SORTS: { value: ArtifactSort; label: string }[] = [
 	{ value: "name", label: "Name" },
 	{ value: "size", label: "Largest first" },
 ];
-const TILE: Record<Kept["artifact"]["format"], string> = { markdown: "MD", html: "HTML", image: "IMG" };
+const TILE: Record<Kept["artifact"]["format"], string> = { markdown: "MD", html: "HTML", image: "IMG", pdf: "PDF" };
 
 /** A row's time: the clock today, else the date and the clock. */
 function published(ms: number, now: number): string {
@@ -375,7 +381,8 @@ function published(ms: number, now: number): string {
 	return new Date(now).toDateString() === d.toDateString() ? clock : `${d.toLocaleDateString([], { day: "numeric", month: "short" })}, ${clock}`;
 }
 
-/** The document as its agent published it: the Markdown or HTML text, or the image's bytes. */
+/** The document as its agent published it: the Markdown or HTML text, or the image's or PDF's bytes. A PDF is only
+ * ever saved (as a file, never opened in the app), since it can carry scripts. */
 async function saveOriginal(dine: Dine, k: Kept) {
 	const a = k.artifact;
 	try {
@@ -383,6 +390,7 @@ async function saveOriginal(dine: Dine, k: Kept) {
 		if (!m) throw new Error("Its machine is not online");
 		const bytes = await readWhole((req) => dine.request(m.machine, req), a.id);
 		if (a.format === "image") return saveFile(imageName(a), new Uint8Array(bytes), a.media ?? "application/octet-stream");
+		if (a.format === "pdf") return saveFile(downloadName(a, "pdf"), new Uint8Array(bytes), "application/pdf");
 		saveFile(downloadName(a, a.format === "markdown" ? "md" : "html"), new TextDecoder().decode(bytes), a.format === "markdown" ? "text/markdown" : "text/html");
 	} catch (e) {
 		toast(e instanceof Error ? e.message : String(e), "bad");

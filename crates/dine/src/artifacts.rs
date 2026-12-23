@@ -312,10 +312,11 @@ impl Store {
         let body = self.part_path(up, 0);
         let media = match u.format {
             Format::Image => Some(check_image(&body, &u.file)?),
+            Format::Pdf => Some(check_pdf(&body, &u.file)?),
             Format::Markdown | Format::Html => None,
         };
         let head = match u.format {
-            Format::Image => String::new(),
+            Format::Image | Format::Pdf => String::new(),
             Format::Markdown | Format::Html => check_text(&body)?,
         };
         for (i, f) in u.files.iter().enumerate() {
@@ -413,8 +414,10 @@ impl Store {
         id: &str,
     ) -> Result<(Artifact, String), String> {
         let a = self.seen(p, users, id)?;
-        if a.format == Format::Image {
-            return Err("this document is an image, which this version of the app cannot show; reload the page".into());
+        match a.format {
+            Format::Image => return Err("this document is an image, which this version of the app cannot show; reload the page".into()),
+            Format::Pdf => return Err("this document is a PDF, which this version of the app cannot show; reload the page".into()),
+            Format::Markdown | Format::Html => {}
         }
         if a.size > MAX_WHOLE as u64 {
             return Err(
@@ -426,7 +429,7 @@ impl Store {
             // Rendered by the app with raw HTML off (web/src/markdown.ts).
             Format::Markdown => body,
             Format::Html => sanitize_html(&body, &a.files),
-            Format::Image => unreachable!("refused above"),
+            Format::Image | Format::Pdf => unreachable!("refused above"),
         };
         Ok((a, body))
     }
@@ -454,7 +457,10 @@ impl Store {
                 let media = Some(a.files[i].media.clone());
                 (self.file_path(id, i), "file".to_owned(), media)
             }
-            (None, Format::Image) => (self.path(id, "body"), "body".to_owned(), a.media.clone()),
+            // A PDF is sent as it was published: the app only saves it.
+            (None, Format::Image | Format::Pdf) => {
+                (self.path(id, "body"), "body".to_owned(), a.media.clone())
+            }
             (None, Format::Markdown) => (self.path(id, "body"), "body".to_owned(), None),
             (None, Format::Html) => {
                 let (path, version) = self.sanitised(&a, offset, version)?;
@@ -656,8 +662,8 @@ impl Store {
 /// The files a document says it brings: images, each named once by a clean
 /// path inside its folder (`local_ref`). An image brings none.
 fn files_of(format: Format, decl: &[FileDecl]) -> Result<Vec<File>, String> {
-    if format == Format::Image && !decl.is_empty() {
-        return Err("an image is published on its own, with no files".into());
+    if matches!(format, Format::Image | Format::Pdf) && !decl.is_empty() {
+        return Err("an image or a PDF is published on its own, with no files".into());
     }
     if decl.len() > MAX_FILES {
         return Err(format!("a document brings at most {MAX_FILES} images"));
@@ -701,6 +707,19 @@ fn check_image(path: &Path, name: &str) -> Result<&'static str, String> {
     match looks_like(media, &head) {
         true => Ok(media),
         false => Err(format!("{name} is not the {media} its name says it is")),
+    }
+}
+
+/// `application/pdf` when the file `name`, kept at `path`, starts as a PDF does.
+fn check_pdf(path: &Path, name: &str) -> Result<&'static str, String> {
+    const MEDIA: &str = "application/pdf";
+    let mut head = Vec::with_capacity(8);
+    std::fs::File::open(path)
+        .and_then(|f| f.take(8).read_to_end(&mut head))
+        .map_err(keeping)?;
+    match looks_like(MEDIA, &head) {
+        true => Ok(MEDIA),
+        false => Err(format!("{name} is not the PDF its name says it is")),
     }
 }
 
@@ -782,9 +801,10 @@ fn format_of(file: &str) -> Result<Format, String> {
     match ext.as_deref() {
         Some("md" | "markdown" | "txt") => Ok(Format::Markdown),
         Some("html" | "htm") => Ok(Format::Html),
+        Some("pdf") => Ok(Format::Pdf),
         _ if image_media(file).is_some() => Ok(Format::Image),
         _ => Err(format!(
-            "{file} is not Markdown (.md), HTML (.html) or an image (.png, .jpg, .gif, .webp, .svg); publish one of those"
+            "{file} is not Markdown (.md), HTML (.html), a PDF (.pdf) or an image (.png, .jpg, .gif, .webp, .svg); publish one of those"
         )),
     }
 }
@@ -816,7 +836,7 @@ fn clean_title(t: &str) -> String {
 /// or first `<h1>`.
 fn title_in(format: Format, content: &str) -> Option<String> {
     let t = match format {
-        Format::Image => return None,
+        Format::Image | Format::Pdf => return None,
         Format::Markdown => content.lines().find_map(|l| {
             let h = l.trim_start_matches('#');
             (h.len() < l.len() && l.len() - h.len() <= 6 && h.starts_with(' '))
