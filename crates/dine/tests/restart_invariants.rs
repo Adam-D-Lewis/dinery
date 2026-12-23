@@ -262,7 +262,9 @@ impl Crew {
             Host::Solo(w) => w.d.new_agent(&args),
             Host::Worker(f) => common::device::new_on_worker(f, &args).await,
         };
-        w.wait_running(&paused).await;
+        // Its agent's program started: dined refuses to pause an agent
+        // that is starting.
+        w.d.wait_started(&paused).await;
         let r =
             w.d.request(Request::Pause {
                 workspace: paused.workspace.clone(),
