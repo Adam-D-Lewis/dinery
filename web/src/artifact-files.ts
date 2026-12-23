@@ -63,3 +63,22 @@ export function withFiles(html: string, urls: Map<string, string>): string {
 		return remoteImageButton(unescape(src[1]), unescape(alt)) ?? tag;
 	});
 }
+
+/** Where image `i` of a document's own files is written while the document is rendered: `slots` makes it a placeholder. */
+export const slotUrl = (i: number) => `dine-file:${i}`;
+
+/**
+ * Each `<img>` of a document's own image (`slotUrl`) as a placeholder with no address yet, `data-slot` naming the
+ * image: the page gives it its address once the image is here (artifact-images.ts), so each shows as it arrives.
+ */
+export function slots(html: string): string {
+	return html.replace(/<img\b([^>]*?) src="dine-file:(\d+)"/g, '<img data-slot="$2" class="artifact-img is-loading"$1');
+}
+
+/** One file to keep: each placeholder with the address of its image (`urls[slot]`), or none. */
+export function fillSlots(html: string, urls: (string | undefined)[]): string {
+	return html.replace(/<img data-slot="(\d+)" class="[^"]*"/g, (_, i: string) => {
+		const url = urls[Number(i)];
+		return url && SAFE.test(url) ? `<img src="${url}"` : "<img";
+	});
+}

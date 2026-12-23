@@ -25,7 +25,8 @@ import { artifactDays, downloadName, kindCounts, kindText, ofSandbox, readWhole,
 import { FilterChip } from "./filter-chip";
 import { Segmented } from "./segmented";
 import { appBase, atBase, formatRoute } from "./route";
-import { dataUrl, fileUrl, withFiles } from "./artifact-files";
+import { dataUrl, fileUrl, fillSlots, slots, slotUrl, withFiles } from "./artifact-files";
+import { ImageLoader } from "./artifact-images";
 import type { View } from "./view";
 import "./run-page.css";
 import "./artifacts-page.css";
@@ -94,66 +95,147 @@ async function inlined(dine: Dine, k: Kept, path: string | null, media: string):
 	return dataUrl(media, await readWhole((req) => dine.request(m.machine, req), k.artifact.id, path ?? undefined));
 }
 
-/** The images of `k` (its own files, and "" for an image document itself), as data: addresses. */
-async function allInlined(dine: Dine, k: Kept): Promise<Map<string, string>> {
+/** The images of `k`: its own files by path, and "" for an image document itself. */
+function imagePaths(a: Kept["artifact"]): string[] {
+	return a.format === "image" ? [""] : (a.files ?? []).map((f) => f.path);
+}
+
+/** A loader of `k`'s images as data: addresses, read from its machine (over iroh, or for a file to keep). */
+function inlineLoader(dine: Dine, k: Kept): ImageLoader {
 	const a = k.artifact;
-	const out = new Map<string, string>();
-	if (a.format === "image") out.set("", await inlined(dine, k, null, a.media ?? "image/png"));
-	for (const f of a.files ?? []) out.set(f.path, await inlined(dine, k, f.path, f.media));
-	return out;
+	const media = new Map((a.files ?? []).map((f) => [f.path, f.media]));
+	return new ImageLoader(imagePaths(a), (p) => (p === "" ? inlined(dine, k, null, a.media ?? "image/png") : inlined(dine, k, p, media.get(p) ?? "image/png")));
 }
 
 /**
- * Where to show each image of `k` from: over the sign-in proxy's port, the
- * address its machine serves it at; over iroh, its bytes as a data: address,
- * read once. Null until they are known.
+ * Where to show each image of `k` from, each as it arrives (artifact-images.ts): over the sign-in proxy's port, the
+ * address its machine serves it at, which the browser then loads; over iroh, its bytes as a data: address. Re-renders
+ * on every change, and stops reading when the page goes.
  */
-function useImages(dine: Dine, k: Kept): Map<string, string> | null {
+function useImages(dine: Dine, k: Kept): ImageLoader {
 	const a = k.artifact;
 	const base = dine.filesBase;
-	const direct = useMemo(() => {
-		if (!base) return null;
-		const m = new Map((a.files ?? []).map((f) => [f.path, fileUrl(base, k.machine, a.id, f.path)]));
-		if (a.format === "image") m.set("", fileUrl(base, k.machine, a.id, null));
-		return m;
+	const loader = useMemo(() => {
+		if (!base) return inlineLoader(dine, k);
+		return new ImageLoader(imagePaths(a), async (p) => fileUrl(base, k.machine, a.id, p === "" ? null : p));
 	}, [base, k.machine, a.id]);
-	const [read, setRead] = useState<{ id: string; urls: Map<string, string> } | null>(null);
+	const [, setVersion] = useState(0);
 	useEffect(() => {
-		if (direct || (read && read.id === a.id)) return;
-		void allInlined(dine, k).then(
-			(urls) => setRead({ id: a.id, urls }),
-			() => setRead({ id: a.id, urls: new Map() }),
-		);
-	}, [direct, a.id]);
-	return direct ?? (read?.id === a.id ? read.urls : null);
+		const off = loader.subscribe(() => setVersion((v) => v + 1));
+		loader.start();
+		return () => (off(), loader.stop());
+	}, [loader]);
+	return loader;
 }
 
-const NONE = new Map<string, string>();
+/** Gives each placeholder (`slots`) in `root` its image once it is here, a loading look until the browser shows it,
+ * and, when it failed, says so with a Retry button beside it. */
+function paintImages(root: HTMLElement, loader: ImageLoader, paths: string[]) {
+	for (const img of root.querySelectorAll<HTMLImageElement>("img[data-slot]")) {
+		const path = paths[Number(img.dataset.slot)];
+		if (path === undefined) continue;
+		const s = loader.get(path);
+		const tries = String(loader.tries(path));
+		if (s.state === "ready" && img.dataset.tries !== tries) {
+			img.dataset.tries = tries;
+			img.classList.add("is-loading");
+			img.src = s.url;
+		} else if (s.state !== "ready" && img.hasAttribute("src")) {
+			img.removeAttribute("src");
+			delete img.dataset.tries;
+		}
+		if (s.state === "loading") img.classList.add("is-loading");
+		img.classList.toggle("is-failed", s.state === "failed");
+		let note = img.nextElementSibling instanceof HTMLElement && img.nextElementSibling.dataset.retry === img.dataset.slot ? img.nextElementSibling : null;
+		if (s.state === "failed" && !note) {
+			const b = document.createElement("button");
+			b.type = "button";
+			b.className = "artifact-img-failed";
+			b.dataset.retry = img.dataset.slot;
+			img.after(b);
+			note = b;
+		}
+		if (s.state === "failed" && note) note.textContent = `${path} did not load. Retry`;
+		if (s.state !== "failed") note?.remove();
+	}
+}
+
+const MISSING_SHOWN = 3;
+
+/** What a file to keep lacks: how many images did not load, and the first few by name. */
+function missingText(missing: string[], all: number): string {
+	const names = missing.slice(0, MISSING_SHOWN).join(", ") + (missing.length > MISSING_SHOWN ? `, and ${missing.length - MISSING_SHOWN} more` : "");
+	return `Not downloaded: ${missing.length} of ${all} images did not load (${names}). Download again to try them again.`;
+}
 
 function ArtifactView({ dine, k, text, error, facts, agent, run, onDelete }: { dine: Dine; k: Kept; text: string | null; error: string | null; facts: [string, string][]; agent: View | null; run: View | null; onDelete: () => void }) {
 	const a = k.artifact;
-	const images = useImages(dine, k);
+	const loader = useImages(dine, k);
+	const paths = useMemo(() => imagePaths(a), [a.id]);
 	const rendered = useMemo(() => {
-		if (text === null) return "";
-		const files = images ?? NONE;
-		if (a.format === "image") return "";
-		return a.format === "html" ? withFiles(text, files) : renderMarkdown(text, { untrusted: a.untrusted, files });
-	}, [text, a.format, a.untrusted, images]);
+		if (text === null || a.format === "image") return "";
+		const files = new Map(paths.map((p, i) => [p, slotUrl(i)]));
+		return slots(a.format === "html" ? withFiles(text, files) : renderMarkdown(text, { untrusted: a.untrusted, files }));
+	}, [text, a.format, a.untrusted, paths]);
 	const html = useDiagrams(rendered, a.format === "markdown");
-	const image = a.format === "image" ? images?.get("") : undefined;
-	// One file to keep: every image in it as data:, wherever the page shows them from.
+	const body = useRef<HTMLElement>(null);
+	useEffect(() => {
+		if (body.current) paintImages(body.current, loader, paths);
+	});
+	// The browser's own word on each image it was given: shown, or not (its machine's address failed).
+	useEffect(() => {
+		const root = body.current;
+		if (!root) return;
+		const slotOf = (e: Event) => (e.target instanceof HTMLImageElement && e.target.dataset.slot !== undefined ? e.target : null);
+		const shown = (e: Event) => slotOf(e)?.classList.remove("is-loading");
+		const broke = (e: Event) => {
+			const img = slotOf(e);
+			const path = img ? paths[Number(img.dataset.slot)] : undefined;
+			if (img?.hasAttribute("src") && path !== undefined) loader.fail(path, "The image did not load");
+		};
+		const retry = (e: MouseEvent) => {
+			const b = e.target instanceof Element ? e.target.closest<HTMLElement>("[data-retry]") : null;
+			const path = b ? paths[Number(b.dataset.retry)] : undefined;
+			if (path !== undefined) loader.retry(path);
+		};
+		root.addEventListener("load", shown, true);
+		root.addEventListener("error", broke, true);
+		root.addEventListener("click", retry);
+		return () => {
+			root.removeEventListener("load", shown, true);
+			root.removeEventListener("error", broke, true);
+			root.removeEventListener("click", retry);
+		};
+	}, [loader, paths, html]);
+	const image = a.format === "image" ? loader.get("") : null;
+	const [saving, setSaving] = useState<string | null>(null);
+	// One file to keep, every image in it as data:: it waits for the images still on their way, tries the failed ones
+	// again, and says which are missing rather than keep a file without them.
 	const download = async () => {
+		if (saving) return;
 		try {
-			const inline = dine.filesBase ? await allInlined(dine, k) : (images ?? NONE);
-			let body = html;
-			for (const [path, url] of images ?? NONE) {
-				const data = inline.get(path);
-				if (data) body = body.split(`src="${url.replace(/&/g, "&amp;")}"`).join(`src="${data}"`);
-			}
-			if (a.format === "image") body = `<p><img src="${inline.get("") ?? ""}" alt=""></p>`;
-			saveFile(downloadName(a, "html"), runDocument({ title: a.title, facts, body }), "text/html");
+			const source = dine.filesBase ? inlineLoader(dine, k) : loader;
+			for (const p of source.missing()) source.retry(p);
+			source.start();
+			const waiting = () => paths.filter((p) => source.get(p).state === "loading").length;
+			const say = () => setSaving(waiting() ? `Waiting for ${waiting()} of ${paths.length} images` : "Saving");
+			const off = source.subscribe(say);
+			say();
+			const all = await source.settled();
+			off();
+			if (source !== loader) source.stop();
+			const missing = source.missing();
+			if (missing.length) return toast(missingText(missing, paths.length), "bad");
+			const url = (p: string) => {
+				const s = all.get(p);
+				return s?.state === "ready" ? s.url : undefined;
+			};
+			const doc = a.format === "image" ? `<p><img src="${url("") ?? ""}" alt=""></p>` : fillSlots(html, paths.map(url));
+			saveFile(downloadName(a, "html"), runDocument({ title: a.title, facts, body: doc }), "text/html");
 		} catch (e) {
 			toast(e instanceof Error ? e.message : String(e), "bad");
+		} finally {
+			setSaving(null);
 		}
 	};
 	const saveImage = async () => {
@@ -208,8 +290,8 @@ function ArtifactView({ dine, k, text, error, facts, agent, run, onDelete }: { d
 									<span class="run-action-label">Download .md</span>
 								</Button>
 							)}
-							<Button class="btn-quiet run-action" icon={Icon.download} aria-label="Download .html" title="Download as one HTML file" onClick={() => void download()}>
-								<span class="run-action-label">Download .html</span>
+							<Button class="btn-quiet run-action" icon={Icon.download} aria-label="Download .html" title={saving ?? "Download as one HTML file"} disabled={saving !== null} onClick={() => void download()}>
+								<span class="run-action-label">{saving ?? "Download .html"}</span>
 							</Button>
 						</>
 					)}
@@ -219,17 +301,24 @@ function ArtifactView({ dine, k, text, error, facts, agent, run, onDelete }: { d
 						{error ? (
 				<p class="run-error tone-bad">{error}</p>
 			) : a.format === "image" ? (
-				image ? (
+				image?.state === "ready" ? (
 					<figure class="artifact-image">
-						<img src={image} alt={a.title} />
+						<img key={loader.tries("")} src={image.url} alt={a.title} onError={() => loader.fail("", "The image did not load")} />
 					</figure>
+				) : image?.state === "failed" ? (
+					<p class="run-error tone-bad">
+						The image did not load: {image.error}.{" "}
+						<Button class="btn-quiet" onClick={() => loader.retry("")}>
+							Retry
+						</Button>
+					</p>
 				) : (
 					<span class="skeleton" style="height: 240px" />
 				)
 			) : text === null ? (
 				<span class="skeleton" style="height: 240px" />
 			) : (
-				<article class={`run-answer artifact-body is-${a.format}`} dangerouslySetInnerHTML={{ __html: html }} />
+				<article ref={body} class={`run-answer artifact-body is-${a.format}`} dangerouslySetInnerHTML={{ __html: html }} />
 			)}
 		</main>
 	);

@@ -39,7 +39,7 @@ Without `--title`, the title is the first heading, else the file name.
 
 ## On the document's page
 
-**Copy**, **Download .md** (Markdown), **Download image**, **Download .html** (one self-contained file), and **Delete**. Search (Ctrl K) finds documents by title and agent. A document stays until someone deletes it.
+**Copy**, **Download .md** (Markdown), **Download image**, **Download .html** (one self-contained file), and **Delete**. A document's images show one by one as they arrive, each in a placeholder until then; one that does not load says so and retries on a click, without holding back the others. **Download .html** waits for the images still on their way and keeps every one, or says which did not load and saves nothing. Search (Ctrl K) finds documents by title and agent. A document stays until someone deletes it.
 
 ## Safe to open
 

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { dataUrl, fileUrl, filesBase, withFiles } from "./artifact-files.ts";
+import { dataUrl, fileUrl, filesBase, fillSlots, slots, slotUrl, withFiles } from "./artifact-files.ts";
+import { renderMarkdown } from "./markdown.ts";
 
 test("over the sign-in proxy's port a document's image has its own address there, per machine", () => {
 	assert.equal(filesBase("wss://dine.example.com/ws"), "https://dine.example.com/ws/");
@@ -41,4 +42,24 @@ test("an HTML document's image on another server loads only on a click, its attr
 	assert.doesNotMatch(out, /<img/, out);
 	assert.ok(out.includes('data-src="https://tracker.example/p.png?run=42&amp;x=1"'), out);
 	assert.ok(out.includes('data-alt="chart &amp; &quot;more&quot;"') && out.includes("from tracker.example"), out);
+});
+
+test("a document's own images wait in placeholders, Markdown and HTML alike, and only they do", () => {
+	const urls = new Map([
+		["a.png", slotUrl(0)],
+		["img/b.png", slotUrl(1)],
+	]);
+	const html = slots(withFiles('<p>x</p><img src="https://dine-file.invalid/a.png" alt="A"><img src="https://dine-file.invalid/img/b.png">', urls));
+	assert.equal(html, '<p>x</p><img data-slot="0" class="artifact-img is-loading" alt="A"><img data-slot="1" class="artifact-img is-loading">');
+	const md = slots(renderMarkdown("![A](a.png) ![B](img/b.png) ![C](dine-file:1)", { files: urls }));
+	assert.ok(md.includes('<img data-slot="0" class="artifact-img is-loading" alt="A">') && md.includes('<img data-slot="1" class="artifact-img is-loading" alt="B">'), md);
+	// A document that names the placeholder itself gets nothing.
+	assert.equal(md.match(/data-slot/g)?.length, 2, md);
+	assert.doesNotMatch(md, /dine-file:/, md);
+});
+
+test("one file to keep fills every placeholder with its image, and only with an address that cannot leave the attribute", () => {
+	const html = '<p>x</p><img data-slot="0" class="artifact-img is-loading" alt="A"><img data-slot="1" class="artifact-img">';
+	assert.equal(fillSlots(html, ["data:image/png;base64,AAAA", "data:image/png;base64,BBBB"]), '<p>x</p><img src="data:image/png;base64,AAAA" alt="A"><img src="data:image/png;base64,BBBB">');
+	assert.equal(fillSlots('<img data-slot="0" class="artifact-img">', ['x" onerror="alert(1)']), "<img>");
 });

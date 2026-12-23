@@ -227,6 +227,37 @@
 	height: auto;
 }
 
+/* A document's own image still on its way (artifact-images.ts): a box of
+   its own that breathes, its alt text hidden, until the browser shows it. */
+.artifact-body img.artifact-img.is-loading {
+	display: block;
+	width: min(100%, 480px);
+	aspect-ratio: 4 / 3;
+	border-radius: 8px;
+	background: var(--surface-2);
+	color: transparent;
+	animation: breathe 1.6s ease-in-out infinite;
+}
+
+/* One that did not load says so in its place, and retries on a click. */
+.artifact-body img.artifact-img.is-failed {
+	display: none;
+}
+
+.artifact-img-failed {
+	display: block;
+	width: min(100%, 480px);
+	padding: var(--s3);
+	border: 1px dashed var(--line);
+	border-radius: 8px;
+	background: var(--surface-2);
+	color: var(--danger);
+	font: inherit;
+	text-align: start;
+	overflow-wrap: anywhere;
+	cursor: pointer;
+}
+
 /* An image document, shown whole within the column. */
 .artifact-image {
 	margin: 0;
