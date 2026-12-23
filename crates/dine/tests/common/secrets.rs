@@ -33,6 +33,9 @@ pub const CASES: &[&str] = &[
     "cloudflare-oauth",
     "wiki",
     "cloudflare-connection",
+    "slack",
+    // Granted only with approval: never inside a sandbox at all.
+    "twilio",
     "custom",
     "ssh",
     "kubernetes",
@@ -226,6 +229,49 @@ pub fn case(name: &str) -> (Credential, Vec<String>) {
                 ..Default::default()
             };
             (c, vec![token])
+        }
+        "slack" => {
+            let p = dine_proto::connectors::token_provider("slack").unwrap();
+            let token = random("xoxb-");
+            let c = Credential {
+                name: "slack-scan-token".into(),
+                env: p.env.clone(),
+                hosts: p.hosts.clone(),
+                headers: vec![p.header.clone()],
+                value: token.clone(),
+                connection: Some(Connection {
+                    provider: p.id.clone(),
+                    account: "Example · dine-bot".into(),
+                    token_scope: Some("token".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            (c, vec![token])
+        }
+        "twilio" => {
+            let p = dine_proto::connectors::token_provider("twilio").unwrap();
+            let secret = random("tw");
+            let c = Credential {
+                name: "twilio-scan-send".into(),
+                env: p.env.clone(),
+                hosts: p.hosts.clone(),
+                headers: vec![p.header.clone()],
+                value: format!("AC{}:{secret}", "0".repeat(32)),
+                connection: Some(Connection {
+                    provider: p.id.clone(),
+                    account: "Example Ltd".into(),
+                    token_scope: Some("send".into()),
+                    zones: vec![dine_proto::connectors::Reached {
+                        id: "+15005550006".into(),
+                        name: "SMS".into(),
+                        account: None,
+                    }],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            (c, vec![secret])
         }
         // The account id beside it is no secret; the token is.
         "cloudflare-connection" => {

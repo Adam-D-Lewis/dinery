@@ -47,6 +47,14 @@ async fn only_placeholders_inside(kind: &str) {
     let w = World::start();
     w.add_credential();
     place_machine(&w.d, &c).await;
+    let ask_only = c
+        .connection
+        .as_ref()
+        .and_then(|x| dine_proto::connectors::token_provider(&x.provider))
+        .is_some_and(|p| p.ask_only);
+    if ask_only {
+        return never_inside(&w, c, &secrets).await;
+    }
     // A cloud account's variable (GOOGLE_CLOUD_PROJECT) names its project,
     // which is no secret: the search below is what counts for it.
     let (name, env, brokered) = (
@@ -99,6 +107,45 @@ async fn only_placeholders_inside(kind: &str) {
     // The whole stand-in: every VM's variables and files, and every msb
     // command dine ran, commands inside the sandbox among them.
     let hits = found_in(&w.msb, &secrets);
+    assert!(hits.is_empty(), "{hits:#?}");
+}
+
+/// A credential granted only with approval: a plain grant is refused, and
+/// granted with approval nothing of it is anywhere the sandbox was given.
+async fn never_inside(w: &World, c: dine::vault::Credential, secrets: &[String]) {
+    use dine_proto::{PolicyChange, Request, Response};
+    let name = c.name.clone();
+    dine::vault::Vault::on(common::state_db(&w.d.home))
+        .add(c)
+        .unwrap();
+    let id =
+        w.d.new_agent(&["--agent", "claude", "--cred", "anthropic", "hello"]);
+    w.wait_running(&id).await;
+    let grant = |change| Request::UpdatePolicy {
+        workspace: id.workspace.clone(),
+        change,
+    };
+    match w
+        .d
+        .request(grant(PolicyChange::Grant {
+            credential: name.clone(),
+        }))
+        .await
+    {
+        Response::Error { message } => assert!(message.contains("--ask"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    match w
+        .d
+        .request(grant(PolicyChange::GrantAsk {
+            credential: name.clone(),
+        }))
+        .await
+    {
+        Response::Ok => {}
+        other => panic!("{other:?}\n{}", w.d.log()),
+    }
+    let hits = found_in(&w.msb, secrets);
     assert!(hits.is_empty(), "{hits:#?}");
 }
 
@@ -299,6 +346,8 @@ cases! {
     cloudflare_oauth_access_refresh_and_client_secret: "cloudflare-oauth";
     token_connector: "wiki";
     cloudflare_connection: "cloudflare-connection";
+    slack_connection: "slack";
+    twilio_only_with_approval: "twilio";
     custom: "custom";
     ssh_key: "ssh";
     kubernetes_token: "kubernetes";
@@ -340,6 +389,11 @@ fn a_gvisor_sandbox_with_dine_net_is_given_only_placeholders() {
         .unwrap();
         let n = match dine::policy::net_secrets(&p, std::slice::from_ref(&c)) {
             Ok(n) => n,
+            // Granted only with approval: refused everywhere, gVisor too.
+            Err(e) if e.to_string().contains("only with approval") => {
+                refused.push(*kind);
+                continue;
+            }
             Err(e) => {
                 let e = e.to_string();
                 assert!(e.contains("gVisor"), "{kind}: {e}");
