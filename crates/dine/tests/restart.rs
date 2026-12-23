@@ -442,6 +442,7 @@ async fn a_missed_schedule_run_at_start_is_created_once() {
             delegate: 0,
             browser_profiles: vec![],
             bare: None,
+            github: None,
         },
         when: When::At { at },
         tz: "UTC".into(),
