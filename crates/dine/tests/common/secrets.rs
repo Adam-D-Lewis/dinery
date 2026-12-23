@@ -148,51 +148,38 @@ pub fn case(name: &str) -> (Credential, Vec<String>) {
             };
             (c, vec![access, refresh, secret])
         }
-        // A ChatGPT (Codex) device-code connection: dined holds the refresh
-        // token and swaps the access token toward chatgpt.com only. The
-        // id_token's claims and the account id go into the sandbox in plain
-        // (identity, not secrets), but never its signature: a signed id_token
-        // trades for an OpenAI API key. The vault copy here is signed, as an
-        // older or hand-made one might be, to prove the sandbox gets it
-        // unsigned all the same.
+        // A ChatGPT (Codex) connection through OpenAI's token sharing: dined
+        // holds the refresh token and its issued client, and the access
+        // token goes toward api.openai.com only.
         "chatgpt" => {
             let p = dine_proto::connectors::provider("chatgpt").unwrap();
-            let (access, refresh) = (random("sk-chatgpt-access-"), random("rt-"));
-            let b64 = |b: &[u8]| data_encoding::BASE64URL_NOPAD.encode(b);
-            let signature = b64(random("id-token-signature-").as_bytes());
-            let id_token = format!(
-                "{}.{}.{signature}",
-                b64(br#"{"alg":"RS256"}"#),
-                b64(br#"{"email":"alice@example.com","https://api.openai.com/auth":{"chatgpt_account_id":"acct-123","chatgpt_plan_type":"pro"}}"#),
-            );
+            let (access, refresh) = (random("at-chatgpt-access-"), random("rt-"));
             let scopes: Vec<String> = p.scopes.iter().map(|s| s.scope.clone()).collect();
             let c = Credential {
                 name: "chatgpt-scan".into(),
                 env: p.env.clone(),
-                hosts: vec!["chatgpt.com".into(), "auth.openai.com".into()],
+                hosts: p.hosts_for(&scopes),
                 headers: vec![p.header.clone()],
                 value: access.clone(),
                 oauth: Some(dine::oauth::Refresh {
                     token_url: p.token_url.clone(),
-                    client_id: dine::codex::CLIENT_ID.into(),
+                    client_id: "oaiapp_scan".into(),
                     client_secret: String::new(),
                     refresh_token: refresh.clone(),
                     scopes,
                     expires: 4_000_000_000,
+                    resource: Some(dine::codex::RESOURCE.into()),
                     ..Default::default()
                 }),
                 connection: Some(Connection {
                     provider: p.id.clone(),
                     account: "alice@example.com".into(),
-                    id_token: Some(id_token),
-                    account_id: Some("acct-123".into()),
                     ..Default::default()
                 }),
                 ..Default::default()
             };
-            (c, vec![access, refresh, signature])
+            (c, vec![access, refresh])
         }
-        // A Cloudflare account connected through the owner's OAuth client.
         "cloudflare-oauth" => {
             let p = dine_proto::connectors::provider("cloudflare").unwrap();
             let (access, refresh, secret) = (random("cfoa_"), random("cfor_"), random("cfcs_"));

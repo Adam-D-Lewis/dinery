@@ -427,25 +427,6 @@ pub struct Connection {
     /// token of the same account is a connection of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_id: Option<String>,
-    /// For a ChatGPT (Codex) device-code connection: the OpenAI id_token (a
-    /// JWT) with its signature replaced (`crate::codex::unsigned`), which
-    /// Codex parses locally for the account and plan, and the ChatGPT account
-    /// id (a UUID) it routes with. A real, signed id_token would grant an API
-    /// key by token exchange; this one grants nothing, so both go into the
-    /// sandbox as plain values, written into `~/.codex/auth.json` by the boot
-    /// step (`presets::CODEX_AUTH_FILE`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id_token: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account_id: Option<String>,
-    /// For a ChatGPT (Codex) connection: whether it also reaches the apps
-    /// and plugins connected to the ChatGPT account (`dine connect chatgpt
-    /// --apps`). Without it the guard puts the access token only on Codex's
-    /// own paths (`api_guard::credential_paths`). OpenAI grants every sign-in
-    /// the same OAuth scopes, so this, not the scopes, says which it is
-    /// (`crate::codex::catalogue_scopes`).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub apps: bool,
     /// The accounts and zones the token reached when it was connected
     /// (Cloudflare), and when it expires, in Unix seconds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -454,18 +435,6 @@ pub struct Connection {
     pub zones: Vec<dine_proto::connectors::Reached>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires: Option<u64>,
-}
-
-impl Connection {
-    /// Whether it reaches more than its agent's model: a ChatGPT connection
-    /// made with `--apps` also reaches the apps and plugins connected to the
-    /// ChatGPT account (mail, files). Its token then goes to any ChatGPT
-    /// path (`api_guard::credential_paths`), an orchestrator asks before
-    /// typing into a sandbox that holds it (`policy::powers`), and no agent
-    /// gets it unless it is chosen for it.
-    pub fn reaches_chatgpt_apps(&self) -> bool {
-        self.provider == "chatgpt" && self.apps
-    }
 }
 
 impl Credential {
@@ -773,9 +742,9 @@ pub fn check(c: &Credential) -> Result<(), VaultError> {
             return Err(VaultError::BadTokenUrl);
         }
         let ok = |v: &str| !v.is_empty() && v.len() <= 4096 && !v.contains(['\n', '\r', '\0']);
-        // A public OAuth client (device-code, e.g. ChatGPT for Codex) has no
-        // secret, so an empty one is allowed; it is just never sent (oauth.rs).
-        let secret_ok = |v: &str| v.len() <= 4096 && !v.contains(['\n', '\r', '\0']);
+        // A public client (ChatGPT for Codex) has no secret, so an empty one
+        // is allowed; it is then never sent (`oauth::refresh`).
+        let secret_ok = |v: &str| v.is_empty() || ok(v);
         if !ok(&o.client_id) || !secret_ok(&o.client_secret) || !ok(&o.refresh_token) {
             return Err(VaultError::BadValue);
         }

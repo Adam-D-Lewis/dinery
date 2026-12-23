@@ -991,8 +991,9 @@ pub fn guard_swaps(
         let Some((_, real)) = env.iter().find(|(n, _)| *n == s.name) else {
             continue;
         };
-        let owner = owner_of(p, vault, real);
-        let credential = owner.map(|c| plain_name(&c.name)).unwrap_or_default();
+        let credential = owner_of(p, vault, real)
+            .map(|c| plain_name(&c.name))
+            .unwrap_or_default();
         // The credential's own kind of variable, from the secret's own
         // variable (never a lookup by value), for where it may go.
         let kind = env
@@ -1027,7 +1028,7 @@ pub fn guard_swaps(
                     true => vec!["Authorization".into()],
                     false => s.headers.clone(),
                 },
-                paths: crate::api_guard::credential_paths(&kind, h, owner),
+                paths: crate::api_guard::only_paths(&kind, h),
             });
         }
     }
@@ -1123,26 +1124,6 @@ fn generate_all(p: &Policy, vault: &[Credential]) -> Result<(SecretRules, Secret
                     rules
                         .env
                         .push((crate::cloudflare::ACCOUNT_ENV.into(), id.to_owned()));
-                }
-            }
-            // A ChatGPT (Codex) connection: the id_token, unsigned, and the
-            // account id, for the boot step to write into `~/.codex/auth.json`.
-            // Codex reads only the claims; a real (signed) id_token would be
-            // a credential (`crate::codex::unsigned`), so it is unsigned here
-            // too. Neither value is then a secret, so they go in plain, like
-            // the Cloudflare account id above. The first account's are the
-            // ones Codex reads from the plain variables.
-            if first && let Some(conn) = c.connection.as_ref().filter(|x| x.provider == "chatgpt") {
-                if let Some(id_token) = &conn.id_token {
-                    rules.env.push((
-                        "CODEX_CHATGPT_ID_TOKEN".into(),
-                        crate::codex::unsigned(id_token),
-                    ));
-                }
-                if let Some(aid) = &conn.account_id {
-                    rules
-                        .env
-                        .push(("CODEX_CHATGPT_ACCOUNT_ID".into(), aid.clone()));
                 }
             }
             continue;
@@ -1543,19 +1524,12 @@ pub fn default_credentials(vault: &[Credential], sign_ins: &[&str]) -> DefaultCr
         by_env.entry(&c.env).or_default().push(c);
     }
     // A sign-in that is a connection (made to sign this agent in) is
-    // chosen when none of the agent's sign-ins is on by default; never one
-    // that reaches more than the model (the ChatGPT apps), which is given
-    // only when chosen.
+    // chosen when none of the agent's sign-ins is on by default.
     if !kinds.iter().any(|k| by_env.contains_key(k.env))
         && let Some(c) = kinds.iter().find_map(|k| {
             vault
                 .iter()
-                .filter(|c| {
-                    c.env == k.env
-                        && c.connection
-                            .as_ref()
-                            .is_some_and(|x| !x.reaches_chatgpt_apps())
-                })
+                .filter(|c| c.env == k.env && c.connection.is_some())
                 .min_by_key(|c| plain_name(&c.name))
         })
     {
@@ -1618,19 +1592,15 @@ pub fn sign_in_credentials(vault: &[Credential], sign_ins: &[&str]) -> Vec<Strin
 
 /// Which of `names`, held as `held` says, are more than a model sign-in:
 /// any credential but one with a preset's sign-in variable that reaches
-/// only that preset's hosts and nothing past its model there (not a ChatGPT
-/// connection that reaches the account's apps). A name `held` lacks counts too.
+/// only that preset's hosts. A name `held` lacks counts too.
 pub fn powers(names: &[String], held: &[Credential]) -> Vec<String> {
     let sign_in_only = |c: &Credential| {
-        !c.connection
-            .as_ref()
-            .is_some_and(crate::vault::Connection::reaches_chatgpt_apps)
-            && crate::presets::CREDENTIALS.iter().any(|p| {
-                crate::presets::sign_in_envs().any(|e| e == p.env)
-                    && p.env == c.env
-                    && !c.hosts.is_empty()
-                    && c.hosts.iter().all(|h| p.hosts.contains(&h.as_str()))
-            })
+        crate::presets::CREDENTIALS.iter().any(|p| {
+            crate::presets::sign_in_envs().any(|e| e == p.env)
+                && p.env == c.env
+                && !c.hosts.is_empty()
+                && c.hosts.iter().all(|h| p.hosts.contains(&h.as_str()))
+        })
     };
     names
         .iter()

@@ -22,16 +22,15 @@ pub struct Provider {
     pub sign_in: bool,
     /// dine's own client for it, not one the owner makes: `antigravity`
     /// (agy's, `dine::antigravity`). Its redirect is the provider's page
-    /// that shows the code, which the person pastes back. For a
-    /// `device_code` provider it is the public client id itself (no secret).
+    /// that shows the code, which the person pastes back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub builtin_client: Option<String>,
-    /// Signs in with OAuth's device-code grant, not the authorization-code
-    /// flow: `dine connect <id>` shows a URL and a code, which the person
-    /// approves in any browser (ChatGPT for Codex, `dine::codex`). The
-    /// authorization-code `connect` path is not used for it.
+    /// Signs in through OpenAI's Sign in with ChatGPT token sharing, with a
+    /// client each person registers on their first sign-in (`dine::codex`),
+    /// not through an OAuth client of the owner's: its own request pair
+    /// (`ChatgptConnectBegin`, `ChatgptConnectFinish`), not `ConnectBegin`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub device_code: bool,
+    pub token_sharing: bool,
     pub auth_url: String,
     pub token_url: String,
     /// Where a disconnect revokes the refresh token (RFC 7009).
@@ -44,6 +43,9 @@ pub struct Provider {
     /// (`prompt=select_account consent`), so another account can be picked.
     #[serde(default)]
     pub new_account_params: BTreeMap<String, String>,
+    /// Empty, and unused, for a `token_sharing` provider: its id_token names
+    /// the account.
+    #[serde(default)]
     pub identity: Identity,
     /// The variable a sandbox gets, holding a placeholder for the access token.
     pub env: String,
@@ -59,7 +61,7 @@ pub struct Provider {
 
 /// How dined finds whose account a connection is: a GET with the new access
 /// token, and the JSON field naming the account.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Identity {
     pub url: String,
     /// Requested with every connection so `url` answers.
@@ -140,7 +142,10 @@ impl Provider {
             ("auth_url", Some(&self.auth_url)),
             ("token_url", Some(&self.token_url)),
             ("revoke_url", self.revoke_url.as_ref()),
-            ("identity.url", Some(&self.identity.url)),
+            (
+                "identity.url",
+                (!self.token_sharing).then_some(&self.identity.url),
+            ),
         ];
         for (what, url) in urls {
             if let Some(u) = url
@@ -165,7 +170,12 @@ impl Provider {
         {
             out.push(format!("header {:?} is not a header name", self.header));
         }
-        if self.identity.field.is_empty() {
+        if self.token_sharing && self.identity != Identity::default() {
+            out.push(
+                "a token-sharing provider names its account from the id_token: no identity".into(),
+            );
+        }
+        if !self.token_sharing && self.identity.field.is_empty() {
             out.push("identity.field is empty".into());
         }
         let blank = |f: &Option<String>| f.as_ref().is_some_and(|x| x.is_empty());

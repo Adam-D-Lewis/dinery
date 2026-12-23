@@ -129,10 +129,6 @@ const IDENTITIES: &[(&str, &[&str])] = &[
     ),
     ("google", GOOGLE),
     ("google-token", &[TOKEN_HOST]),
-    // ChatGPT (Codex): its backend API, and OpenAI's token endpoint, which
-    // the guard answers Codex's refresh at (`crate::codex`).
-    ("codex", &[CODEX_API]),
-    ("codex-token", &[CODEX_TOKEN]),
 ];
 
 /// Google Antigravity's hosts (`docs/connectors.md`, Google Antigravity).
@@ -149,35 +145,8 @@ const GOOGLE: &[&str] = &[
 /// agy makes next goes out with the access token dine holds now.
 pub const TOKEN_HOST: &str = "oauth2.googleapis.com";
 
-/// ChatGPT's backend API, where Codex spends the access token.
-pub const CODEX_API: &str = crate::codex::API_HOST;
-
-/// OpenAI's token endpoint host. Codex refreshes there with the dummy
-/// refresh token dine wrote into `auth.json`; the guard answers that refresh
-/// itself with the placeholder (exactly as it does agy's at `TOKEN_HOST`),
-/// and no token of dine's goes into any call to it. Every other call from
-/// the sandbox there is refused (`refused`).
-pub const CODEX_TOKEN: &str = crate::codex::AUTH_HOST;
-
-/// Whether `host` is a token endpoint whose refresh the guard answers (agy's
-/// or Codex's): its body is read whole, to see whose refresh token it carries.
-fn is_token_host(host: &str) -> bool {
-    host == TOKEN_HOST || host == CODEX_TOKEN
-}
-
-/// The refresh call ("METHOD /path") the guard answers at token host `host`:
-/// agy's `POST /token`, Codex's `POST /oauth/token`. `None` for any other host.
-fn refresh_call(host: &str) -> Option<&'static str> {
-    match host {
-        TOKEN_HOST => Some("POST /token"),
-        CODEX_TOKEN => Some("POST /oauth/token"),
-        _ => None,
-    }
-}
-
-/// How long a CLI is told the placeholder it gets on a refresh lasts, as
-/// Google says of its access tokens (agy; Codex ignores it, keeping the real
-/// id_token's own expiry).
+/// How long agy is told the placeholder it gets on a refresh lasts, as
+/// Google says of its access tokens.
 const REFRESHED_LASTS: u64 = 3599;
 
 /// One identity's CA, certificate and key (DER), made the first time. The
@@ -259,78 +228,10 @@ pub struct Swap {
     pub headers: Vec<String>,
     /// The credential's name, for the network audit log.
     pub credential: String,
-    /// The only calls on `host` it goes with, as "METHOD /path", or
-    /// "* /prefix/" for any call under a path ending in `/`, and
-    /// "! /prefix/" for none under it, whatever else allows it
-    /// (`only_paths`, `on_paths`; HEAD counts as GET); any call when empty.
+    /// The only calls on `host` it goes with, as "METHOD /path"
+    /// (`only_paths`; HEAD counts as GET); any call when empty.
     pub paths: Vec<String>,
 }
-
-/// Whether `call` ("METHOD /path", the path made plain by `plain_path`, so
-/// no `..`, `.` or encoded `/` steps out of a prefix) is one of `paths`:
-/// an exact "METHOD /path", or under a "* /prefix/" (any method), and under
-/// no "! /prefix/". A path with an empty segment (`//`) is on none, since a
-/// server may read it as `/`; a "! /prefix/" also covers the prefix without
-/// its last `/`, in any letter case.
-fn on_paths(paths: &[String], call: &str) -> bool {
-    let path = call.split_once(' ').map_or("", |(_, p)| p);
-    if path.contains("//") {
-        return false;
-    }
-    let under = |prefix: &str| prefix.ends_with('/') && path.starts_with(prefix);
-    let lower = path.to_ascii_lowercase();
-    let denied = paths
-        .iter()
-        .filter_map(|p| p.strip_prefix("! "))
-        .map(str::to_ascii_lowercase)
-        .any(|d| lower.starts_with(&d) || lower == d.trim_end_matches('/'));
-    !denied
-        && paths.iter().any(|p| match p.strip_prefix("* ") {
-            Some(prefix) => under(prefix),
-            None => p == call,
-        })
-}
-
-/// Where a ChatGPT connection's access token goes on `chatgpt.com` when it
-/// is for Codex only (the default), from the openai/codex source at
-/// rust-v0.169.0 and `dine audit net`. Codex's model API
-/// (`/backend-api/codex/`: responses, compaction, models, analytics) but
-/// not the git repositories OpenAI hosts for the account
-/// (`/backend-api/codex/sites/`, Codex's git credential helper); and of
-/// `/backend-api/wham/` only the calls the CLI makes about its own use
-/// (usage, rate limits, settings, profile), not Codex Cloud (`tasks`,
-/// `environments`: GitHub repositories connected through ChatGPT), remote
-/// control (`remote/`, which mints a token of its own), spending reset
-/// credits or emailing the account's admins. Never the apps and plugins
-/// connected to the ChatGPT account (`/backend-api/ps/`) or the rest of
-/// ChatGPT.
-const CODEX_PATHS: &[&str] = &[
-    "* /backend-api/codex/",
-    CHATGPT_SITES,
-    "GET /backend-api/wham/usage",
-    "POST /backend-api/wham/usage/thread_usage/query",
-    "POST /backend-api/wham/usage/thread-estimates/query",
-    "GET /backend-api/wham/rate-limit-reset-credits",
-    "GET /backend-api/wham/accounts/check",
-    "GET /backend-api/wham/profiles/me",
-    "GET /backend-api/wham/settings/user",
-    "GET /backend-api/wham/config/bundle",
-    "GET /backend-api/wham/workspace-messages",
-    "GET /backend-api/wham/security-setup",
-    "GET /backend-api/wham/agent-identities/jwks",
-];
-
-/// The calls on `chatgpt.com` that hand out a credential of their own, which
-/// no ChatGPT connection's token goes to: the git repositories OpenAI hosts
-/// for the account (Codex's git credential helper) and remote control
-/// (enrolling mints a token).
-const CHATGPT_SITES: &str = "! /backend-api/codex/sites/";
-const CHATGPT_REMOTE: &str = "! /backend-api/wham/remote/";
-
-/// Where a ChatGPT connection made with `--apps` goes on `chatgpt.com`: any
-/// path, the apps and plugins of the account and Codex Cloud included, but
-/// none that hands out a credential of its own.
-const CHATGPT_APPS_PATHS: &[&str] = &["* /", CHATGPT_SITES, CHATGPT_REMOTE];
 
 /// The only paths on `host` that credential variable `env`'s value goes
 /// to; empty for any. Google Antigravity's token reaches
@@ -345,37 +246,7 @@ pub fn only_paths(env: &str, host: &str) -> Vec<String> {
         // Its placeholder answers agy's refresh there (`TOKEN_HOST`); the
         // real value goes in no call to it.
         ("ANTIGRAVITY_OAUTH_TOKEN", TOKEN_HOST) => vec!["POST /token".into()],
-        // Codex's access token is spent only at chatgpt.com, on Codex's own
-        // paths unless the connection reaches the ChatGPT apps
-        // (`credential_paths`); the real value goes in no call to OpenAI's
-        // token endpoint, where its placeholder answers Codex's refresh
-        // (`CODEX_TOKEN`).
-        ("CODEX_CHATGPT_OAUTH_TOKEN", CODEX_API) => {
-            CODEX_PATHS.iter().map(|p| (*p).to_owned()).collect()
-        }
-        ("CODEX_CHATGPT_OAUTH_TOKEN", CODEX_TOKEN) => vec!["POST /oauth/token".into()],
         _ => Vec::new(),
-    }
-}
-
-/// `only_paths` for credential `c`'s value: a ChatGPT connection made with
-/// `--apps` (`Connection::apps`) reaches any path on chatgpt.com, the apps
-/// and plugins of the ChatGPT account included, but none that hands out a
-/// credential (`CHATGPT_APPS_PATHS`); every other credential, and
-/// a Codex-only ChatGPT connection, reaches what `only_paths` says.
-pub fn credential_paths(
-    env: &str,
-    host: &str,
-    c: Option<&crate::vault::Credential>,
-) -> Vec<String> {
-    let apps = c
-        .and_then(|c| c.connection.as_ref())
-        .is_some_and(crate::vault::Connection::reaches_chatgpt_apps);
-    match (env, host.to_ascii_lowercase().as_str()) {
-        ("CODEX_CHATGPT_OAUTH_TOKEN", CODEX_API) if apps => {
-            CHATGPT_APPS_PATHS.iter().map(|p| (*p).to_owned()).collect()
-        }
-        _ => only_paths(env, host),
     }
 }
 
@@ -436,42 +307,20 @@ fn answer(status: StatusCode, message: &str) -> Response<Out> {
         .expect("a valid response")
 }
 
-/// Reads a request body whole (up to `MAX_BODY`), to inspect it.
-async fn read_whole(body: Incoming) -> anyhow::Result<(Option<Bytes>, Option<Incoming>)> {
-    let b = http_body_util::Limited::new(body, MAX_BODY)
-        .collect()
-        .await
-        .map_err(|_| anyhow::anyhow!("dine reads at most {MAX_BODY} bytes of a call here"))?
-        .to_bytes();
-    Ok((Some(b), None))
-}
-
-/// The `grant_type` and `refresh_token` a refresh body carries, from a form
-/// body (agy) or a JSON object (Codex sends its refresh as JSON).
-fn refresh_fields(body: &[u8]) -> (Option<String>, Option<String>) {
-    // A JSON object body: `{"grant_type":"refresh_token","refresh_token":…}`.
-    if let Ok(serde_json::Value::Object(m)) = serde_json::from_slice::<serde_json::Value>(body) {
-        let s = |k: &str| m.get(k).and_then(|v| v.as_str()).map(str::to_owned);
-        return (s("grant_type"), s("refresh_token"));
-    }
+/// The guard's answer to a refresh at `TOKEN_HOST` whose form `body`
+/// carries the dummy refresh token dine writes for agy: the placeholder of
+/// the first credential whose token goes with that refresh, or Google's own
+/// refusal when none does. Never Google's: the dummy does not leave.
+/// `None` for any other call, which goes on to Google.
+fn refreshed(body: &[u8], swaps: &[Swap], noted: &mut Seen) -> Option<Response<Out>> {
     let form: Vec<(String, String)> = form_urlencoded::parse(body).into_owned().collect();
-    let f = |k: &str| form.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
-    (f("grant_type"), f("refresh_token"))
-}
-
-/// The guard's answer to a refresh at a token host (`call` is its
-/// "METHOD /path") whose `body` carries the dummy refresh token dine wrote
-/// for a CLI: the placeholder of the first credential whose token goes with
-/// that refresh, or an `invalid_grant` when none does. Never the provider's:
-/// the dummy does not leave. `None` for any other call, which passes on.
-fn refreshed(body: &[u8], call: &str, swaps: &[Swap], noted: &mut Seen) -> Option<Response<Out>> {
-    let (grant, refresh) = refresh_fields(body);
-    if grant.as_deref() != Some("refresh_token")
-        || !refresh?.starts_with(crate::presets::AGY_DUMMY_REFRESH)
+    let field = |k: &str| form.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+    if field("grant_type") != Some("refresh_token")
+        || !field("refresh_token")?.starts_with(crate::presets::AGY_DUMMY_REFRESH)
     {
         return None;
     }
-    let call = call.to_owned();
+    let call = "POST /token".to_owned();
     let (status, body) = match swaps.iter().find(|s| s.paths.contains(&call)) {
         Some(s) => {
             noted.credential = Some(s.credential.clone());
@@ -485,11 +334,14 @@ fn refreshed(body: &[u8], call: &str, swaps: &[Swap], noted: &mut Seen) -> Optio
             )
         }
         None => {
-            let why = "dine: this sandbox holds no connection for this sign-in";
-            noted.refused = Some(why.into());
+            noted.refused =
+                Some("dine: this sandbox holds no Google Antigravity connection".into());
             (
                 StatusCode::BAD_REQUEST,
-                serde_json::json!({ "error": "invalid_grant", "error_description": why }),
+                serde_json::json!({
+                    "error": "invalid_grant",
+                    "error_description": "dine: this sandbox holds no Google Antigravity connection",
+                }),
             )
         }
     };
@@ -581,20 +433,6 @@ pub fn refused(host: &str, method: &Method, path: &str, body: &[u8]) -> Option<S
             "dine: {what} would hand the sandbox a credential; dine keeps credentials outside it"
         ))
     };
-    // OpenAI's sign-in server: Codex's refresh with dine's dummy is
-    // answered before this (`refreshed`), and nothing else from the
-    // sandbox goes there. dine holds the sign-in, so no grant there does
-    // the sandbox any good, and one does harm: Codex's own login trades
-    // an id_token for an OpenAI API key (`obtain_api_key`, an RFC 8693
-    // token exchange). The sandbox's id_token is unsigned
-    // (`crate::codex::unsigned`), so OpenAI would refuse it besides.
-    // Reads too: nothing there is the sandbox's to read.
-    if host.eq_ignore_ascii_case(CODEX_TOKEN) {
-        return Some(format!(
-            "dine: {method} {} to OpenAI's sign-in server is refused: dine holds the ChatGPT sign-in outside the sandbox, and lets only Codex's refresh, which it answers itself",
-            path.split('?').next().unwrap_or("")
-        ));
-    }
     let off_list = || {
         Some(format!(
             "dine: {method} {} is not one of the ordinary writes dine lets through to {host}: \
@@ -649,9 +487,6 @@ pub fn refused(host: &str, method: &Method, path: &str, body: &[u8]) -> Option<S
         // No token of dine's goes in there: what it hands out, it hands to
         // a sign-in the sandbox already has.
         TOKEN_HOST => None,
-        // Codex's own backend API: its ChatGPT-plan token mints no
-        // credential of the sandbox's own, so every call passes.
-        CODEX_API => None,
         _ => why("a call to a host dine does not guard"),
     }
 }
@@ -1252,19 +1087,33 @@ impl Guard {
         let azure_write = host == "management.azure.com"
             && !matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS);
         let (whole, streamed) = match host {
-            "graph.microsoft.com" => read_whole(body).await?,
-            h if is_token_host(h) => read_whole(body).await?,
-            _ if azure_write => read_whole(body).await?,
+            "graph.microsoft.com" | TOKEN_HOST => {
+                let b = http_body_util::Limited::new(body, MAX_BODY)
+                    .collect()
+                    .await
+                    .map_err(|_| {
+                        anyhow::anyhow!("dine reads at most {MAX_BODY} bytes of a call here")
+                    })?
+                    .to_bytes();
+                (Some(b), None)
+            }
+            _ if azure_write => {
+                let b = http_body_util::Limited::new(body, MAX_BODY)
+                    .collect()
+                    .await
+                    .map_err(|_| {
+                        anyhow::anyhow!("dine reads at most {MAX_BODY} bytes of a call here")
+                    })?
+                    .to_bytes();
+                (Some(b), None)
+            }
             _ => (None, Some(body)),
         };
         let seen = whole.as_deref().unwrap_or(&[]);
-        // A refresh of the dummy token at a token host is answered here with
-        // the placeholder (agy at `/token`, Codex at `/oauth/token`); the
-        // dummy never leaves, and the next call goes out with the current token.
-        if parts.method == Method::POST
-            && let Some(call) = refresh_call(host)
-            && plain_path(&path).map(|p| format!("POST {p}")).as_deref() == Some(call)
-            && let Some(r) = refreshed(seen, call, swaps, noted)
+        if host == TOKEN_HOST
+            && parts.method == Method::POST
+            && plain_path(&path).as_deref() == Some("/token")
+            && let Some(r) = refreshed(seen, swaps, noted)
         {
             return Ok(r);
         }
@@ -1292,37 +1141,12 @@ impl Guard {
         };
         let call = plain_path(&path).map(|p| format!("{read} {p}"));
         let on_path =
-            |s: &&Swap| s.paths.is_empty() || call.as_ref().is_some_and(|c| on_paths(&s.paths, c));
-        // A token endpoint needs no token in a header.
-        let swaps: &[Swap] = match is_token_host(host) {
-            true => &[],
-            false => swaps,
+            |s: &&Swap| s.paths.is_empty() || call.as_ref().is_some_and(|c| s.paths.contains(c));
+        // Google's token endpoint needs no token in a header.
+        let swaps: &[Swap] = match host {
+            TOKEN_HOST => &[],
+            _ => swaps,
         };
-        // A Codex-only ChatGPT connection's placeholder on a path its token
-        // does not go to (the account's apps and plugins, `/backend-api/ps/`,
-        // or the rest of ChatGPT) is refused here: nothing goes out, and
-        // Codex gets no 401, which it would take for a lapsed sign-in.
-        if host == CODEX_API
-            && let Some(s) = swaps.iter().find(|s| {
-                !on_path(s)
-                    && parts.headers.iter().any(|(name, v)| {
-                        s.headers
-                            .iter()
-                            .any(|h| h.eq_ignore_ascii_case(name.as_str()))
-                            && v.to_str().is_ok_and(|t| t.contains(&s.placeholder))
-                    })
-            })
-        {
-            let why = format!(
-                "dine: ChatGPT connection {} does not go to {}: one made for Codex only goes to Codex's own paths (`dine connect chatgpt --apps` makes one that reaches the ChatGPT apps too), and none goes where ChatGPT hands out a credential of its own (Codex's git sites, remote control)",
-                s.credential,
-                path.split('?').next().unwrap_or("")
-            );
-            tracing::info!(host, "api guard refused: {why}");
-            noted.credential = Some(s.credential.clone());
-            noted.refused = Some(why.clone());
-            return Ok(answer(StatusCode::FORBIDDEN, &why));
-        }
         for (name, v) in parts.headers.iter_mut() {
             let Ok(t) = v.to_str() else { continue };
             let mine: Vec<&Swap> = swaps

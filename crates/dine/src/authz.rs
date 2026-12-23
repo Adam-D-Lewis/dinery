@@ -567,7 +567,7 @@ pub fn authorize(p: &Principal, r: &Request, now: u64) -> bool {
             | TokenConnect { .. }
             | ConnectFinish { .. }
             | ChatgptConnectBegin { .. }
-            | ChatgptConnectPoll { .. }
+            | ChatgptConnectFinish { .. }
             | GithubAppBegin { .. }
             | GithubInstalled { .. }
             | AwsConnectBegin { .. }

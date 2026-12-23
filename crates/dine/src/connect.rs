@@ -607,32 +607,16 @@ pub(crate) fn vault_name(provider: &str, account: &str, access: &str, prefix: &s
     format!("{prefix}{}", name.trim_end_matches('-'))
 }
 
-/// The scopes an OAuth connection holds, as the catalogue names them: what
-/// its grant says, or for ChatGPT, whose sign-ins OpenAI all grants the same
-/// OAuth scopes, the connection's own choice (`crate::codex::catalogue_scopes`).
-/// Its label, access and name are made from these, and two connections of
-/// one account are one only when these match (`place`).
-pub fn scopes_of(c: &Credential) -> Vec<String> {
-    match c.connection.as_ref() {
-        Some(conn) if conn.provider == "chatgpt" => crate::codex::catalogue_scopes(conn.apps),
-        _ => c
-            .oauth
-            .as_ref()
-            .map(|o| o.scopes.clone())
-            .unwrap_or_default(),
-    }
-}
-
 /// The catalogue scopes a credential holds, sorted, to compare connections.
 fn access_of(c: &Credential) -> Vec<String> {
     if let Some(scope) = c.connection.as_ref().and_then(|x| x.token_scope.clone()) {
         return vec![scope];
     }
-    let (Some(conn), Some(_)) = (&c.connection, &c.oauth) else {
+    let (Some(conn), Some(o)) = (&c.connection, &c.oauth) else {
         return Vec::new();
     };
     let mut ids = dine_proto::connectors::provider(&conn.provider)
-        .map(|p| p.scope_ids(&scopes_of(c)))
+        .map(|p| p.scope_ids(&o.scopes))
         .unwrap_or_default();
     ids.sort();
     ids
@@ -724,6 +708,7 @@ fn credential(
             refused: false,
             github_installation: None,
             renewed: Some(crate::daemon::now()),
+            resource: None,
         }),
         ..Default::default()
     }
@@ -762,8 +747,11 @@ pub async fn revoke(
         f.append_pair("token", token)
             .append_pair("token_type_hint", hint);
         if let Some((id, secret)) = client {
-            f.append_pair("client_id", id)
-                .append_pair("client_secret", secret);
+            f.append_pair("client_id", id);
+            // A public client (ChatGPT for Codex) has none to send.
+            if !secret.is_empty() {
+                f.append_pair("client_secret", secret);
+            }
         }
         f.finish()
     };

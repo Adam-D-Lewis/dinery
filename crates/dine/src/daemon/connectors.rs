@@ -248,11 +248,11 @@ impl Daemon {
         };
         let id = id.as_str();
         let provider = known(id)?;
-        // A device-code provider (ChatGPT for Codex) is not connected through
-        // the browser authorization-code flow: it has its own request pair.
-        if provider.device_code {
+        // ChatGPT is signed in through OpenAI's token sharing, with a client
+        // each person registers: it has a request pair of its own.
+        if provider.token_sharing {
             anyhow::bail!(
-                "{} signs in with a device code; connect it with `dine connect {}`",
+                "{} signs in with `dine connect {}`, or Connect in the app",
                 provider.name,
                 provider.id
             );
@@ -467,48 +467,56 @@ impl Daemon {
         })
     }
 
-    /// Starts signing Codex in with a ChatGPT subscription (device-code
-    /// grant): asks OpenAI for a user code and replies with the page and code
-    /// to show the owner, who approves in any browser. `ChatgptConnectPoll`
-    /// then finishes it.
+    /// Starts signing Codex in with a ChatGPT plan (OpenAI's token
+    /// sharing): a new registration, or `reconnect`, a ChatGPT connection
+    /// of the asker's, again with its own issued client. Replies with
+    /// OpenAI's page to open.
     pub(super) async fn chatgpt_connect_begin(
         &self,
         p: &Principal,
-        apps: bool,
+        reconnect: Option<String>,
     ) -> anyhow::Result<Response> {
-        let s = self
-            .codex
-            .begin(&self.oauth_http, p.clone(), apps, now())
-            .await?;
-        Ok(Response::ChatgptDeviceCode {
-            state: s.state,
-            verification_url: s.verification_url,
-            user_code: s.user_code,
-            interval: s.interval,
-        })
+        let again = match reconnect {
+            None => None,
+            Some(name) => {
+                let c = self.visible_connection(&name, p)?;
+                let (Some(conn), Some(o)) = (&c.connection, &c.oauth) else {
+                    anyhow::bail!("{name} is not a ChatGPT connection");
+                };
+                if conn.provider != "chatgpt" {
+                    anyhow::bail!("{name} is not a ChatGPT connection");
+                }
+                let again = crate::codex::Reconnect {
+                    client_id: o.client_id.clone(),
+                    login_hint: conn.account.contains('@').then(|| conn.account.clone()),
+                };
+                Some((c.name, again))
+            }
+        };
+        let host_id = crate::codex::host_id(&self.data_dir)?;
+        let url = self.codex.begin(p.clone(), &host_id, again, now())?;
+        Ok(Response::ConnectStart { url })
     }
 
-    /// Polls a ChatGPT device-code sign-in once. While the owner has not
-    /// approved, replies `ChatgptPending`. Once OpenAI issues the tokens,
-    /// dined keeps the refresh token, stores the connection as a credential
-    /// (named for its account), and replies `Connected`.
-    pub(super) async fn chatgpt_connect_poll(
+    /// Finishes a ChatGPT sign-in from the address OpenAI sent the browser
+    /// back to: exchanges its code, checks the grant, and stores the
+    /// connection (named for its account). A sign-in that cannot be stored
+    /// has its new refresh token revoked, so none is left live at OpenAI.
+    pub(super) async fn chatgpt_connect_finish(
         self: &Arc<Self>,
-        state: &str,
+        callback: &str,
         p: &Principal,
     ) -> anyhow::Result<Response> {
-        let (tokens, apps) = match self.codex.poll(&self.oauth_http, state, p, now()).await? {
-            crate::codex::Progress::Pending => return Ok(Response::ChatgptPending),
-            crate::codex::Progress::Done { tokens, apps } => (tokens, apps),
-        };
-        let refresh = tokens.refresh_token.clone();
+        let done = self
+            .codex
+            .finish(&self.oauth_http, callback, p, now())
+            .await?;
+        let (client_id, refresh) = (done.client_id.clone(), done.tokens.refresh_token.clone());
         let scope = self.scope_of(p);
-        let name = match self.chatgpt_store(tokens, apps, &scope) {
+        let name = match self.chatgpt_store(done, &scope) {
             Ok(name) => name,
             Err(e) => {
-                // OpenAI has just issued this refresh token: none is left
-                // live there with nobody holding it.
-                if let Err(r) = crate::codex::revoke(&self.oauth_http, &refresh).await {
+                if let Err(r) = crate::codex::revoke(&self.oauth_http, &client_id, &refresh).await {
                     tracing::warn!("revoking a ChatGPT sign-in that was not stored: {r:#}");
                 }
                 return Err(e);
@@ -528,37 +536,58 @@ impl Daemon {
         })
     }
 
-    /// Stores a finished ChatGPT sign-in as a credential of `scope`'s
-    /// (named for its account and what it reaches) and returns its name.
+    /// Stores a finished ChatGPT sign-in as a credential of `scope`'s and
+    /// returns its name: only one that may use the ChatGPT plan, whose
+    /// id_token is for this sign-in, and, signed in again, for the same
+    /// account.
     fn chatgpt_store(
         &self,
-        tokens: crate::codex::Tokens,
-        apps: bool,
+        done: crate::codex::Done,
         scope: &crate::scope::Scope,
     ) -> anyhow::Result<String> {
-        let id = crate::codex::parse_id_token(&tokens.id_token)?;
-        if id.account_id.is_none() {
+        if !done
+            .tokens
+            .scopes
+            .iter()
+            .any(|s| s == crate::codex::PLAN_SCOPE)
+        {
             anyhow::bail!(
-                "OpenAI returned no ChatGPT account id; Codex needs one to route requests. Is this a ChatGPT subscription account?"
+                "OpenAI did not allow this sign-in to use the ChatGPT plan; sign in again and allow it"
             );
         }
+        let id = crate::codex::check_id_token(
+            &done.tokens.id_token,
+            &crate::codex::issuer(),
+            &done.client_id,
+            &done.nonce,
+            now(),
+        )?;
+        let account = id.email.clone().unwrap_or_else(|| id.subject.clone());
         let provider = known("chatgpt")?;
         let prefix = scope.stored_name("").map_err(anyhow::Error::msg)?;
-        let account = id
-            .email
-            .clone()
-            .or_else(|| id.account_id.clone())
-            .unwrap_or_else(|| "ChatGPT".into());
-        // Named for what it reaches (`chatgpt-<account>-codex[-apps]`), from
-        // the connection's own choice: OpenAI grants every sign-in the same
-        // OAuth scopes.
-        let scopes = crate::codex::catalogue_scopes(apps);
-        let base = crate::connect::base_name(provider, &account, &scopes, &prefix);
-        let cred = crate::codex::credential(base, tokens, id, apps, now());
+        let base = crate::connect::base_name(provider, &account, &done.tokens.scopes, &prefix);
+        let cred = crate::codex::credential(base, done.tokens, &account, &done.client_id, now());
         // One at a time, so two connections never take the same free name.
         let _turn = self.connecting.lock().unwrap();
         let existing = self.vault.list()?;
-        let c = crate::connect::place(&existing, cred, &prefix);
+        let c = match &done.reconnect {
+            Some(name) => {
+                let Some(was) = existing.iter().find(|c| &c.name == name) else {
+                    anyhow::bail!("the connection was removed meanwhile; connect it again");
+                };
+                let same = was
+                    .connection
+                    .as_ref()
+                    .is_some_and(|x| x.account.eq_ignore_ascii_case(&account));
+                if !same {
+                    anyhow::bail!(
+                        "that sign-in is for {account}, not {name}'s account; nothing was changed"
+                    );
+                }
+                crate::connect::carry(was, cred)
+            }
+            None => crate::connect::place(&existing, cred, &prefix),
+        };
         let name = c.name.clone();
         self.vault.add(c)?;
         Ok(name)
@@ -609,9 +638,9 @@ impl Daemon {
         let (Some(conn), Some(o)) = (&c.connection, &c.oauth) else {
             return Ok(());
         };
-        // OpenAI takes a revoke only as JSON, with Codex's client id.
+        // OpenAI's sign-in server, a stand-in's in tests.
         if conn.provider == "chatgpt" {
-            return crate::codex::revoke(&self.oauth_http, &o.refresh_token)
+            return crate::codex::revoke(&self.oauth_http, &o.client_id, &o.refresh_token)
                 .await
                 .map_err(|e| anyhow::anyhow!("{e}; nothing was removed, try again"));
         }
@@ -695,7 +724,11 @@ pub(super) fn connection_info(c: &Credential) -> Option<ConnectionInfo> {
             expires: None,
         });
     }
-    let scopes = crate::connect::scopes_of(c);
+    let scopes = c
+        .oauth
+        .as_ref()
+        .map(|o| o.scopes.clone())
+        .unwrap_or_default();
     let p = provider(&conn.provider)?;
     Some(ConnectionInfo {
         provider: p.id.clone(),

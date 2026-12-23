@@ -140,50 +140,48 @@ fn only_a_model_sign_in_may_have_no_read_only_preset() {
     assert!(p.problems().join(" ").contains("must be read-only"));
 }
 
-/// ChatGPT (Codex) signs in with OpenAI's device-code grant through Codex's
-/// own public client; its access token reaches only chatgpt.com (and OpenAI's
-/// token endpoint, where the guard answers the refresh).
+/// ChatGPT (Codex) signs in through OpenAI's Sign in with ChatGPT token
+/// sharing: no client of anyone else's (each person registers their own on
+/// the first sign-in), OpenAI's own endpoints, and an access token that
+/// reaches only api.openai.com, for the ChatGPT plan.
 #[test]
-fn chatgpt_signs_codex_in_with_the_device_code_grant() {
+fn chatgpt_signs_codex_in_through_openais_token_sharing() {
     let p = provider("chatgpt").expect("chatgpt is built in");
     assert_eq!(p.problems(), Vec::<String>::new());
     assert!(p.sign_in, "a model sign-in, not a data connection");
-    assert!(
-        p.device_code,
-        "the device-code grant, not the authorization-code flow"
-    );
+    assert!(p.token_sharing);
+    assert_eq!(p.builtin_client, None, "no client id of another app's");
     assert_eq!(
-        p.builtin_client.as_deref(),
-        Some("app_EMoamEEZ73f0CkXaXp7hrann"),
-        "Codex's own public client id"
+        (
+            p.auth_url.as_str(),
+            p.token_url.as_str(),
+            p.revoke_url.as_deref()
+        ),
+        (
+            "https://auth.openai.com/api/accounts/authorize",
+            "https://auth.openai.com/api/accounts/oauth/token",
+            Some("https://auth.openai.com/api/accounts/oauth/revoke")
+        )
     );
     assert_eq!(
         (p.env.as_str(), p.header.as_str()),
         ("CODEX_CHATGPT_OAUTH_TOKEN", "Authorization")
     );
-    let all: Vec<String> = p.scopes.iter().map(|s| s.scope.clone()).collect();
-    let mut hosts = p.hosts_for(&all);
-    hosts.sort();
-    assert_eq!(
-        hosts,
-        ["auth.openai.com".to_owned(), "chatgpt.com".to_owned()]
-    );
-    // Codex only by default; the ChatGPT apps are a choice of their own.
-    let ids: Vec<&str> = p.scopes.iter().map(|s| s.id.as_str()).collect();
-    assert_eq!(ids, ["codex", "apps"]);
-    let presets: Vec<(&str, Vec<String>)> = p
-        .presets
+    let ids: Vec<(&str, &str)> = p
+        .scopes
         .iter()
-        .map(|x| (x.id.as_str(), x.scopes.clone()))
+        .map(|s| (s.id.as_str(), s.scope.as_str()))
         .collect();
+    assert_eq!(ids, [("codex", "chatgpt.tokens.use.direct")]);
     assert_eq!(
-        presets,
-        [
-            ("codex", vec!["codex".to_owned()]),
-            ("codex-apps", vec!["codex".to_owned(), "apps".to_owned()])
-        ]
+        p.hosts_for(&["chatgpt.tokens.use.direct".to_owned()]),
+        ["api.openai.com".to_owned()]
     );
     assert_eq!(p.default_preset, "codex");
+    // Another token-sharing provider must not lean on an identity endpoint.
+    let mut odd = p.clone();
+    odd.identity.url = "https://auth.openai.com/me".into();
+    assert!(!odd.problems().is_empty());
 }
 
 /// Cloudflare through the owner's own OAuth client: every scope's token

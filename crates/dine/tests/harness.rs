@@ -15,6 +15,17 @@ fn login(argv: &[&str]) -> Vec<String> {
     out
 }
 
+/// Codex's `argv` from a login shell: through its script, which adds the
+/// ChatGPT-plan provider when a connection is granted
+/// (`presets::codex_runs_on_the_chatgpt_plan_only_with_a_chatgpt_connection`)
+/// and otherwise runs `codex` with exactly these arguments.
+fn codex(got: &[String], args: &[&str]) {
+    assert_eq!(got[..6], login(&["sh", "-c"])[..], "{got:?}");
+    assert!(got[6].ends_with("exec codex \"$@\""), "{got:?}");
+    assert_eq!(got[7], "codex", "{got:?}");
+    assert_eq!(got[8..], s(args)[..], "{got:?}");
+}
+
 #[test]
 fn claude_starts_with_a_known_session_and_resumes_it() {
     assert_eq!(
@@ -78,25 +89,23 @@ const CODEX_NOTIFY: &str = r#"notify=["/usr/local/bin/dine-guest","hook","codex-
 
 #[test]
 fn codex_runs_without_its_own_sandbox_and_resumes_the_last_session() {
-    assert_eq!(
-        launch_argv(&Harness::Codex, None, SID).unwrap(),
-        login(&[
-            "codex",
+    codex(
+        &launch_argv(&Harness::Codex, None, SID).unwrap(),
+        &[
             "--dangerously-bypass-approvals-and-sandbox",
             "-c",
-            CODEX_NOTIFY
-        ])
+            CODEX_NOTIFY,
+        ],
     );
-    assert_eq!(
-        resume_argv(&Harness::Codex, SID, None).unwrap(),
-        login(&[
-            "codex",
+    codex(
+        &resume_argv(&Harness::Codex, SID, None).unwrap(),
+        &[
             "resume",
             "--last",
             "--dangerously-bypass-approvals-and-sandbox",
             "-c",
-            CODEX_NOTIFY
-        ])
+            CODEX_NOTIFY,
+        ],
     );
 }
 
@@ -125,16 +134,15 @@ fn a_command_gets_the_prompt_as_its_last_argument_without_shell_injection() {
 #[test]
 fn a_prompt_that_looks_like_an_option_stays_a_prompt() {
     let argv = launch_argv(&Harness::Codex, Some("--dangerously-do-something"), SID).unwrap();
-    assert_eq!(
-        argv,
-        login(&[
-            "codex",
+    codex(
+        &argv,
+        &[
             "--dangerously-bypass-approvals-and-sandbox",
             "-c",
             CODEX_NOTIFY,
             "--",
-            "--dangerously-do-something"
-        ])
+            "--dangerously-do-something",
+        ],
     );
 }
 

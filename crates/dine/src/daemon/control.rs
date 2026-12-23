@@ -969,7 +969,7 @@ pub(super) fn for_control_plane(r: &Request) -> bool {
             | ConnectBegin { .. }
             | ConnectFinish { .. }
             | ChatgptConnectBegin { .. }
-            | ChatgptConnectPoll { .. }
+            | ChatgptConnectFinish { .. }
             | GithubAppBegin { .. }
             | GithubInstalled { .. }
             | AwsConnectBegin { .. }

@@ -1,249 +1,265 @@
-//! Codex signed in with a person's ChatGPT subscription, through OpenAI's
-//! OAuth **device-code** grant (`codex-rs/login/src/device_code_auth.rs`).
+//! Codex on a person's ChatGPT plan, through OpenAI's "Sign in with
+//! ChatGPT" token sharing for open-source apps (a preview:
+//! <https://developers.openai.com/siwc/token-sharing-open-source>).
 //!
-//! Codex's interactive login spins up a localhost listener, which dine's
-//! `connect` flow (a browser → app callback) cannot capture; the device-code
-//! grant needs no listener, so it is the one dined drives: `dine connect
-//! chatgpt` shows a URL and a code, the owner approves in any browser, and
-//! dined polls until OpenAI issues the tokens.
-//!
-//! Codex is a **public** PKCE client: its client id is baked in and there is
-//! no secret, so none of agy's secret-from-binary machinery is needed. dined
-//! keeps the refresh token on the host and refreshes the short-lived access
-//! token itself (`oauth`); a sandbox gets only a placeholder for it, swapped
-//! toward `chatgpt.com` by the API guard (`api_guard`). The id_token, with
-//! its signature replaced (`unsigned`), and the ChatGPT account id go into the
-//! sandbox as plain values, from which the boot step writes
-//! `~/.codex/auth.json` (`presets::CODEX_AUTH_FILE`). The real id_token is a
-//! credential: Codex's own login trades one for an OpenAI API key at the
-//! token endpoint (`obtain_api_key`, a token exchange). So dined keeps no real
-//! one, and the guard refuses that trade besides (`api_guard::refused`).
+//! The first sign-in registers a client of the person's own
+//! (`client_id=dynamic_agent_client`); OpenAI returns its issued client id
+//! on the callback, bound to that person and workspace, and dined keeps it
+//! with the connection for every refresh and later sign-in. It is a public
+//! client: no secret, PKCE (S256) instead. OpenAI redirects only to a
+//! loopback address (`REDIRECT`), which on a machine without a browser
+//! reaches nothing: the person pastes the address their browser lands on,
+//! and dined, which holds the PKCE verifier, exchanges the code. The access
+//! token is for `https://api.openai.com/v1` only (the `resource`); a sandbox
+//! gets a placeholder for it, swapped in by the API guard on Codex's own
+//! calls there (`api_guard::only_paths`), and Codex is pointed at it as a
+//! model provider (`presets::CODEX_SCRIPT`). dined renews it itself.
 
 use crate::authz::Principal;
 use crate::vault::{Connection, Credential};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-/// Codex's public OAuth client id (`codex-rs/login/src/auth/manager.rs`,
-/// `CLIENT_ID`), the same at `rust-v0.169.0` as on `main`.
-pub const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
-
-/// The OpenAI auth issuer. Codex's device endpoints live under
-/// `{issuer}/api/accounts`; the OAuth token endpoint is `{issuer}/oauth/token`.
+/// OpenAI's sign-in server.
 pub const ISSUER: &str = "https://auth.openai.com";
 
-/// Where the access token is spent: `https://chatgpt.com/backend-api/`
-/// (`codex-rs/model-provider/src/chatgpt_base_url.rs`).
-pub const API_HOST: &str = "chatgpt.com";
+/// What the access token is for (RFC 8707), sent on the sign-in, the code
+/// exchange and every refresh.
+pub const RESOURCE: &str = "https://api.openai.com/v1";
 
-/// The host of the issuer, where Codex refreshes (the guard answers it).
-pub const AUTH_HOST: &str = "auth.openai.com";
+/// Where Codex spends the access token.
+pub const API_HOST: &str = "api.openai.com";
 
-/// What Codex sends as its client when it signs in.
-pub const ORIGINATOR: &str = "codex_cli_rs";
+/// The client a first sign-in registers through; never kept.
+pub const REGISTRATION_CLIENT: &str = "dynamic_agent_client";
 
-/// The scopes Codex's login asks for (`codex-rs/login/src/server.rs`).
-pub const SCOPES: &str =
-    "openid profile email offline_access api.connectors.read api.connectors.invoke";
+/// The app's name, shown to the person when they approve; the same on
+/// every machine.
+pub const AGENT_NAME: &str = "dinery";
+
+/// The scope that lets the token use the person's ChatGPT plan.
+pub const PLAN_SCOPE: &str = "chatgpt.tokens.use.direct";
+
+/// Every scope asked for: who the person is, and use of their plan.
+const SCOPE: &str = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
+
+/// The loopback address OpenAI sends the browser back to. Only the port may
+/// differ between sign-ins; one fixed port keeps it simple.
+pub const REDIRECT: &str = "http://127.0.0.1:1455/auth/callback";
 
 /// `ISSUER`, or in debug builds a stand-in a test names in
-/// `DINE_TEST_CODEX_ISSUER`, so no test calls OpenAI. The stand-in's device
-/// and token endpoints sit under it exactly as OpenAI's do.
+/// `DINE_TEST_CODEX_ISSUER`, so no test calls OpenAI.
 pub fn issuer() -> String {
     match std::env::var("DINE_TEST_CODEX_ISSUER") {
-        Ok(v) if cfg!(debug_assertions) && !v.is_empty() => v,
+        Ok(v) if cfg!(debug_assertions) && !v.is_empty() => v.trim_end_matches('/').to_owned(),
         _ => ISSUER.to_owned(),
     }
 }
 
+/// The token endpoint under `issuer`.
+pub fn token_url(issuer: &str) -> String {
+    format!("{issuer}/api/accounts/oauth/token")
+}
+
 fn http_err(what: &str, e: reqwest::Error) -> anyhow::Error {
-    // Never the request: it would carry the client id or a code.
+    // Never the request: it would carry a code or a token.
     anyhow::anyhow!(match e.is_timeout() {
         true => format!("{what}: OpenAI did not answer in time"),
         false => format!("{what}: OpenAI could not be reached"),
     })
 }
 
-/// What the device-code grant hands back to show the person.
-#[derive(Debug, Clone)]
-pub struct Device {
-    /// The page the person opens to approve, e.g. `…/codex/device`.
-    pub verification_url: String,
-    /// The code the person enters there.
-    pub user_code: String,
-    /// dined's handle for the pending authorization.
-    pub device_auth_id: String,
-    /// How long to wait between polls, in seconds.
-    pub interval: u64,
+fn random() -> anyhow::Result<String> {
+    let mut b = [0u8; 32];
+    getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;
+    Ok(data_encoding::BASE64URL_NOPAD.encode(&b))
 }
 
-#[derive(serde::Deserialize)]
-struct UserCodeResp {
-    device_auth_id: String,
-    #[serde(alias = "usercode")]
-    user_code: String,
-    #[serde(default, deserialize_with = "de_interval")]
-    interval: u64,
+/// One sign-in's fresh `state`, OIDC `nonce` and PKCE verifier.
+pub struct Attempt {
+    pub state: String,
+    pub nonce: String,
+    pub verifier: String,
 }
 
-/// Codex sends the interval as a string; parse it, defaulting to 5s, and
-/// keep it in a sane range so a bad value cannot busy-loop or stall.
-fn de_interval<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
-    use serde::Deserialize;
-    let v = serde_json::Value::deserialize(d)?;
-    let n = match &v {
-        serde_json::Value::String(s) => s.trim().parse::<u64>().unwrap_or(5),
-        serde_json::Value::Number(n) => n.as_u64().unwrap_or(5),
-        _ => 5,
-    };
-    Ok(n.clamp(1, 60))
-}
-
-/// Starts the device-code grant: `POST {issuer}/api/accounts/deviceauth/usercode`
-/// with `{"client_id": …}`, and the page + code to show the person.
-pub async fn request_device_code(http: &reqwest::Client, issuer: &str) -> anyhow::Result<Device> {
-    let base = issuer.trim_end_matches('/');
-    let url = format!("{base}/api/accounts/deviceauth/usercode");
-    let r = http
-        .post(&url)
-        .header("content-type", "application/json")
-        .header("originator", ORIGINATOR)
-        .body(serde_json::json!({ "client_id": CLIENT_ID }).to_string())
-        .timeout(std::time::Duration::from_secs(20))
-        .send()
-        .await
-        .map_err(|e| http_err("starting the ChatGPT sign-in", e))?;
-    if r.status() == reqwest::StatusCode::NOT_FOUND {
-        anyhow::bail!(
-            "OpenAI did not offer device-code sign-in (HTTP 404); it may be off for this account"
-        );
+impl Attempt {
+    pub fn new() -> anyhow::Result<Attempt> {
+        Ok(Attempt {
+            state: random()?,
+            nonce: random()?,
+            verifier: random()?,
+        })
     }
-    if !r.status().is_success() {
-        anyhow::bail!(
-            "OpenAI refused to start the sign-in (HTTP {})",
-            r.status().as_u16()
-        );
+
+    /// The PKCE S256 challenge for `verifier` (RFC 7636).
+    pub fn challenge(&self) -> String {
+        use sha2::Digest;
+        data_encoding::BASE64URL_NOPAD.encode(&sha2::Sha256::digest(self.verifier.as_bytes()))
     }
-    let body = crate::avatar::capped(r, 64 * 1024)
-        .await
-        .ok_or_else(|| anyhow::anyhow!("OpenAI's answer was too large"))?;
-    let uc: UserCodeResp = serde_json::from_slice(&body)
-        .map_err(|_| anyhow::anyhow!("OpenAI's sign-in answer was not the expected JSON"))?;
-    Ok(Device {
-        verification_url: format!("{base}/codex/device"),
-        user_code: uc.user_code,
-        device_auth_id: uc.device_auth_id,
-        interval: uc.interval,
-    })
 }
 
-/// One poll of the device-code token endpoint.
-pub enum Poll {
-    /// The person has not approved yet.
-    Pending,
-    /// They approved: the authorization code and its PKCE verifier.
-    Ready {
-        authorization_code: String,
-        code_verifier: String,
-    },
+/// A sign-in again with a connection's own issued client.
+pub struct Reconnect {
+    pub client_id: String,
+    /// The account's email, to preselect it.
+    pub login_hint: Option<String>,
 }
 
-#[derive(serde::Deserialize)]
-struct CodeResp {
-    authorization_code: String,
-    code_verifier: String,
-}
-
-/// Polls once: `POST {issuer}/api/accounts/deviceauth/token` with the handle
-/// and code. 403/404 mean still pending; 2xx returns the authorization code
-/// to exchange; anything else is an error.
-pub async fn poll_device_code(
-    http: &reqwest::Client,
+/// The page that signs the person in: a new registration, or `again` with
+/// a connection's own client. `host_id` names this machine to OpenAI.
+pub fn authorize_url(
     issuer: &str,
-    device_auth_id: &str,
-    user_code: &str,
-) -> anyhow::Result<Poll> {
-    let base = issuer.trim_end_matches('/');
-    let url = format!("{base}/api/accounts/deviceauth/token");
-    let r = http
-        .post(&url)
-        .header("content-type", "application/json")
-        .header("originator", ORIGINATOR)
-        .body(
-            serde_json::json!({
-                "device_auth_id": device_auth_id,
-                "user_code": user_code,
-            })
-            .to_string(),
-        )
-        .timeout(std::time::Duration::from_secs(20))
-        .send()
-        .await
-        .map_err(|e| http_err("checking the ChatGPT sign-in", e))?;
-    let status = r.status();
-    if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::NOT_FOUND {
-        return Ok(Poll::Pending);
+    a: &Attempt,
+    host_id: &str,
+    again: Option<&Reconnect>,
+) -> String {
+    let mut q = form_urlencoded::Serializer::new(String::new());
+    match again {
+        None => q
+            .append_pair("client_id", REGISTRATION_CLIENT)
+            .append_pair("agent_name_hint", AGENT_NAME),
+        Some(r) => q.append_pair("client_id", &r.client_id),
+    };
+    if let Some(hint) = again.and_then(|r| r.login_hint.as_deref()) {
+        q.append_pair("login_hint", hint);
     }
-    if !status.is_success() {
-        anyhow::bail!("OpenAI refused the sign-in (HTTP {})", status.as_u16());
-    }
-    let body = crate::avatar::capped(r, 64 * 1024)
-        .await
-        .ok_or_else(|| anyhow::anyhow!("OpenAI's answer was too large"))?;
-    let c: CodeResp = serde_json::from_slice(&body)
-        .map_err(|_| anyhow::anyhow!("OpenAI's answer was not the expected JSON"))?;
-    Ok(Poll::Ready {
-        authorization_code: c.authorization_code,
-        code_verifier: c.code_verifier,
-    })
+    q.append_pair("ext_agent_host_id", host_id)
+        .append_pair("response_type", "code")
+        .append_pair("redirect_uri", REDIRECT)
+        .append_pair("scope", SCOPE)
+        .append_pair("resource", RESOURCE)
+        .append_pair("state", &a.state)
+        .append_pair("nonce", &a.nonce)
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("code_challenge", &a.challenge());
+    format!("{issuer}/api/accounts/authorize?{}", q.finish())
 }
 
-/// The tokens OpenAI's authorization-code exchange returns.
+/// What OpenAI sent the browser back with.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Callback {
+    pub state: String,
+    pub code: Option<String>,
+    /// The issued client, on a new registration.
+    pub client_id: Option<String>,
+    /// OpenAI's error code (`access_denied` when the person declined).
+    pub error: Option<String>,
+}
+
+/// Reads the address the browser landed on, pasted whole or as its query.
+pub fn parse_callback(pasted: &str) -> anyhow::Result<Callback> {
+    let pasted = pasted.trim();
+    let query = pasted.split_once('?').map_or(pasted, |(_, q)| q);
+    let query = query.split('#').next().unwrap_or("");
+    let mut cb = Callback::default();
+    for (k, v) in form_urlencoded::parse(query.as_bytes()) {
+        let v = Some(v.into_owned()).filter(|v| !v.is_empty() && v.len() <= 4096);
+        match k.as_ref() {
+            "state" => cb.state = v.unwrap_or_default(),
+            "code" => cb.code = v,
+            "client_id" => cb.client_id = v,
+            // OpenAI's error code only: never its free text.
+            "error" => {
+                cb.error = v
+                    .filter(|e| {
+                        e.len() <= 64 && e.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    })
+                    .or(Some("an_error".into()))
+            }
+            _ => {}
+        }
+    }
+    if cb.state.is_empty() {
+        anyhow::bail!(
+            "that is not the address OpenAI sent the browser back to (it starts with {REDIRECT}?code=...)"
+        );
+    }
+    Ok(cb)
+}
+
+/// The tokens OpenAI hands out for a sign-in.
 pub struct Tokens {
-    pub id_token: String,
     pub access_token: String,
     pub refresh_token: String,
+    pub id_token: String,
     /// When the access token expires, Unix seconds.
     pub expires: u64,
     pub scopes: Vec<String>,
 }
 
-#[derive(serde::Deserialize)]
-struct TokenResp {
-    id_token: Option<String>,
-    access_token: Option<String>,
-    refresh_token: Option<String>,
-    expires_in: Option<u64>,
-    #[serde(default)]
-    scope: Option<String>,
+/// Who signed in, from the id_token.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Identity {
+    pub subject: String,
+    pub email: Option<String>,
 }
 
-/// Exchanges the device-code authorization code for tokens:
-/// `POST {issuer}/oauth/token`, form-encoded, `grant_type=authorization_code`,
-/// no client secret (public client). The redirect is OpenAI's own
-/// `{issuer}/deviceauth/callback`, as Codex sends.
+/// Checks the claims of an id_token the token endpoint returned (issuer,
+/// audience the issued client, expiry, the attempt's nonce) and says who it
+/// names. Its signature is not checked: it came straight from OpenAI's
+/// token endpoint over TLS, which OpenID Connect Core (3.1.3.7, rule 6)
+/// allows in place of the signature.
+pub fn check_id_token(
+    jwt: &str,
+    issuer: &str,
+    client_id: &str,
+    nonce: &str,
+    now: u64,
+) -> anyhow::Result<Identity> {
+    let bad = || anyhow::anyhow!("OpenAI's id_token is not one for this sign-in; start again");
+    let mut parts = jwt.split('.');
+    let (Some(_), Some(payload), Some(_), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(bad());
+    };
+    let raw = data_encoding::BASE64URL_NOPAD
+        .decode(payload.as_bytes())
+        .map_err(|_| bad())?;
+    let v: serde_json::Value = serde_json::from_slice(&raw).map_err(|_| bad())?;
+    let text = |k: &str| v.get(k).and_then(|x| x.as_str());
+    let audience = match v.get("aud") {
+        Some(serde_json::Value::String(a)) => a == client_id,
+        Some(serde_json::Value::Array(all)) => all.iter().any(|a| a.as_str() == Some(client_id)),
+        _ => false,
+    };
+    let fresh = v
+        .get("exp")
+        .and_then(|e| e.as_u64())
+        .is_some_and(|e| e > now);
+    let subject = text("sub").filter(|s| !s.is_empty()).ok_or_else(bad)?;
+    if text("iss") != Some(issuer) || !audience || !fresh || text("nonce") != Some(nonce) {
+        return Err(bad());
+    }
+    Ok(Identity {
+        subject: subject.to_owned(),
+        email: text("email").filter(|e| e.contains('@')).map(str::to_owned),
+    })
+}
+
+/// Exchanges a sign-in's code for its tokens at OpenAI's token endpoint:
+/// form-encoded, the issued client, the PKCE verifier, the same redirect and
+/// resource, no secret.
 pub async fn exchange(
     http: &reqwest::Client,
     issuer: &str,
-    authorization_code: &str,
-    code_verifier: &str,
+    client_id: &str,
+    code: &str,
+    verifier: &str,
     now: u64,
 ) -> anyhow::Result<Tokens> {
-    let base = issuer.trim_end_matches('/');
-    let url = format!("{base}/oauth/token");
-    let redirect = format!("{base}/deviceauth/callback");
     let body = form_urlencoded::Serializer::new(String::new())
         .append_pair("grant_type", "authorization_code")
-        .append_pair("code", authorization_code)
-        .append_pair("redirect_uri", &redirect)
-        .append_pair("client_id", CLIENT_ID)
-        .append_pair("code_verifier", code_verifier)
+        .append_pair("client_id", client_id)
+        .append_pair("code", code)
+        .append_pair("code_verifier", verifier)
+        .append_pair("redirect_uri", REDIRECT)
+        .append_pair("resource", RESOURCE)
         .finish();
     let r = http
-        .post(&url)
+        .post(token_url(issuer))
         .header("content-type", "application/x-www-form-urlencoded")
         .header("accept", "application/json")
-        .header("originator", ORIGINATOR)
         .body(body)
         .timeout(std::time::Duration::from_secs(20))
         .send()
@@ -255,165 +271,135 @@ pub async fn exchange(
         .ok_or_else(|| anyhow::anyhow!("OpenAI's answer was too large"))?;
     if !status.is_success() {
         anyhow::bail!(
-            "OpenAI did not accept the sign-in (HTTP {})",
+            "OpenAI did not accept the sign-in (HTTP {}); start again",
             status.as_u16()
         );
     }
-    let t: TokenResp = serde_json::from_slice(&bytes)
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        access_token: Option<String>,
+        refresh_token: Option<String>,
+        id_token: Option<String>,
+        expires_in: Option<u64>,
+        #[serde(default)]
+        scope: Option<String>,
+    }
+    let t: Answer = serde_json::from_slice(&bytes)
         .map_err(|_| anyhow::anyhow!("OpenAI's token answer was not the expected JSON"))?;
     let want = |o: Option<String>, what: &str| {
         o.filter(|v| !v.is_empty() && !v.contains(['\n', '\r', '\0']) && v.len() <= 8192)
             .ok_or_else(|| anyhow::anyhow!("OpenAI's answer held no {what}"))
     };
     Ok(Tokens {
-        id_token: want(t.id_token, "id_token")?,
         access_token: want(t.access_token, "access token")?,
         refresh_token: want(t.refresh_token, "refresh token")?,
+        id_token: want(t.id_token, "id_token")?,
         expires: now + t.expires_in.unwrap_or(3600).min(24 * 3600),
         scopes: t
             .scope
-            .map(|s| s.split_whitespace().map(str::to_owned).collect())
-            .unwrap_or_else(|| SCOPES.split_whitespace().map(str::to_owned).collect()),
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect(),
     })
 }
 
-/// What a real OpenAI id_token says, read from its JWT payload: the account
-/// email and the ChatGPT account id, under `https://api.openai.com/auth`
-/// (`codex-rs/login/src/token_data.rs`). Neither is a secret; dined keeps
-/// both and puts them in the sandbox's `auth.json`.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct IdInfo {
-    pub email: Option<String>,
-    pub account_id: Option<String>,
-}
-
-/// Reads `IdInfo` from an id_token (JWT header.payload.signature), decoding
-/// the base64url payload. A token that is not a well-formed JWT is an error.
-pub fn parse_id_token(jwt: &str) -> anyhow::Result<IdInfo> {
-    let mut parts = jwt.split('.');
-    let (h, payload, sig) = (parts.next(), parts.next(), parts.next());
-    let (Some(h), Some(payload), Some(sig)) = (h, payload, sig) else {
-        anyhow::bail!("the id_token is not a JWT");
-    };
-    if h.is_empty() || payload.is_empty() || sig.is_empty() || parts.next().is_some() {
-        anyhow::bail!("the id_token is not a JWT");
-    }
-    let raw = data_encoding::BASE64URL_NOPAD
-        .decode(payload.as_bytes())
-        .map_err(|_| anyhow::anyhow!("the id_token payload is not base64url"))?;
-    let v: serde_json::Value = serde_json::from_slice(&raw)
-        .map_err(|_| anyhow::anyhow!("the id_token payload is not JSON"))?;
-    let auth = v.get("https://api.openai.com/auth");
-    let account_id = auth
-        .and_then(|a| a.get("chatgpt_account_id"))
-        .and_then(|a| a.as_str())
-        .map(str::to_owned);
-    let email = v
-        .get("email")
-        .and_then(|e| e.as_str())
-        .or_else(|| {
-            v.get("https://api.openai.com/profile")
-                .and_then(|p| p.get("email"))
-                .and_then(|e| e.as_str())
-        })
-        .map(str::to_owned);
-    Ok(IdInfo { email, account_id })
-}
-
-/// What stands in for an id_token's signature in the copy dined keeps.
-pub const UNSIGNED: &str = "dine-unsigned";
-
-/// An id_token with its header and claims as they are and its signature
-/// replaced by `UNSIGNED`. Codex reads only the claims: at `rust-v0.169.0`
-/// its `decode_jwt_payload` never checks the signature, and its normal use
-/// sends the id_token nowhere. OpenAI refuses it, though, so it cannot be
-/// traded for an API key at the token endpoint (`obtain_api_key`, a token
-/// exchange), from the sandbox or by anyone it leaks to.
-pub fn unsigned(jwt: &str) -> String {
-    let mut parts = jwt.splitn(3, '.');
-    let (header, claims) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-    format!("{header}.{claims}.{UNSIGNED}")
-}
-
-/// The catalogue scopes (`connectors.json`, provider `chatgpt`) a ChatGPT
-/// connection holds: `codex` always, and `apps` when it also reaches the
-/// apps and plugins connected to the ChatGPT account. OpenAI grants every
-/// sign-in the same OAuth scopes, so these come from the connection's own
-/// choice (`Connection::apps`), not from what OpenAI said.
-pub fn catalogue_scopes(apps: bool) -> Vec<String> {
-    match apps {
-        true => vec!["codex".into(), "apps".into()],
-        false => vec!["codex".into()],
-    }
-}
-
-/// The vault credential for a finished ChatGPT sign-in: the access token as
-/// its value (a sandbox gets a placeholder), the refresh token held by dined
-/// (`oauth`), and the id_token (`unsigned`: the real one is not kept) and
-/// account id carried on the connection for `auth.json`. `account` is the
-/// email, or the account id, or "ChatGPT". `apps`: whether it also reaches
-/// the ChatGPT account's apps (`Connection::apps`).
-pub fn credential(name: String, tokens: Tokens, id: IdInfo, apps: bool, now: u64) -> Credential {
-    let account = id
-        .email
-        .clone()
-        .or_else(|| id.account_id.clone())
-        .unwrap_or_else(|| "ChatGPT".into());
+/// The vault credential for a finished sign-in: the access token as its
+/// value (a sandbox gets a placeholder, for `API_HOST` only), the refresh
+/// token and issued client held by dined, renewed for `RESOURCE`.
+pub fn credential(
+    name: String,
+    tokens: Tokens,
+    account: &str,
+    client_id: &str,
+    now: u64,
+) -> Credential {
     Credential {
         name,
         env: "CODEX_CHATGPT_OAUTH_TOKEN".into(),
-        hosts: vec![API_HOST.into(), AUTH_HOST.into()],
+        hosts: vec![API_HOST.into()],
         value: tokens.access_token,
         headers: vec!["Authorization".into()],
         connection: Some(Connection {
             provider: "chatgpt".into(),
-            account,
-            id_token: Some(unsigned(&tokens.id_token)),
-            account_id: id.account_id,
-            apps,
+            account: account.to_owned(),
             ..Default::default()
         }),
         oauth: Some(crate::oauth::Refresh {
-            token_url: format!("{}/oauth/token", issuer().trim_end_matches('/')),
-            client_id: CLIENT_ID.into(),
-            // Public client: no secret (oauth::refresh omits it when empty).
+            token_url: token_url(&issuer()),
+            client_id: client_id.to_owned(),
+            // A public client: no secret (`oauth::refresh` sends none).
             client_secret: String::new(),
             refresh_token: tokens.refresh_token,
             scopes: tokens.scopes,
             expires: tokens.expires,
             renewed: Some(now),
+            resource: Some(RESOURCE.into()),
             ..Default::default()
         }),
         ..Default::default()
     }
 }
 
-/// A device-code sign-in waiting for the person to approve. Never leaves dined.
+/// Revokes a connection's refresh token at OpenAI (RFC 7009, the issued
+/// client, no secret). A token OpenAI no longer knows counts as revoked.
+pub async fn revoke(
+    http: &reqwest::Client,
+    client_id: &str,
+    refresh_token: &str,
+) -> anyhow::Result<()> {
+    crate::connect::revoke(
+        http,
+        &format!("{}/api/accounts/oauth/revoke", issuer()),
+        refresh_token,
+        "refresh_token",
+        Some((client_id, "")),
+    )
+    .await
+}
+
+/// This machine's `ext_agent_host_id`: an opaque `urn:uuid:` made once and
+/// kept in `dir`, so every sign-in from here names the same host. Not a
+/// credential: it only tells OpenAI's usage pages which machine is which.
+pub fn host_id(dir: &std::path::Path) -> anyhow::Result<String> {
+    let path = dir.join("chatgpt-host-id");
+    if let Ok(s) = std::fs::read_to_string(&path) {
+        let s = s.trim();
+        if s.starts_with("urn:uuid:") && s.len() == 45 {
+            return Ok(s.to_owned());
+        }
+    }
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;
+    // UUID version 4, variant 1 (RFC 9562).
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let h = data_encoding::HEXLOWER.encode(&b);
+    let id = format!(
+        "urn:uuid:{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    );
+    let tmp = dir.join("chatgpt-host-id.tmp");
+    std::fs::write(&tmp, format!("{id}\n"))?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(id)
+}
+
+/// A sign-in waiting for the browser's return. Never leaves dined.
 struct Pending {
-    device_auth_id: String,
-    user_code: String,
-    interval: u64,
+    nonce: String,
+    verifier: String,
     by: Principal,
     started: u64,
-    /// When OpenAI was last asked about it (`started` until then).
-    asked: u64,
-    /// Chosen when it began (`--apps`), so no poll can change it.
-    apps: bool,
+    /// Signing a connection in again: its name and issued client.
+    again: Option<(String, String)>,
 }
 
-impl Pending {
-    /// Whether OpenAI may be asked about this sign-in at `now`: at most once
-    /// per its interval, however often a client polls. Asking marks it.
-    fn due(&mut self, now: u64) -> bool {
-        if now < self.asked.saturating_add(self.interval) {
-            return false;
-        }
-        self.asked = now;
-        true
-    }
-}
-
-/// How long the person has to approve, as OpenAI allows (15 minutes).
+/// How long the person has to approve.
 pub const FLOW_SECS: u64 = 15 * 60;
 /// Sign-ins in progress on the machine at once.
 const MAX_FLOWS: usize = 32;
@@ -421,9 +407,8 @@ const MAX_FLOWS: usize = 32;
 const MAX_FLOWS_EACH: usize = 4;
 
 /// Makes room in `flows` for one more sign-in by `by`, or says why there is
-/// none. Finished time goes first, then `by`'s own oldest past
-/// `MAX_FLOWS_EACH`; another person's is never dropped, so a machine full of
-/// others' sign-ins refuses instead.
+/// none: finished time goes first, then `by`'s own oldest past
+/// `MAX_FLOWS_EACH`; another person's is never dropped.
 fn make_room(flows: &mut HashMap<String, Pending>, by: &Principal, now: u64) -> anyhow::Result<()> {
     flows.retain(|_, p| now < p.started + FLOW_SECS);
     let mut own: Vec<(u64, String)> = flows
@@ -444,180 +429,262 @@ fn make_room(flows: &mut HashMap<String, Pending>, by: &Principal, now: u64) -> 
     Ok(())
 }
 
-/// What begins a sign-in gives the CLI to show and to poll with.
-pub struct Started {
-    pub state: String,
-    pub verification_url: String,
-    pub user_code: String,
-    pub interval: u64,
+/// A sign-in whose code OpenAI exchanged: the tokens, the issued client,
+/// the attempt's nonce (for the id_token) and, signed in again, the
+/// connection's name. Its refresh token is live at OpenAI: whoever takes it
+/// stores it or revokes it.
+pub struct Done {
+    pub tokens: Tokens,
+    pub client_id: String,
+    pub nonce: String,
+    pub reconnect: Option<String>,
 }
 
-/// What one poll found.
-pub enum Progress {
-    /// Not approved yet; poll again after the interval.
-    Pending,
-    /// Approved and exchanged: the tokens, and whether the connection also
-    /// reaches the account's ChatGPT apps. Their refresh token is live at
-    /// OpenAI: whoever takes them stores them or revokes it.
-    Done { tokens: Tokens, apps: bool },
-}
-
-/// The ChatGPT device-code sign-ins in progress, keyed by an opaque state.
+/// The ChatGPT sign-ins in progress, by their `state`.
 #[derive(Default)]
-pub struct DeviceFlows {
+pub struct Flows {
     flows: Mutex<HashMap<String, Pending>>,
 }
 
-impl DeviceFlows {
-    pub fn new() -> DeviceFlows {
-        DeviceFlows::default()
-    }
-
-    fn random_state() -> anyhow::Result<String> {
-        let mut b = [0u8; 24];
-        getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;
-        Ok(data_encoding::BASE64URL_NOPAD.encode(&b))
-    }
-
-    /// Starts a sign-in: asks OpenAI for a user code and keeps the handle,
-    /// and whether the connection it makes also reaches the ChatGPT apps.
-    pub async fn begin(
+impl Flows {
+    /// Starts a sign-in by `by` from this machine (`host_id`), a new
+    /// registration or `again` a connection's (its name and client), and
+    /// returns OpenAI's page to open.
+    pub fn begin(
         &self,
-        http: &reqwest::Client,
         by: Principal,
-        apps: bool,
+        host_id: &str,
+        again: Option<(String, Reconnect)>,
         now: u64,
-    ) -> anyhow::Result<Started> {
-        // Room is made before OpenAI is asked, and again after, since others
-        // may have begun meanwhile.
-        make_room(&mut self.flows.lock().unwrap(), &by, now)?;
-        let dc = request_device_code(http, &issuer()).await?;
-        let state = Self::random_state()?;
+    ) -> anyhow::Result<String> {
+        let a = Attempt::new()?;
+        let url = authorize_url(&issuer(), &a, host_id, again.as_ref().map(|(_, r)| r));
         let mut flows = self.flows.lock().unwrap();
         make_room(&mut flows, &by, now)?;
         flows.insert(
-            state.clone(),
+            a.state,
             Pending {
-                device_auth_id: dc.device_auth_id,
-                user_code: dc.user_code.clone(),
-                interval: dc.interval,
+                nonce: a.nonce,
+                verifier: a.verifier,
                 by,
                 started: now,
-                asked: now,
-                apps,
+                again: again.map(|(name, r)| (name, r.client_id)),
             },
         );
-        Ok(Started {
-            state,
-            verification_url: dc.verification_url,
-            user_code: dc.user_code,
-            interval: dc.interval,
-        })
+        Ok(url)
     }
 
-    /// Polls a sign-in once. `Pending` leaves it in progress; `Done` takes it
-    /// out, having exchanged the code for tokens. Only whoever began it, and
-    /// only within `FLOW_SECS`, may poll it.
-    pub async fn poll(
+    /// Finishes a sign-in from the address the browser landed on: only by
+    /// whoever began it, within `FLOW_SECS`, and once (it is taken out
+    /// before anything else, so a replayed address does nothing).
+    pub async fn finish(
         &self,
         http: &reqwest::Client,
-        state: &str,
+        pasted: &str,
         by: &Principal,
         now: u64,
-    ) -> anyhow::Result<Progress> {
-        let (device_auth_id, user_code, apps) = {
+    ) -> anyhow::Result<Done> {
+        let cb = parse_callback(pasted)?;
+        let p = {
             let mut flows = self.flows.lock().unwrap();
-            let p = flows.get_mut(state).ok_or_else(|| {
-                anyhow::anyhow!(
-                    "this sign-in is not one this machine started, or it is finished; start again"
-                )
-            })?;
-            if &p.by != by {
-                anyhow::bail!("this sign-in was started by someone else; start again");
-            }
-            if now >= p.started + FLOW_SECS {
-                anyhow::bail!("this sign-in took longer than 15 minutes; start again");
-            }
-            if !p.due(now) {
-                return Ok(Progress::Pending);
-            }
-            (p.device_auth_id.clone(), p.user_code.clone(), p.apps)
-        };
-        match poll_device_code(http, &issuer(), &device_auth_id, &user_code).await? {
-            Poll::Pending => Ok(Progress::Pending),
-            Poll::Ready {
-                authorization_code,
-                code_verifier,
-            } => {
-                // Taken out before the exchange, so two polls that overlap
-                // exchange the code once: a code used twice may make OpenAI
-                // revoke what it gave for it. A replayed state does nothing.
-                if self.flows.lock().unwrap().remove(state).is_none() {
-                    anyhow::bail!("this sign-in is being finished already");
+            match flows.get(&cb.state) {
+                Some(p) if &p.by != by => {
+                    anyhow::bail!("this sign-in was started by someone else; start again")
                 }
-                let tokens =
-                    exchange(http, &issuer(), &authorization_code, &code_verifier, now).await?;
-                Ok(Progress::Done { tokens, apps })
+                Some(_) => flows.remove(&cb.state).expect("just found"),
+                None => anyhow::bail!(
+                    "this sign-in is not one this machine started, or it is finished; start again"
+                ),
+            }
+        };
+        if now >= p.started + FLOW_SECS {
+            anyhow::bail!("this sign-in took longer than 15 minutes; start again");
+        }
+        if let Some(e) = &cb.error {
+            match e.as_str() {
+                "access_denied" => anyhow::bail!("the sign-in was declined at OpenAI"),
+                e => anyhow::bail!("OpenAI refused the sign-in ({e}); start again"),
             }
         }
-    }
-}
-
-/// Revokes a ChatGPT connection's refresh token at OpenAI, as `codex
-/// logout` does: a JSON body with Codex's client id (OpenAI refuses the
-/// form RFC 7009 describes, as `invalid_client`). A token OpenAI no longer
-/// knows counts as revoked.
-pub async fn revoke(http: &reqwest::Client, refresh_token: &str) -> anyhow::Result<()> {
-    let url = format!("{}/oauth/revoke", issuer().trim_end_matches('/'));
-    let r = http
-        .post(&url)
-        .header("content-type", "application/json")
-        .body(
-            serde_json::json!({
-                "token": refresh_token,
-                "token_type_hint": "refresh_token",
-                "client_id": CLIENT_ID,
-            })
-            .to_string(),
-        )
-        .timeout(std::time::Duration::from_secs(20))
-        .send()
-        .await
-        .map_err(|_| anyhow::anyhow!("OpenAI could not be reached to revoke the token"))?;
-    let status = r.status().as_u16();
-    let body = crate::avatar::capped(r, 16 * 1024)
-        .await
-        .unwrap_or_default();
-    revoked(status, &body)
-}
-
-/// What OpenAI's answer to a revoke means: done, or why not. It answers a
-/// token it does not know with 401 `invalid_refresh_token` (seen live).
-fn revoked(status: u16, body: &[u8]) -> anyhow::Result<()> {
-    if (200..=299).contains(&status) {
-        return Ok(());
-    }
-    let code = serde_json::from_slice::<serde_json::Value>(body)
-        .ok()
-        .and_then(|v| {
-            v.pointer("/error/code")
-                .or_else(|| v.get("error"))
-                .and_then(|e| e.as_str())
-                .map(str::to_owned)
+        let code = cb
+            .code
+            .ok_or_else(|| anyhow::anyhow!("that address holds no sign-in code"))?;
+        let client_id = match (&p.again, cb.client_id) {
+            (Some((_, mine)), Some(theirs)) if mine != &theirs => {
+                anyhow::bail!("OpenAI returned another client than this connection's; start again")
+            }
+            (Some((_, mine)), _) => mine.clone(),
+            (None, Some(issued)) if issued != REGISTRATION_CLIENT => issued,
+            (None, _) => anyhow::bail!(
+                "OpenAI returned no client for this sign-in: its registration is not complete; start again"
+            ),
+        };
+        let tokens = exchange(http, &issuer(), &client_id, &code, &p.verifier, now).await?;
+        Ok(Done {
+            tokens,
+            client_id,
+            nonce: p.nonce,
+            reconnect: p.again.map(|(name, _)| name),
         })
-        .filter(|e| e.len() <= 64 && e.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
-    match (status, code.as_deref()) {
-        (400 | 401, Some("invalid_refresh_token" | "invalid_token")) => Ok(()),
-        (s, Some(e)) => {
-            anyhow::bail!("OpenAI answered HTTP {s} ({e}) when asked to revoke the token")
-        }
-        (s, None) => anyhow::bail!("OpenAI answered HTTP {s} when asked to revoke the token"),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn attempt() -> Attempt {
+        Attempt {
+            state: "st-1".into(),
+            nonce: "nonce-1".into(),
+            verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk".into(),
+        }
+    }
+
+    fn query(url: &str) -> HashMap<String, String> {
+        let q = url.split_once('?').unwrap().1;
+        form_urlencoded::parse(q.as_bytes()).into_owned().collect()
+    }
+
+    #[test]
+    fn the_pkce_challenge_is_s256_of_the_verifier() {
+        // RFC 7636 appendix B.
+        assert_eq!(
+            attempt().challenge(),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
+    }
+
+    #[test]
+    fn a_first_sign_in_registers_a_client_of_the_persons_own() {
+        let url = authorize_url("https://auth.example", &attempt(), "urn:uuid:h-1", None);
+        assert!(
+            url.starts_with("https://auth.example/api/accounts/authorize?"),
+            "{url}"
+        );
+        let q = query(&url);
+        let want = [
+            ("client_id", "dynamic_agent_client"),
+            ("agent_name_hint", "dinery"),
+            ("ext_agent_host_id", "urn:uuid:h-1"),
+            ("response_type", "code"),
+            ("redirect_uri", "http://127.0.0.1:1455/auth/callback"),
+            (
+                "scope",
+                "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct",
+            ),
+            ("resource", "https://api.openai.com/v1"),
+            ("state", "st-1"),
+            ("nonce", "nonce-1"),
+            ("code_challenge_method", "S256"),
+            (
+                "code_challenge",
+                "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+            ),
+        ];
+        for (k, v) in want {
+            assert_eq!(q.get(k).map(String::as_str), Some(v), "{k}: {url}");
+        }
+        assert_eq!(q.len(), want.len(), "{q:?}");
+        assert!(!url.contains("dBjftJeZ"), "the verifier stays in dined");
+    }
+
+    #[test]
+    fn a_sign_in_again_uses_the_connections_own_client() {
+        let again = Reconnect {
+            client_id: "oaiapp_1".into(),
+            login_hint: Some("alice@example.com".into()),
+        };
+        let q = query(&authorize_url(
+            "https://auth.example",
+            &attempt(),
+            "urn:uuid:h-1",
+            Some(&again),
+        ));
+        assert_eq!(q["client_id"], "oaiapp_1");
+        assert_eq!(q["login_hint"], "alice@example.com");
+        assert!(!q.contains_key("agent_name_hint"), "{q:?}");
+        assert_eq!(q["ext_agent_host_id"], "urn:uuid:h-1");
+    }
+
+    #[test]
+    fn the_callback_is_read_from_the_pasted_address_or_its_query() {
+        let whole = "http://127.0.0.1:1455/auth/callback?code=c-1&scope=openid+email&state=st-1&client_id=oaiapp_1";
+        let want = Callback {
+            state: "st-1".into(),
+            code: Some("c-1".into()),
+            client_id: Some("oaiapp_1".into()),
+            error: None,
+        };
+        assert_eq!(parse_callback(whole).unwrap(), want);
+        assert_eq!(parse_callback(&format!("  {whole}\n")).unwrap(), want);
+        assert_eq!(
+            parse_callback("code=c-1&state=st-1&client_id=oaiapp_1").unwrap(),
+            want
+        );
+        let declined = parse_callback("?error=access_denied&state=st-1").unwrap();
+        assert_eq!(declined.error.as_deref(), Some("access_denied"));
+        assert!(parse_callback("http://127.0.0.1:1455/auth/callback?code=c-1").is_err());
+        assert!(parse_callback("").is_err());
+    }
+
+    fn jwt(claims: &serde_json::Value) -> String {
+        let b64 = |b: &[u8]| data_encoding::BASE64URL_NOPAD.encode(b);
+        format!(
+            "{}.{}.{}",
+            b64(br#"{"alg":"RS256"}"#),
+            b64(claims.to_string().as_bytes()),
+            b64(b"sig")
+        )
+    }
+
+    #[test]
+    fn an_id_token_names_its_person_only_for_this_client_and_attempt() {
+        let good = serde_json::json!({
+            "iss": "https://auth.example", "aud": "oaiapp_1", "exp": 2000,
+            "nonce": "nonce-1", "sub": "user-1", "email": "alice@example.com",
+        });
+        let check = |claims: &serde_json::Value| {
+            check_id_token(
+                &jwt(claims),
+                "https://auth.example",
+                "oaiapp_1",
+                "nonce-1",
+                1000,
+            )
+        };
+        assert_eq!(
+            check(&good).unwrap(),
+            Identity {
+                subject: "user-1".into(),
+                email: Some("alice@example.com".into())
+            }
+        );
+        let mut listed = good.clone();
+        listed["aud"] = serde_json::json!(["other", "oaiapp_1"]);
+        assert!(check(&listed).is_ok());
+        for (field, bad) in [
+            ("iss", serde_json::json!("https://evil.example")),
+            ("aud", serde_json::json!("oaiapp_2")),
+            ("exp", serde_json::json!(999)),
+            ("nonce", serde_json::json!("nonce-2")),
+            ("sub", serde_json::json!("")),
+        ] {
+            let mut c = good.clone();
+            c[field] = bad;
+            assert!(check(&c).is_err(), "{field} accepted");
+        }
+        assert!(
+            check_id_token(
+                "not-a-jwt",
+                "https://auth.example",
+                "oaiapp_1",
+                "nonce-1",
+                1000
+            )
+            .is_err()
+        );
+    }
 
     fn who(name: &str) -> Principal {
         Principal::User {
@@ -626,168 +693,88 @@ mod tests {
         }
     }
 
-    fn pending(by: &str, started: u64) -> Pending {
-        Pending {
-            device_auth_id: "d".into(),
-            user_code: "U".into(),
-            interval: 5,
-            by: who(by),
-            started,
-            asked: started,
-            apps: false,
+    fn back(url: &str, extra: &str) -> String {
+        let q = query(url);
+        format!("{REDIRECT}?state={}{extra}", q["state"])
+    }
+
+    /// What `finish` refuses before it asks OpenAI anything: a sign-in begun
+    /// by someone else (left for them), one past its 15 minutes, one OpenAI
+    /// declined, and a new registration OpenAI returned no client for.
+    #[tokio::test]
+    async fn a_sign_in_is_finished_only_by_whoever_began_it_in_time_and_approved() {
+        let http = crate::push::http_client().unwrap();
+        let flows = Flows::default();
+        let url = flows.begin(who("alice"), "urn:uuid:h", None, 100).unwrap();
+        let e = flows
+            .finish(
+                &http,
+                &back(&url, "&code=c&client_id=oaiapp_1"),
+                &who("bob"),
+                101,
+            )
+            .await
+            .err()
+            .unwrap();
+        assert!(e.to_string().contains("someone else"), "{e}");
+        for (extra, now, want) in [
+            ("&code=c&client_id=oaiapp_1", 100 + FLOW_SECS, "15 minutes"),
+            ("&error=access_denied", 101, "declined"),
+            ("&error=<script>", 101, "an_error"),
+            ("&code=c", 101, "no client"),
+            ("&code=c&client_id=dynamic_agent_client", 101, "no client"),
+        ] {
+            let url = flows.begin(who("alice"), "urn:uuid:h", None, 100).unwrap();
+            let e = flows
+                .finish(&http, &back(&url, extra), &who("alice"), now)
+                .await
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(e.contains(want), "{extra}: {e}");
+            // Refused once, it is gone: no second try with the same state.
+            let again = flows
+                .finish(&http, &back(&url, extra), &who("alice"), now)
+                .await;
+            assert!(again.err().unwrap().to_string().contains("start again"));
         }
     }
 
     #[test]
     fn one_persons_sign_ins_never_push_out_anothers() {
+        let p = |by: &str, started: u64| Pending {
+            nonce: String::new(),
+            verifier: String::new(),
+            by: who(by),
+            started,
+            again: None,
+        };
         let mut flows = HashMap::new();
-        flows.insert("owner".to_owned(), pending("owner", 100));
-        // Someone else begins many: only their own oldest make way.
+        flows.insert("owner".to_owned(), p("owner", 100));
         for i in 0..10u64 {
             make_room(&mut flows, &who("member"), 200 + i).unwrap();
-            flows.insert(format!("m{i}"), pending("member", 200 + i));
+            flows.insert(format!("m{i}"), p("member", 200 + i));
         }
-        assert!(
-            flows.contains_key("owner"),
-            "the owner's sign-in was pushed out"
+        assert!(flows.contains_key("owner"));
+        assert_eq!(
+            flows.keys().filter(|k| k.starts_with('m')).count(),
+            MAX_FLOWS_EACH
         );
-        let theirs = flows.keys().filter(|k| k.starts_with('m')).count();
-        assert_eq!(theirs, MAX_FLOWS_EACH);
-        assert!(flows.contains_key("m9") && !flows.contains_key("m0"));
-        // A machine full of others' sign-ins refuses a new one.
         let mut full: HashMap<String, Pending> = (0..MAX_FLOWS)
-            .map(|i| (format!("f{i}"), pending(&format!("p{i}"), 300)))
+            .map(|i| (format!("f{i}"), p(&format!("p{i}"), 300)))
             .collect();
         assert!(make_room(&mut full, &who("late"), 301).is_err());
-        assert_eq!(full.len(), MAX_FLOWS);
-        // Their time past, they make room.
         assert!(make_room(&mut full, &who("late"), 300 + FLOW_SECS).is_ok());
-        assert!(full.is_empty());
     }
 
     #[test]
-    fn openai_is_asked_at_most_once_per_interval() {
-        let mut p = pending("owner", 100);
-        assert!(!p.due(100) && !p.due(104), "asked before the interval");
-        assert!(p.due(105));
-        assert!(!p.due(105) && !p.due(109));
-        assert!(p.due(111));
-    }
-
-    #[test]
-    fn a_revoke_is_done_when_openai_takes_it_or_no_longer_knows_the_token() {
-        assert!(revoked(200, b"{}").is_ok());
-        // As OpenAI answered a junk token (live).
-        let unknown = br#"{"error":{"message":"Could not validate your refresh token.","type":"invalid_request_error","param":null,"code":"invalid_refresh_token"}}"#;
-        assert!(revoked(401, unknown).is_ok());
-        let e = revoked(400, br#"{"error":"invalid_client"}"#)
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains("invalid_client"), "{e}");
-        assert!(revoked(503, b"busy").is_err());
-    }
-
-    fn jwt(payload: &serde_json::Value) -> String {
-        let b64 = |b: &[u8]| data_encoding::BASE64URL_NOPAD.encode(b);
-        format!(
-            "{}.{}.{}",
-            b64(br#"{"alg":"RS256"}"#),
-            b64(payload.to_string().as_bytes()),
-            b64(b"signature")
-        )
-    }
-
-    #[test]
-    fn id_token_yields_the_email_and_account_id() {
-        let tok = jwt(&serde_json::json!({
-            "email": "alice@example.com",
-            "https://api.openai.com/auth": { "chatgpt_account_id": "acct-123", "chatgpt_plan_type": "pro" }
-        }));
-        let info = parse_id_token(&tok).unwrap();
-        assert_eq!(info.email.as_deref(), Some("alice@example.com"));
-        assert_eq!(info.account_id.as_deref(), Some("acct-123"));
-    }
-
-    #[test]
-    fn id_token_email_may_be_under_the_profile_claim() {
-        let tok = jwt(&serde_json::json!({
-            "https://api.openai.com/profile": { "email": "bob@example.com" },
-            "https://api.openai.com/auth": { "chatgpt_account_id": "acct-9" }
-        }));
-        let info = parse_id_token(&tok).unwrap();
-        assert_eq!(info.email.as_deref(), Some("bob@example.com"));
-        assert_eq!(info.account_id.as_deref(), Some("acct-9"));
-    }
-
-    #[test]
-    fn a_non_jwt_id_token_is_refused() {
-        assert!(parse_id_token("not-a-jwt").is_err());
-        assert!(parse_id_token("a.b").is_err());
-        assert!(parse_id_token("a..c").is_err());
-    }
-
-    #[test]
-    fn the_credential_holds_a_placeholder_free_refresh_and_carries_the_id_token() {
-        let tokens = Tokens {
-            id_token: "id.tok.en".into(),
-            access_token: "access-xyz".into(),
-            refresh_token: "refresh-xyz".into(),
-            expires: 4_000_000_000,
-            scopes: vec!["openid".into()],
-        };
-        let id = IdInfo {
-            email: Some("alice@example.com".into()),
-            account_id: Some("acct-123".into()),
-        };
-        let c = credential("chatgpt-alice".into(), tokens, id, false, 1000);
-        assert_eq!(c.env, "CODEX_CHATGPT_OAUTH_TOKEN");
-        assert_eq!(c.hosts, vec!["chatgpt.com", "auth.openai.com"]);
-        assert_eq!(c.value, "access-xyz");
-        let o = c.oauth.unwrap();
-        assert!(o.client_secret.is_empty(), "public client: no secret");
-        assert_eq!(o.client_id, CLIENT_ID);
-        assert_eq!(o.refresh_token, "refresh-xyz");
-        let conn = c.connection.unwrap();
-        assert_eq!(conn.provider, "chatgpt");
-        assert_eq!(conn.account, "alice@example.com");
-        assert_eq!(
-            conn.id_token.as_deref(),
-            Some("id.tok.dine-unsigned"),
-            "the real id_token's signature is not kept"
-        );
-        assert_eq!(conn.account_id.as_deref(), Some("acct-123"));
-    }
-
-    #[test]
-    fn a_connection_says_whether_it_reaches_the_chatgpt_apps() {
-        let tokens = || Tokens {
-            id_token: "id.tok.en".into(),
-            access_token: "a".into(),
-            refresh_token: "r".into(),
-            expires: 4_000_000_000,
-            scopes: vec!["openid".into()],
-        };
-        let codex = credential("c".into(), tokens(), IdInfo::default(), false, 1);
-        let apps = credential("c".into(), tokens(), IdInfo::default(), true, 1);
-        assert!(!codex.connection.unwrap().apps, "Codex only by default");
-        assert!(apps.connection.unwrap().apps);
-        assert_eq!(catalogue_scopes(false), ["codex"]);
-        assert_eq!(catalogue_scopes(true), ["codex", "apps"]);
-    }
-
-    #[test]
-    fn an_unsigned_id_token_keeps_its_claims_and_loses_its_signature() {
-        let real = jwt(&serde_json::json!({
-            "email": "alice@example.com",
-            "https://api.openai.com/auth": { "chatgpt_account_id": "acct-123" }
-        }));
-        let sig = real.rsplit('.').next().unwrap().to_owned();
-        let u = unsigned(&real);
-        assert!(!u.contains(&sig), "the signature is gone: {u}");
-        assert!(u.ends_with(".dine-unsigned"), "{u}");
-        // Codex reads the same claims from it.
-        assert_eq!(parse_id_token(&u).unwrap(), parse_id_token(&real).unwrap());
-        // Already unsigned stays as it is.
-        assert_eq!(unsigned(&u), u);
+    fn the_host_id_is_made_once_and_kept() {
+        let dir = std::env::temp_dir().join(format!("dine-host-id-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = host_id(&dir).unwrap();
+        assert!(a.starts_with("urn:uuid:") && a.len() == 45, "{a}");
+        assert_eq!(&a[23..24], "4", "a version 4 UUID: {a}");
+        assert_eq!(host_id(&dir).unwrap(), a);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

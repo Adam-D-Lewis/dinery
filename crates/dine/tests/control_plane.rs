@@ -156,17 +156,51 @@ async fn a_credential_added_on_a_worker_is_kept_on_the_control_plane_and_reaches
 /// and its refresh token is on neither machine's disk in plain text.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_chatgpt_connection_made_on_a_worker_is_kept_on_the_control_plane() {
-    let o = common::openai::serve(Some("acct-1")).await;
+    let o = common::openai::serve().await;
     let f = fleet_env(o.env(), |_| {}, |_| {});
     cli_key_on_worker(&f).await;
     let home = f.worker.d.home.clone();
-    let out = tokio::task::spawn_blocking(move || {
-        Command::new(common::BIN)
+    // `dine connect chatgpt` prints OpenAI's page, then reads the address
+    // the browser lands on.
+    let (mut child, url) = tokio::task::spawn_blocking(move || {
+        use std::io::BufRead;
+        let mut child = Command::new(common::BIN)
             .args(["connect", "chatgpt"])
             .env("DINE_HOME", &home)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        let url = loop {
+            line.clear();
+            if out.read_line(&mut line).unwrap() == 0 {
+                break None;
+            }
+            if let Some(i) = line.find("http") {
+                let u = line[i..].trim().to_owned();
+                if u.contains("/api/accounts/authorize?") {
+                    break Some(u);
+                }
+            }
+        };
+        std::thread::spawn(move || std::io::copy(&mut out, &mut std::io::sink()));
+        (child, url)
+    })
+    .await
+    .unwrap();
+    let Some(url) = url else {
+        let out = child.wait_with_output().unwrap();
+        panic!("no sign-in page: {}\n{}", stderr(&out), f.cp.d.log());
+    };
+    o.expect("code-1", &url);
+    let back = common::openai::callback(&url, "code-1", Some(common::openai::CLIENT));
+    let out = tokio::task::spawn_blocking(move || {
+        use std::io::Write;
+        writeln!(child.stdin.take().unwrap(), "{back}").unwrap();
+        child.wait_with_output().unwrap()
     })
     .await
     .unwrap();
@@ -182,10 +216,9 @@ async fn a_chatgpt_connection_made_on_a_worker_is_kept_on_the_control_plane() {
         ["chatgpt-alice-example-com-codex"]
     );
     for d in [&f.worker.d, &f.cp.d] {
-        assert_eq!(
-            holds(&d.home, common::openai::REFRESH),
-            Vec::<PathBuf>::new()
-        );
+        for secret in [common::openai::REFRESH, common::openai::ACCESS] {
+            assert_eq!(holds(&d.home, secret), Vec::<PathBuf>::new());
+        }
     }
 }
 

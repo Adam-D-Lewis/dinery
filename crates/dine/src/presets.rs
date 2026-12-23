@@ -308,35 +308,6 @@ printf '{"token":{"access_token":"%s","token_type":"Bearer","refresh_token":"din
 chmod 600 "$d/antigravity-oauth-token.tmp"
 mv "$d/antigravity-oauth-token.tmp" "$d/antigravity-oauth-token""#;
 
-/// Writes Codex's `~/.codex/auth.json` (`crate::codex`) for a ChatGPT
-/// connection, mode 0600. The access token is the placeholder in
-/// `$CODEX_CHATGPT_OAUTH_TOKEN`; the refresh token is a per-boot dummy the
-/// guard answers; the id_token, unsigned (`crate::codex::unsigned`), and the
-/// account id (identity data, not secrets) come in plain from dined. `auth_mode` is `chatgpt`, so Codex uses
-/// the ChatGPT plan, not an API key. Codex does not refresh proactively for 8
-/// days after `last_refresh`, which `now` stays within. A sign-in made by
-/// hand is the owner's and is left alone; dine's own are its ChatGPT one
-/// (the dummy marker) and the API-key one the `openai` boot step makes from
-/// the placeholder, so a sandbox that had a key moves to a connection
-/// granted later.
-const CODEX_AUTH_FILE: &str = r#"set -e
-case "$CODEX_CHATGPT_OAUTH_TOKEN" in *[!A-Za-z0-9._~+/=\$-]*|'') echo "unexpected placeholder" >&2; exit 1 ;; esac
-case "$CODEX_CHATGPT_ID_TOKEN" in *[!A-Za-z0-9._-]*|'') echo "missing or unexpected id_token" >&2; exit 1 ;; esac
-case "$CODEX_CHATGPT_ACCOUNT_ID" in *[!A-Za-z0-9._-]*) echo "unexpected account id" >&2; exit 1 ;; esac
-d="$HOME/.codex"
-f="$d/auth.json"
-# A sign-in made by hand in the sandbox is the owner's: left alone. dine's
-# own: its ChatGPT one, or the API-key one made from the placeholder.
-if [ -s "$f" ] && ! grep -q -e 'dine-holds-the-refresh-token-' -e '"OPENAI_API_KEY": *"\$MSB_' "$f"; then exit 0; fi
-mkdir -p "$d"
-umask 077
-dummy=$(od -An -N16 -tx1 /dev/urandom | tr -d '
-')
-now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-printf '{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"id_token":"%s","access_token":"%s","refresh_token":"dine-holds-the-refresh-token-%s","account_id":"%s","oauth_provenance":{"issuer":"https://auth.openai.com","client_id":"app_EMoamEEZ73f0CkXaXp7hrann"}},"last_refresh":"%s"}' "$CODEX_CHATGPT_ID_TOKEN" "$CODEX_CHATGPT_OAUTH_TOKEN" "$dummy" "$CODEX_CHATGPT_ACCOUNT_ID" "$now" > "$f.tmp"
-chmod 600 "$f.tmp"
-mv "$f.tmp" "$f""#;
-
 pub const CREDENTIALS: &[CredentialPreset] = &[
     CredentialPreset {
         name: "github",
@@ -365,27 +336,19 @@ pub const CREDENTIALS: &[CredentialPreset] = &[
         env: "OPENAI_API_KEY",
         hosts: &["api.openai.com"],
         headers: &["Authorization"],
-        // Skip when a ChatGPT connection is also granted: `CODEX_AUTH_FILE`
-        // then writes the ChatGPT sign-in, which this would otherwise clobber.
-        login: Some(
-            r#"[ -n "$CODEX_CHATGPT_OAUTH_TOKEN" ] || printenv OPENAI_API_KEY | codex login --with-api-key >/dev/null"#,
-        ),
+        login: Some("printenv OPENAI_API_KEY | codex login --with-api-key >/dev/null"),
     },
-    // A ChatGPT (Codex) connection (`dine connect chatgpt`, provider
-    // `chatgpt`): the machine keeps the refresh token and swaps the access
-    // token in only toward chatgpt.com. Codex reads `~/.codex/auth.json`,
-    // written from the placeholder by `CODEX_AUTH_FILE`, with the unsigned
-    // id_token and the account id in plain.
+    // A ChatGPT connection (`dine connect chatgpt`, OpenAI's Sign in with
+    // ChatGPT token sharing): dined holds the refresh token and renews the
+    // access token, which goes only to api.openai.com. Codex reads the
+    // placeholder as its model provider's key (`CODEX_SCRIPT`): no sign-in
+    // file.
     CredentialPreset {
         name: "chatgpt",
         env: "CODEX_CHATGPT_OAUTH_TOKEN",
-        hosts: &[
-            "chatgpt.com",
-            // Where Codex refreshes; the guard answers it (`api_guard::CODEX_TOKEN`).
-            "auth.openai.com",
-        ],
+        hosts: &["api.openai.com"],
         headers: &["Authorization"],
-        login: Some(CODEX_AUTH_FILE),
+        login: None,
     },
     // A Gemini API key; Gemini CLI 0.68.0 sends it as x-goog-api-key.
     CredentialPreset {
@@ -573,6 +536,24 @@ args = ["--cdp-endpoint", "http://127.0.0.1:9222"]
 /// answer. Given on the command line, so it reaches existing sandboxes,
 /// whose config.toml dine does not replace.
 const CODEX_NOTIFY: &str = r#"notify=["/usr/local/bin/dine-guest","hook","codex-notify"]"#;
+
+/// Starts Codex, on the ChatGPT plan when a ChatGPT connection is granted:
+/// OpenAI's documented provider for Sign in with ChatGPT token sharing
+/// (<https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server>),
+/// the Responses API at api.openai.com/v1 with the connection's placeholder
+/// as its bearer token, no Codex sign-in, over HTTP (its WebSocket transport
+/// is not part of the preview). Given on the command line, so it reaches
+/// existing sandboxes and follows the grant both ways.
+const CODEX_SCRIPT: &str = r#"if [ -n "$CODEX_CHATGPT_OAUTH_TOKEN" ]; then
+  set -- -c 'model_provider="dine_chatgpt"' \
+    -c 'model_providers.dine_chatgpt.name="ChatGPT plan"' \
+    -c 'model_providers.dine_chatgpt.base_url="https://api.openai.com/v1"' \
+    -c 'model_providers.dine_chatgpt.env_key="CODEX_CHATGPT_OAUTH_TOKEN"' \
+    -c 'model_providers.dine_chatgpt.wire_api="responses"' \
+    -c 'model_providers.dine_chatgpt.requires_openai_auth=false' \
+    -c 'model_providers.dine_chatgpt.supports_websockets=false' "$@"
+fi
+exec codex "$@""#;
 
 /// The `mcpServers` shape most agents share, for the sandbox's Chrome.
 const MCP_SERVERS: &str = r#"{"mcpServers":{"playwright":{"command":"playwright-mcp","args":["--cdp-endpoint","http://127.0.0.1:9222"]}}}
@@ -804,6 +785,9 @@ pub const PRESETS: &[Preset] = &[
         name: "Codex",
         vendor: "OpenAI",
         launch: &[
+            "sh",
+            "-c",
+            CODEX_SCRIPT,
             "codex",
             "--dangerously-bypass-approvals-and-sandbox",
             "-c",
@@ -811,6 +795,9 @@ pub const PRESETS: &[Preset] = &[
         ],
         prompt: Prompt::DashDash,
         resume: Resume::Argv(&[
+            "sh",
+            "-c",
+            CODEX_SCRIPT,
             "codex",
             "resume",
             "--last",
@@ -1384,7 +1371,7 @@ pub fn sign_in_envs() -> impl Iterator<Item = &'static str> {
 /// key; Pi with a Claude subscription after an Anthropic key.
 const OTHER_SIGN_INS: &[(&str, &str, bool)] = &[
     ("antigravity", "antigravity", true),
-    // Codex with a ChatGPT connection before its OpenAI API key.
+    // Codex on a ChatGPT plan before an OpenAI API key.
     ("codex", "chatgpt", true),
     ("pi", "claude", false),
 ];

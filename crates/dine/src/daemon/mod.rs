@@ -111,8 +111,8 @@ pub struct Daemon {
     oauth_wake: tokio::sync::Notify,
     /// Connections being made in a browser right now.
     connector: crate::connect::Connector,
-    /// ChatGPT (Codex) device-code sign-ins in progress (`dine connect chatgpt`).
-    codex: crate::codex::DeviceFlows,
+    /// ChatGPT (Codex) sign-ins in progress (`dine connect chatgpt`).
+    codex: crate::codex::Flows,
     /// The owner's OAuth client per provider.
     connector_clients: crate::connect::Clients,
     /// Held while a connection is named and stored.
@@ -536,7 +536,7 @@ pub async fn run(
         oauth_http: crate::push::http_client()?,
         oauth_wake: tokio::sync::Notify::new(),
         connector: crate::connect::Connector::new(crate::push::http_client()?),
-        codex: crate::codex::DeviceFlows::new(),
+        codex: crate::codex::Flows::default(),
         connector_clients: match &db {
             Some(db) => crate::connect::Clients::on(db.clone()),
             None => crate::connect::Clients::elsewhere(),
@@ -1823,8 +1823,12 @@ impl Daemon {
             Request::ConnectFinish { state, code, error } => {
                 self.connect_finish(&state, code, error, p).await?
             }
-            Request::ChatgptConnectBegin { apps } => self.chatgpt_connect_begin(p, apps).await?,
-            Request::ChatgptConnectPoll { state } => self.chatgpt_connect_poll(&state, p).await?,
+            Request::ChatgptConnectBegin { reconnect } => {
+                self.chatgpt_connect_begin(p, reconnect).await?
+            }
+            Request::ChatgptConnectFinish { callback } => {
+                self.chatgpt_connect_finish(&callback, p).await?
+            }
             Request::CredCheck { name } => self.cred_check(&name, p).await?,
             Request::CredDefault { name, on } => self.cred_default(&name, on, p)?,
             Request::CredTags { name, tags } => self.cred_tags(&name, &tags, p)?,

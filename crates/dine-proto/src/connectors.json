@@ -75,25 +75,18 @@
 			"name": "ChatGPT (Codex)",
 			"icon": "openai",
 			"sign_in": true,
-			"builtin_client": "app_EMoamEEZ73f0CkXaXp7hrann",
-			"device_code": true,
-			"auth_url": "https://auth.openai.com/oauth/authorize",
-			"token_url": "https://auth.openai.com/oauth/token",
-			"identity": {
-				"url": "https://auth.openai.com/api/accounts/me",
-				"scopes": ["openid", "email"],
-				"field": "email"
-			},
+			"token_sharing": true,
+			"auth_url": "https://auth.openai.com/api/accounts/authorize",
+			"token_url": "https://auth.openai.com/api/accounts/oauth/token",
+			"revoke_url": "https://auth.openai.com/api/accounts/oauth/revoke",
 			"env": "CODEX_CHATGPT_OAUTH_TOKEN",
 			"header": "Authorization",
 			"docs": "https://github.com/aktech/dinery/blob/main/docs/connectors.md#chatgpt-codex",
 			"scopes": [
-				{ "id": "codex", "scope": "codex", "service": "Codex", "description": "Use the models of your ChatGPT plan through Codex. The access token goes only to Codex's own calls on chatgpt.com (its models, usage and settings), not to the account's apps, Codex Cloud tasks or hosted repositories.", "read_only": false, "hosts": ["chatgpt.com", "auth.openai.com"] },
-				{ "id": "apps", "scope": "apps", "service": "ChatGPT apps", "description": "Also let Codex use the apps and plugins connected to your ChatGPT account (Gmail, Drive and the like): every one of them, from every sandbox this connection is granted to. The access token then goes to any path on chatgpt.com except the two that hand out a credential of their own (Codex's git sites, remote control).", "read_only": false, "hosts": ["chatgpt.com"] }
+				{ "id": "codex", "scope": "chatgpt.tokens.use.direct", "service": "Codex", "description": "Run Codex on your ChatGPT plan, through OpenAI's Sign in with ChatGPT token sharing (a preview). The access token goes only to Codex's own calls on api.openai.com.", "read_only": false, "hosts": ["api.openai.com"] }
 			],
 			"presets": [
-				{ "id": "codex", "label": "Codex", "scopes": ["codex"] },
-				{ "id": "codex-apps", "label": "Codex and ChatGPT apps", "scopes": ["codex", "apps"] }
+				{ "id": "codex", "label": "Codex", "scopes": ["codex"] }
 			],
 			"default_preset": "codex"
 		},

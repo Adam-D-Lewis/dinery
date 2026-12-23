@@ -172,7 +172,7 @@ pub const SIGNED_OPS: &[&str] = &[
     "connect_begin",
     "connect_finish",
     "chatgpt_connect_begin",
-    "chatgpt_connect_poll",
+    "chatgpt_connect_finish",
     "github_app_begin",
     "github_installed",
     "aws_connect_begin",
