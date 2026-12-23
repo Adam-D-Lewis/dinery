@@ -195,21 +195,19 @@ impl Daemon {
     /// workspace here has, chosen and saved under one lock so two sandboxes
     /// made at once never share one.
     fn assign_net_addr(&self, id: &dine_proto::WorkspaceId) -> anyhow::Result<Ipv4Addr> {
-        let mut map = self.workspaces.lock().unwrap();
-        if let Some(a) = map.get(id).and_then(|w| w.net_addr) {
+        if let Some(a) = self.get(id).and_then(|w| w.net_addr) {
             return Ok(a);
         }
-        let used: std::collections::HashSet<Ipv4Addr> =
-            map.values().filter_map(|w| w.net_addr).collect();
-        let a = egress::free_addr(&used).ok_or_else(|| anyhow::anyhow!("no address left"))?;
-        let w = map
-            .get_mut(id)
-            .ok_or_else(|| anyhow::anyhow!("no workspace {id}"))?;
-        w.net_addr = Some(a);
-        self.persist(w, self.saves.number())?;
-        drop(map);
-        self.changed();
-        Ok(a)
+        self.update_checked(id, |all, w| {
+            if let Some(a) = w.net_addr {
+                return Ok(a);
+            }
+            let used: std::collections::HashSet<Ipv4Addr> =
+                all.values().filter_map(|w| w.net_addr).collect();
+            let a = egress::free_addr(&used).ok_or_else(|| anyhow::anyhow!("no address left"))?;
+            w.net_addr = Some(a);
+            Ok(a)
+        })
     }
 
     /// The registry as the workspaces say, written when it changed.
