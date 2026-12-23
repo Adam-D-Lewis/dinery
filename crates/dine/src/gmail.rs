@@ -12,7 +12,7 @@ pub const API: &str = "https://gmail.googleapis.com";
 /// What Gmail's API is: [`API`], or `DINE_GMAIL_API` (tests), set in
 /// dined's own environment, which no sandbox reaches.
 pub fn api() -> String {
-    std::env::var("DINE_GMAIL_API").unwrap_or_else(|_| API.into())
+    crate::connect::api_base("DINE_GMAIL_API", API)
 }
 
 /// The scopes that let a token send email.

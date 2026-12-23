@@ -440,6 +440,17 @@ pub struct Connection {
 }
 
 impl Credential {
+    /// Whether it is granted only with approval (`Policy::ask`): a
+    /// connection of a token service whose credentials no sandbox may
+    /// hold, not even as a placeholder (Twilio). Never a plain grant, a
+    /// default, or a value handed to a worker.
+    pub fn ask_only(&self) -> bool {
+        self.connection
+            .as_ref()
+            .and_then(|x| dine_proto::connectors::token_provider(&x.provider))
+            .is_some_and(|p| p.ask_only)
+    }
+
     /// Whether dined uses it for the sandbox itself (an SSH key, a
     /// cluster): it is never an msb secret and has no account to check.
     pub fn brokered(&self) -> bool {

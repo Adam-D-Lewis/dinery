@@ -11,7 +11,7 @@ use dine_proto::approvals::SlackMessage;
 pub const BASE: &str = "https://slack.com";
 
 pub fn base() -> String {
-    std::env::var("DINE_SLACK_API").unwrap_or_else(|_| BASE.into())
+    crate::connect::api_base("DINE_SLACK_API", BASE)
 }
 
 #[derive(serde::Deserialize)]
@@ -89,12 +89,31 @@ pub async fn whose(http: &reqwest::Client, token: &str) -> anyhow::Result<(Strin
     Ok((clean(a.team_id), format!("{team} · {user}")))
 }
 
-/// Posts `m` with `token`. Returns the channel and the message's time
-/// stamp, Slack's id for it.
-pub async fn post(http: &reqwest::Client, token: &str, m: &SlackMessage) -> anyhow::Result<String> {
+/// `text` as Slack shows it as written: `&`, `<` and `>` escaped, which
+/// Slack reads as links, mentions (`<!channel>`, `<@U0123>`) and entities
+/// even with markup off.
+pub fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Posts `m` with `token`, once Slack says it is still a token of
+/// workspace `team` (the one the owner saw). Returns the channel and the
+/// message's time stamp, Slack's id for it.
+pub async fn post(
+    http: &reqwest::Client,
+    token: &str,
+    team: &str,
+    m: &SlackMessage,
+) -> anyhow::Result<String> {
+    let (now, _) = whose(http, token).await?;
+    if now != team {
+        anyhow::bail!("the Slack token is now another workspace's; nothing was posted");
+    }
     let body = serde_json::json!({
         "channel": m.channel,
-        "text": m.text,
+        "text": escaped(&m.text),
         "mrkdwn": false,
         "parse": "none",
         "link_names": false,

@@ -59,7 +59,7 @@ Google lets `gmail.modify` and `gmail.compose` send email too, and no Gmail scop
 2. Connect it in **Settings**, **Connectors**, Slack, or `dine connect slack < token.txt`. dinery asks Slack whose token it is (`auth.test`) and names the connection after the workspace and the bot or person.
 3. `dine cred grant SANDBOX slack-... --ask`. Agents run `dine slack post --channel '#releases' "text"`; you approve it as an email.
 
-The message is posted as plain text exactly as shown: Slack's markup (`*bold*`, `<url|text>`) is shown as written, links get no previews, and names do not become mentions.
+The message is posted as plain text exactly as shown: Slack's markup (`*bold*`, `<url|text>`, `<!channel>`) is escaped so it shows as written, links get no previews, and names do not become mentions. Before posting, dinery checks with Slack that the token is still the workspace you saw. A channel given by id (`C0123ABC`) is shown as that id: check it is the channel you mean.
 
 ## Texts
 
@@ -67,7 +67,7 @@ Vapi, which places [phone calls](calls.md), sends texts only from inside a call,
 
 1. In Twilio's Console, note the Account SID, and make an API key (Account, **API keys & tokens**, **Create API key**, Standard) or use the account's Auth Token. The account needs a number that can send SMS.
 2. Connect it in **Settings**, **Connectors**, Twilio, or `dine connect twilio < creds.txt`, with the credentials joined by colons: `ACCOUNT_SID:API_KEY_SID:API_KEY_SECRET` or `ACCOUNT_SID:AUTH_TOKEN`. dinery checks them with Twilio and lists the numbers that can send SMS; texts go from the first.
-3. `dine cred grant SANDBOX twilio-... --ask`. A Twilio connection can be granted only with approval: a plain grant is refused, so no sandbox ever holds it. Agents run `dine sms --to "+44 7700 900123" "text"`; you approve it as an email, and see the number it goes from.
+3. `dine cred grant SANDBOX twilio-... --ask`. A Twilio connection can be granted only with approval: a plain grant is refused, so no sandbox ever holds it. Agents run `dine sms --to "+44 7700 900123" "text"`; you approve it as an email, and see the number it goes from. Each machine sends at most 25 texts a day; a number abroad or a premium one is sent like any other, so read the number before you approve.
 
 ## Sandboxes on a worker
 

@@ -2429,6 +2429,14 @@ impl Daemon {
                 .map_err(anyhow::Error::msg)?;
             if matches!(change, dine_proto::PolicyChange::GrantAsk { .. }) {
                 self.may_grant_ask_to(w.owner(), credential).await?;
+            } else if self
+                .known_credentials()
+                .await?
+                .iter()
+                .any(|c| &c.name == credential && c.ask_only())
+            {
+                // Refused before a proof is kept: its value never travels.
+                anyhow::bail!(crate::policy::PolicyError::AskOnly(scope.shown(credential)));
             }
         }
         // On a worker, a new grant comes with its asker's proof.

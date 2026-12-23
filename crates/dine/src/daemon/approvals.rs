@@ -228,6 +228,14 @@ impl Daemon {
             anyhow::bail!("that agent is not of that sandbox");
         }
         from.owner = row.person.clone();
+        // A worker's words, shown to the owner: one short line of what it
+        // reads as, nothing hidden.
+        from.agent_title = from
+            .agent_title
+            .chars()
+            .filter(|c| !c.is_control() && !dine_proto::approvals::hides(*c))
+            .take(120)
+            .collect();
         let granted: Vec<Credential> = self
             .vault
             .list()?
@@ -438,7 +446,15 @@ impl Daemon {
         }
         match &a.action {
             Action::MailSend(m) => crate::gmail::send(&self.oauth_http, &c.value, m).await,
-            Action::SlackPost(m) => crate::slack::post(&self.oauth_http, &c.value, m).await,
+            Action::SlackPost(m) => {
+                let team = c
+                    .connection
+                    .as_ref()
+                    .and_then(|x| x.accounts.first())
+                    .map(|a| a.id.clone())
+                    .unwrap_or_default();
+                crate::slack::post(&self.oauth_http, &c.value, &team, m).await
+            }
             Action::SmsSend(m) => {
                 let from = sms_from(&c).unwrap_or_default();
                 crate::twilio::send(&self.oauth_http, &c.value, from, m).await

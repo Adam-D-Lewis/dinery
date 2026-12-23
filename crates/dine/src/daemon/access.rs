@@ -1336,6 +1336,17 @@ impl Daemon {
         if !self.scope_of(p).sees(name) {
             anyhow::bail!("no credential named {name}");
         }
+        if on
+            && self
+                .vault
+                .list()?
+                .iter()
+                .any(|c| c.name == name && c.ask_only())
+        {
+            anyhow::bail!(
+                "{name} is granted only with approval, never by default: grant it to a sandbox with dine cred grant SANDBOX {name} --ask"
+            );
+        }
         self.vault.set_default(name, on)?;
         Ok(Response::Ok)
     }

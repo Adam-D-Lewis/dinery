@@ -18,6 +18,10 @@ pub const MAX_WAITING: usize = 5;
 /// Actions the sandboxes of one worker may have waiting at once, all
 /// together: a worker cannot flood its owner through many sandboxes.
 pub const MAX_WAITING_PER_MACHINE: usize = 20;
+/// Texts that may be approved on this machine per day (UTC): a text can
+/// cost money, and may go abroad or to a premium number.
+pub const MAX_TEXTS_PER_DAY: usize = 25;
+const DAY_MS: u64 = 86_400_000;
 
 /// The sandbox that asks, as its own machine knows it.
 pub struct Requester {
@@ -152,6 +156,20 @@ impl Store {
                 );
             }
             s => return Err(format!("it was already answered: it is {}", s.word())),
+        }
+        if approve && matches!(a.action, Action::SmsSend(_)) {
+            let today = self
+                .all()
+                .into_iter()
+                .filter(|o| matches!(o.action, Action::SmsSend(_)))
+                .filter(|o| matches!(o.state, State::Approved | State::Done | State::Failed))
+                .filter(|o| o.decided_ms.is_some_and(|d| d / DAY_MS == now_ms / DAY_MS))
+                .count();
+            if today >= MAX_TEXTS_PER_DAY {
+                return Err(format!(
+                    "{today} texts were approved today, the most a day allows; approve it tomorrow"
+                ));
+            }
         }
         a.state = match approve {
             true => State::Approved,

@@ -196,7 +196,12 @@ async fn a_slack_message_an_agent_asks_for_is_posted_only_once_approved() {
     let body: serde_json::Value =
         serde_json::from_str(sent[0].split_once("\r\n\r\n").unwrap().1).unwrap();
     assert_eq!(body["channel"], "#releases");
-    assert_eq!(body["text"], text);
+    // Slack reads <...> as links and mentions even with markup off: what
+    // the owner saw is sent with &, < and > escaped, so it shows as written.
+    assert_eq!(
+        body["text"],
+        "Deploy of &lt;https://example.com|v2&gt; is done.\nAll green."
+    );
     // Shown as written: no markup, no previews, no mentions made of names.
     assert_eq!(body["mrkdwn"], false);
     assert_eq!(body["unfurl_links"], false);

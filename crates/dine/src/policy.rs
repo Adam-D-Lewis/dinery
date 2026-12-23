@@ -1081,11 +1081,7 @@ fn generate_all(p: &Policy, vault: &[Credential]) -> Result<(SecretRules, Secret
         let Some(c) = vault.iter().find(|c| &c.name == name) else {
             continue;
         };
-        if c.connection
-            .as_ref()
-            .and_then(|x| dine_proto::connectors::token_provider(&x.provider))
-            .is_some_and(|p| p.ask_only)
-        {
+        if c.ask_only() {
             return Err(PolicyError::AskOnly(plain_name(name)));
         }
         // A cloud account's tokens, minted on the control plane, go
@@ -1546,7 +1542,10 @@ pub fn default_credentials(vault: &[Credential], sign_ins: &[&str]) -> DefaultCr
     };
     let mut by_env: std::collections::BTreeMap<&str, Vec<&Credential>> = Default::default();
     for c in vault.iter().filter(|c| {
-        c.granted_by_default() && !others.contains(&c.env.as_str()) && !reserved(&c.name)
+        c.granted_by_default()
+            && !others.contains(&c.env.as_str())
+            && !reserved(&c.name)
+            && !c.ask_only()
     }) {
         by_env.entry(&c.env).or_default().push(c);
     }

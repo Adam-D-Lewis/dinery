@@ -201,6 +201,7 @@ impl Daemon {
             None => mine
                 .into_iter()
                 .filter(|c| c.granted_by_default() || c.connection.is_some())
+                .filter(|c| !c.ask_only())
                 .map(|c| c.name)
                 .collect(),
         })
@@ -598,6 +599,8 @@ impl Daemon {
             .list()?
             .into_iter()
             .filter(|c| granted.contains(&c.name))
+            // Never handed out, whatever the ledger says: it is done here.
+            .filter(|c| !c.ask_only())
             .map(crate::vault::for_worker)
             .map(|c| Credential {
                 oauth: c.oauth.map(super::control::without_secrets),
@@ -696,17 +699,24 @@ impl Daemon {
         }
     }
 
+    /// Whether the control plane took the end of `w`'s grants: an error of
+    /// its own (it will never take it) counts as taken, so the list never
+    /// keeps what can never go; only not reaching it is tried again.
     async fn tell_grants_closed(&self, w: &WorkspaceId) -> anyhow::Result<()> {
-        self.ask_cp_ok(&Request::CpCredentials {
-            names: Some(vec![]),
-            workspace: Some(w.clone()),
-            proofs: vec![],
-            removed: true,
-            ask: vec![],
-            born: None,
-        })
-        .await
-        .map(drop)
+        let r = self
+            .ask_cp(&Request::CpCredentials {
+                names: Some(vec![]),
+                workspace: Some(w.clone()),
+                proofs: vec![],
+                removed: true,
+                ask: vec![],
+                born: None,
+            })
+            .await?;
+        if let Response::Error { message } = r {
+            tracing::warn!("{w}: the control plane refused the end of its grants: {message}");
+        }
+        Ok(())
     }
 
     /// The removed sandboxes whose end the control plane has not heard yet,
@@ -714,10 +724,13 @@ impl Daemon {
     fn edit_to_close(&self, f: impl FnOnce(&mut Vec<WorkspaceId>)) -> Vec<WorkspaceId> {
         let _one = self.ledger.lock().unwrap();
         let path = self.data_dir.join(TO_CLOSE);
-        let mut l: Vec<WorkspaceId> = std::fs::read(&path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let mut l: Vec<WorkspaceId> = match std::fs::read(&path) {
+            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
+                tracing::warn!("{} is unreadable ({e}); starting it again", path.display());
+                Vec::new()
+            }),
+            Err(_) => Vec::new(),
+        };
         f(&mut l);
         let kept = match l.is_empty() {
             true => match std::fs::remove_file(&path) {

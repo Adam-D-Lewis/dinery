@@ -1708,6 +1708,17 @@ fn cloud_entry(name: &str, spec: &dine_proto::cloud::CloudSpec, first: bool) -> 
     }
 }
 
+/// A service's address for dined's own calls: `default`, or `var` from
+/// dined's environment (tests' stand-ins), which no sandbox reaches. A
+/// release build takes only an https:// one there, so a stray setting
+/// never sends a credential in the clear.
+pub fn api_base(var: &str, default: &str) -> String {
+    match std::env::var(var) {
+        Ok(v) if cfg!(debug_assertions) || v.starts_with("https://") => v,
+        _ => default.to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

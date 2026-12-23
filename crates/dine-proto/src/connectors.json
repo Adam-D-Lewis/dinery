@@ -208,7 +208,7 @@
 				"api.twilio.com"
 			],
 			"ask_only": true,
-			"env": "TWILIO_SECRET",
+			"env": "TWILIO_API_KEY",
 			"header": "Authorization",
 			"format": "Basic {token}",
 			"scopes": [

@@ -11,7 +11,7 @@ use dine_proto::approvals::Sms;
 pub const BASE: &str = "https://api.twilio.com";
 
 pub fn base() -> String {
-    std::env::var("DINE_TWILIO_API").unwrap_or_else(|_| BASE.into())
+    crate::connect::api_base("DINE_TWILIO_API", BASE)
 }
 
 /// The account and the Basic credentials of `token`.
@@ -120,7 +120,7 @@ pub async fn whose(
 }
 
 async fn sms_numbers(http: &reqwest::Client, c: &Creds) -> anyhow::Result<Vec<String>> {
-    let v = call(http, c, "/IncomingPhoneNumbers.json?PageSize=50", None).await?;
+    let v = call(http, c, "/IncomingPhoneNumbers.json?PageSize=1000", None).await?;
     Ok(v["incoming_phone_numbers"]
         .as_array()
         .into_iter()

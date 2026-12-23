@@ -157,7 +157,19 @@ async fn a_text_an_agent_asks_for_is_sent_from_the_accounts_number_only_once_app
         assert!(Instant::now() < deadline, "{}", w.d.log());
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    // Never with a placeholder: only with approval.
+    // Never a default for new sandboxes, never with a placeholder: only
+    // with approval.
+    match w
+        .d
+        .request(Request::CredDefault {
+            name: cred.id.clone(),
+            on: true,
+        })
+        .await
+    {
+        Response::Error { message } => assert!(message.contains("approval"), "{message}"),
+        other => panic!("{other:?}"),
+    }
     match w
         .d
         .request(Request::UpdatePolicy {

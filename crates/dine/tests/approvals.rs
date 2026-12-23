@@ -207,3 +207,56 @@ fn one_worker_cannot_flood_its_owner_through_many_sandboxes() {
     )
     .unwrap();
 }
+
+#[test]
+fn texts_are_held_to_a_daily_number_whatever_is_approved() {
+    use dine::approvals::MAX_TEXTS_PER_DAY;
+    use dine_proto::approvals::Sms;
+    let s = store();
+    let bob = user("bob@example.com");
+    let text = || {
+        Action::SmsSend(Sms {
+            to: "+447700900123".into(),
+            text: "Late".into(),
+        })
+    };
+    for i in 0..MAX_TEXTS_PER_DAY as u64 {
+        let a = s
+            .ask(
+                &bobs_sandbox(),
+                text(),
+                "twilio-x",
+                "+15005550006 (Example)",
+                NOON + i,
+            )
+            .unwrap();
+        s.decide(&bob, &users(), &a.id, true, NOON + i).unwrap();
+    }
+    let over = s
+        .ask(
+            &bobs_sandbox(),
+            text(),
+            "twilio-x",
+            "+15005550006 (Example)",
+            NOON + 100,
+        )
+        .unwrap();
+    let e = s
+        .decide(&bob, &users(), &over.id, true, NOON + 100)
+        .unwrap_err();
+    assert!(e.contains("texts"), "{e}");
+    // Declining is always possible; emails are not texts.
+    s.decide(&bob, &users(), &over.id, false, NOON + 101)
+        .unwrap();
+    let mail = s
+        .ask(
+            &bobs_sandbox(),
+            email(),
+            "google-bob-send",
+            "bob@example.com",
+            NOON + 102,
+        )
+        .unwrap();
+    s.decide(&bob, &users(), &mail.id, true, NOON + 103)
+        .unwrap();
+}
