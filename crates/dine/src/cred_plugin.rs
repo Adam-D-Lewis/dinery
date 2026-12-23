@@ -726,7 +726,8 @@ impl Instance {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
-        conf.apply(&mut cmd, vec![(theirs, SOCKET_FD)]);
+        conf.apply(&mut cmd, vec![(theirs, SOCKET_FD)])
+            .map_err(|e| format!("no socket for the plug-in: {e}"))?;
         // The child's end lives on in the Command's closure, which the
         // spawner drops: the plug-in's exit then closes the socket.
         let mut child = crate::confine::spawn(cmd)
