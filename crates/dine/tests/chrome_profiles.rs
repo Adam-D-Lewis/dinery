@@ -1182,6 +1182,7 @@ fn run_guest_chrome(
     .unwrap();
     let dir = guest_chrome(w, id);
     std::fs::create_dir_all(&dir).unwrap();
+    let vm = w.msb.join("vms").join(id.workspace.sandbox_name());
     Command::new(chrome)
         .args([
             "--headless=new",
@@ -1196,6 +1197,11 @@ fn run_guest_chrome(
         .arg(url)
         .stdout(std::process::Stdio::null())
         .stderr(std::fs::File::create(w.msb.join("chrome-stderr")).unwrap())
+        // It runs in the VM: the stand-in msb ends it when the VM stops
+        // or is removed, as a Chrome in a VM ends, before it removes the
+        // VM's folder. Before, it went on writing there and the removal
+        // failed ("Directory not empty").
+        .env("DINE_FAKE_VM", vm)
         .spawn()
         .unwrap()
 }
