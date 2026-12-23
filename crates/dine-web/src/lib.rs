@@ -140,7 +140,13 @@ impl Node {
         agent: String,
         cols: u16,
         rows: u16,
+        run: f64,
+        bytes: f64,
     ) -> Result<Term, JsError> {
+        let from = Some(dine_proto::At {
+            run: run as u64,
+            bytes: bytes as u64,
+        });
         let machine: MachineInfo = serde_json::from_str(&machine).map_err(err)?;
         let agent = agent.parse().map_err(err)?;
         let conn = self.client_conn(&machine).await?;
@@ -154,6 +160,7 @@ impl Node {
                 rows,
                 activity: false,
                 proofs: false,
+                from,
             })
             .encode(),
         )
@@ -488,12 +495,15 @@ pub struct TermEvent {
     status: String,
     cols: u16,
     rows: u16,
+    run: f64,
+    bytes: f64,
 }
 
 #[wasm_bindgen]
 impl TermEvent {
-    /// `data`, `status`, `exit` or `resize` (the terminal's size, from here
-    /// in the output on).
+    /// `data`, `status`, `exit`, `resize` (the terminal's size, from here
+    /// in the output on) or `at` (where the output from here on starts; its
+    /// data sets the terminal's modes there).
     #[wasm_bindgen(getter)]
     pub fn kind(&self) -> String {
         self.kind.clone()
@@ -520,6 +530,15 @@ impl TermEvent {
     pub fn rows(&self) -> u16 {
         self.rows
     }
+    /// The place, for `at` events (`dine_proto::At`).
+    #[wasm_bindgen(getter)]
+    pub fn run(&self) -> f64 {
+        self.run
+    }
+    #[wasm_bindgen(getter)]
+    pub fn bytes(&self) -> f64 {
+        self.bytes
+    }
 }
 
 #[wasm_bindgen]
@@ -537,6 +556,8 @@ impl Term {
                     status: String::new(),
                     cols: 0,
                     rows: 0,
+                    run: 0.0,
+                    bytes: 0.0,
                 };
                 match f {
                     TermFrame::Data(data) => return Ok(Some(TermEvent { data, ..ev("data") })),
@@ -552,6 +573,14 @@ impl Term {
                             cols,
                             rows,
                             ..ev("resize")
+                        }));
+                    }
+                    TermFrame::At(s) => {
+                        return Ok(Some(TermEvent {
+                            data: s.modes.into_bytes(),
+                            run: s.at.run as f64,
+                            bytes: s.at.bytes as f64,
+                            ..ev("at")
                         }));
                     }
                     _ => {}
@@ -573,7 +602,12 @@ impl Term {
         self.send_frame(TermFrame::Resize { cols, rows }).await
     }
 
+    /// A machine that waits for this page to read on hears nothing else, so
+    /// it is told that no one will. `next` holds the lock while it reads.
     pub async fn close(&self) -> Result<(), JsError> {
+        if let Ok(mut g) = self.recv.try_lock() {
+            let _ = g.0.stop(0u32.into());
+        }
         self.send.lock().await.finish().map_err(err)
     }
 }
@@ -638,11 +672,9 @@ mod tests {
             .negotiated_key_exchange_group
     }
 
-    /// The app's connection to a machine on the current build is
-    /// post-quantum (docs/notes/post-quantum.md). Natively here; the wasm
-    /// build runs the same code.
-    #[tokio::test]
-    async fn the_apps_connection_to_a_machine_is_x25519mlkem768() {
+    /// The app's connection to a machine, and the machine's to it. The
+    /// endpoints are kept, for the connection to last.
+    async fn connected() -> (Connection, Connection, [Endpoint; 2]) {
         let machine = Endpoint::builder(presets::Empty)
             .crypto_provider(dine_tls::provider())
             .relay_mode(RelayMode::Disabled)
@@ -656,10 +688,42 @@ mod tests {
         for s in machine.bound_sockets().into_iter().filter(|s| s.is_ipv4()) {
             addr = addr.with_ip_addr(([127, 0, 0, 1], s.port()).into());
         }
-        let accept = tokio::spawn(async move { machine.accept().await.unwrap().await.unwrap() });
-        let conn = app.connect(addr, CLIENT_ALPN).await.unwrap();
-        let theirs = accept.await.unwrap();
+        let accept = async { machine.accept().await.unwrap().await.unwrap() };
+        let connect = async { app.connect(addr, CLIENT_ALPN).await.unwrap() };
+        let (theirs, conn) = tokio::join!(accept, connect);
+        (conn, theirs, [machine, app])
+    }
+
+    /// The app's connection to a machine on the current build is
+    /// post-quantum (docs/notes/post-quantum.md). Natively here; the wasm
+    /// build runs the same code.
+    #[tokio::test]
+    async fn the_apps_connection_to_a_machine_is_x25519mlkem768() {
+        let (conn, theirs, _ends) = connected().await;
         assert_eq!(group(&conn), Some(NamedGroup::X25519MLKEM768));
         assert_eq!(group(&theirs), Some(NamedGroup::X25519MLKEM768));
+    }
+
+    /// A page may stop reading a terminal's output, and the machine then
+    /// waits for it. Closing the terminal ends that wait, though the page
+    /// still holds it.
+    #[tokio::test]
+    async fn closing_a_terminal_that_was_not_read_ends_the_machines_wait() {
+        let (conn, theirs, _ends) = connected().await;
+        let machine = tokio::spawn(async move {
+            let (mut send, _recv) = theirs.accept_bi().await.unwrap();
+            while send.write_all(&[0; 64 * 1024]).await.is_ok() {}
+        });
+        let (mut send, recv) = conn.open_bi().await.unwrap();
+        send.write_all(b"hello").await.unwrap();
+        let term = Term {
+            recv: Mutex::new((recv, TermDecoder::default())),
+            send: Mutex::new(send),
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(!machine.is_finished());
+        assert!(term.close().await.is_ok());
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(5), machine).await;
+        ended.expect("the machine still waits").unwrap();
     }
 }

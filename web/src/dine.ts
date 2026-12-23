@@ -2,6 +2,7 @@
 // one machine of the fleet when config.json names one), a watch per machine, and
 // reconnects when the page returns to the foreground.
 
+import type { At } from "./codec";
 import init, { Node } from "../pkg/dine_web.js";
 import type { HostOs, HostUsage, MachineInfo, PreviewPath, Request, Response, WorkspaceInfo } from "./types";
 import { isPreviewLink } from "./preview-link";
@@ -303,8 +304,8 @@ export class Dine {
 		return Cdp.open(this, m, workspace, port);
 	}
 
-	attach(m: MachineInfo, agent: string, cols: number, rows: number): Promise<Term> {
-		return this.transport.attach(m, agent, cols, rows);
+	attach(m: MachineInfo, agent: string, cols: number, rows: number, from: At): Promise<Term> {
+		return this.transport.attach(m, agent, cols, rows, from);
 	}
 
 	/**

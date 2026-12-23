@@ -157,7 +157,7 @@ The local Unix socket at `$XDG_RUNTIME_DIR/dine/dined.sock` is mode `0600`. `din
 
 Each request opens a new bidirectional QUIC stream (or a new Unix socket connection). The first frame is a request, the next frame is the response. Frames are a 4-byte big-endian length followed by JSON, at most 1 MiB. Some requests then switch the stream to a raw mode:
 
-- `Attach { agent }` switches to terminal frames: `[type u8][len u32][payload]` with types `data`, `resize`, `status` and `exit`.
+- `Attach { agent }` switches to terminal frames: `[type u8][len u32][payload]` with types `data`, `resize`, `status` and `exit`. A client that attaches again says how much of the output it has, and gets `at` and only what came after that; when the session no longer has all of that, `at` names where the scrollback it gets starts, and the client clears its screen.
 - `Tunnel { workspace, port }` switches to raw bytes to and from that port in the sandbox.
 - `Watch` switches to a stream of event frames (agent status, ports, workspace state).
 
@@ -201,7 +201,7 @@ Google sign-in on a `dine/login/1` channel came first and is gone. `dined` no lo
 3. Clones the repo inside the guest into `/workspace/<name>`, so `git` with the user's placeholder token runs in the sandbox, never on the host.
 4. Starts `dine-guest session run <agent> -- claude "prompt"` as a detached msb job.
 
-The terminal lives in dine-guest, inside the guest, so it survives client disconnects and `dined` restarts. Each client attach runs `msb exec --stream ... dine-guest session attach`, which replays the scrollback and then streams live output. Starting another agent is another detached job in the same sandbox and never touches running ones.
+The terminal lives in dine-guest, inside the guest, so it survives client disconnects and `dined` restarts. Each client attach runs `msb exec --stream ... dine-guest session attach`, which replays the scrollback and then streams live output. The web app attaches again each time its tab comes back to view, because a phone drops a page's sockets without telling it, and gets only what it does not have. A client more than 4 MiB behind gets no more output until it has taken what it was sent, then what it missed, or the scrollback again (after an `at`) when that no longer holds all of it. Its connection stays open, so what is typed always gets through. Starting another agent is another detached job in the same sandbox and never touches running ones.
 
 **Status** comes from three sources, best first: agent hooks (`dine-guest hook`), terminal state sequences the agent prints, and output activity (output in the last 3 s means `Working`).
 

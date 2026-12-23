@@ -67,6 +67,13 @@ fn terminal_frames_roundtrip_in_one_stream() {
             exit: None,
             guest: Some("ab12".into()),
         }),
+        TermFrame::At(dine_proto::Start {
+            at: dine_proto::At {
+                run: 1_798_000_000_000,
+                bytes: 3 << 40,
+            },
+            modes: "\x1b[?1049h".into(),
+        }),
         TermFrame::Exit(3),
     ];
     let bytes: Vec<u8> = frames.iter().flat_map(|f| f.encode()).collect();

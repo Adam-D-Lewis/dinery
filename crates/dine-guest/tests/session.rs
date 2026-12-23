@@ -1,7 +1,7 @@
 //! Runs a real PTY session on the host and talks to it the way dined does.
 
 use dine_proto::term::{TermDecoder, TermFrame};
-use dine_proto::{AgentStatus, AttachHello};
+use dine_proto::{AgentStatus, At, AttachHello};
 use std::io::{Read, Write};
 use std::ops::Not;
 use std::os::unix::net::UnixStream;
@@ -74,6 +74,7 @@ impl Client {
             rows: 24,
             activity: false,
             proofs: false,
+            from: None,
         };
         Client::hello(run_dir, id, hello)
     }
@@ -86,6 +87,7 @@ impl Client {
             rows: 0,
             activity: true,
             proofs: false,
+            from: None,
         };
         Client::hello(run_dir, id, hello)
     }
@@ -196,6 +198,7 @@ fn a_typist_of_size_zero_leaves_the_terminal_size_alone() {
         rows: 0,
         activity: false,
         proofs: false,
+        from: None,
     };
     let mut typist = Client::hello(&dir, "s2z", hello);
     typist.send(TermFrame::Data(b"\r".to_vec()));
@@ -827,6 +830,7 @@ fn sized(run_dir: &Path, id: &str, cols: u16, rows: u16) -> Client {
         rows,
         activity: false,
         proofs: false,
+        from: None,
     };
     Client::hello(run_dir, id, hello)
 }
@@ -928,6 +932,158 @@ fn the_replay_carries_the_size_each_part_was_written_at() {
     child.wait().unwrap();
 }
 
+/// A viewer that attaches again, with what it has of the output.
+fn returning(run_dir: &Path, id: &str, from: At) -> Client {
+    let hello = AttachHello {
+        interactive: true,
+        cols: 80,
+        rows: 24,
+        activity: false,
+        proofs: false,
+        from: Some(from),
+    };
+    Client::hello(run_dir, id, hello)
+}
+
+/// All that a viewer that attaches is sent at once: up to the status.
+fn first_of(v: &mut Client) -> (String, Vec<TermFrame>) {
+    v.until(|_, f| matches!(f.last(), Some(TermFrame::Status(_))))
+}
+
+/// The place among `frames`, and how many came before it.
+fn place(frames: &[TermFrame]) -> Option<(usize, At)> {
+    let at = |(i, f): (usize, &TermFrame)| match f {
+        TermFrame::At(s) => Some((i, s.at)),
+        _ => None,
+    };
+    frames.iter().enumerate().find_map(at)
+}
+
+/// The web app attaches again each time its tab comes back to view: the
+/// session sends it what it does not have, not the whole conversation.
+#[test]
+fn a_viewer_that_comes_back_gets_only_what_is_new() {
+    let dir = tempdir();
+    let script = "stty -echo; seq 30000; echo done; read x; echo more; cat";
+    let _child = start(&dir, "s23", &["sh", "-c", script]);
+    sized(&dir, "s23", 80, 24).until(|t, _| t.contains("done"));
+
+    // One that has nothing yet learns where it is, one that does not ask is told nothing.
+    let nothing = At { run: 0, bytes: 0 };
+    let (text, frames) = first_of(&mut returning(&dir, "s23", nothing));
+    let (_, at) = place(&frames).unwrap();
+    assert!(at.run > 0 && at.bytes == 0, "{at:?}");
+    assert!(text.starts_with("1\r\n2\r\n") && text.ends_with("done\r\n"));
+    assert_eq!(place(&first_of(&mut sized(&dir, "s23", 80, 24)).1), None);
+
+    // It has all of it, then all but the last line, then all but what is printed meanwhile.
+    let all = text.len() as u64;
+    let from = |bytes| At { run: at.run, bytes };
+    let (text, frames) = first_of(&mut returning(&dir, "s23", from(all)));
+    assert_eq!((text.as_str(), place(&frames)), ("", Some((0, from(all)))));
+    let mut last = returning(&dir, "s23", from(all - 6));
+    assert_eq!(first_of(&mut last).0, "done\r\n");
+    last.send(TermFrame::Data(b"\r".to_vec()));
+    last.until(|t, _| t.contains("more"));
+    let (text, _) = first_of(&mut returning(&dir, "s23", from(all)));
+    assert_eq!(text, "more\r\n");
+
+    // Another server's output, or more than there is: the whole of it.
+    for other in [At { run: 1, bytes: all }, from(all + 1000)] {
+        let (text, frames) = first_of(&mut returning(&dir, "s23", other));
+        assert_eq!(place(&frames).unwrap().1, from(0));
+        assert!(text.starts_with("1\r\n") && text.ends_with("more\r\n"));
+    }
+}
+
+/// Leaves `v` unread while the program prints all it has to, as a link
+/// that stalls does.
+fn stall(dir: &Path, id: &str, v: &mut Client, end: &str) {
+    let mut other = sized(dir, id, 80, 24);
+    v.send(TermFrame::Data(b"go\r".to_vec()));
+    other.until(|t, _| t.contains(end));
+}
+
+/// A viewer whose link was too slow for all the output keeps its
+/// connection, so what it types still gets through, and catches up once it
+/// has taken what it was sent. By then too much was printed to send only
+/// what it missed: it gets the scrollback, and is told where that starts.
+#[test]
+fn a_viewer_too_far_behind_catches_up_on_its_connection() {
+    let dir = tempdir();
+    let script = "stty -echo; printf '\\033[?2004h'; echo ready; read x; seq 1000000; echo finished; while read l; do echo got:$l; done";
+    let _child = start(&dir, "s24", &["sh", "-c", script]);
+    let mut slow = returning(&dir, "s24", At { run: 0, bytes: 0 });
+    let mut plain = sized(&dir, "s24", 80, 24);
+    let (ready, frames) = slow.until(|t, _| t.contains("ready"));
+    plain.until(|t, _| t.contains("ready"));
+    let (_, first) = place(&frames).unwrap();
+    stall(&dir, "s24", &mut slow, "finished");
+    slow.send(TermFrame::Data(b"hello\r".to_vec()));
+    let (_, frames) = slow.until(|t, _| t.contains("got:hello"));
+
+    let (i, at) = place(&frames).unwrap();
+    let text = |f: &[TermFrame]| {
+        let data = |f: &TermFrame| match f {
+            TermFrame::Data(d) => String::from_utf8_lossy(d).into_owned(),
+            _ => String::new(),
+        };
+        f.iter().map(data).collect::<String>()
+    };
+    let (before, after) = (text(&frames[..i]), text(&frames[i..]));
+    assert!(before.starts_with("1\r\n2\r\n"), "what came before the gap");
+    let seen = first.bytes + (ready.len() + before.len()) as u64;
+    assert!(at.run == first.run && at.bytes > seen, "{at:?} {seen}");
+    assert!(
+        matches!(&frames[i], TermFrame::At(s) if s.modes == "\x1b[?2004h"),
+        "{:?}",
+        frames[i]
+    );
+    // From there on nothing is missing: all of it is as long as it says.
+    let seq: usize = (1..=1_000_000).map(|n: u32| n.to_string().len() + 2).sum();
+    let all = "\x1b[?2004hready\r\n".len() + seq + "finished\r\ngot:hello\r\n".len();
+    assert_eq!(at.bytes as usize + after.len(), all);
+
+    // One that does not know places gets the scrollback again too.
+    let (text, frames) = plain.until(|t, _| t.contains("got:hello"));
+    assert!(text.ends_with("finished\r\ngot:hello\r\n") && place(&frames).is_none());
+    let reset = |f: &TermFrame| matches!(f, TermFrame::Data(d) if d == b"\x1b[!p");
+    assert_eq!(frames.iter().filter(|f| reset(f)).count(), 1);
+}
+
+/// One that missed little is sent just that, and then that the program
+/// ended.
+#[test]
+fn a_viewer_a_little_too_far_behind_misses_nothing() {
+    let dir = tempdir();
+    let script = "stty -echo; echo ready; read x; seq 700000; echo finished";
+    let _child = start(&dir, "s26", &["sh", "-c", script]);
+    let mut slow = returning(&dir, "s26", At { run: 0, bytes: 0 });
+    slow.until(|t, _| t.contains("ready"));
+    let mut other = sized(&dir, "s26", 80, 24);
+    slow.send(TermFrame::Data(b"go\r".to_vec()));
+    other.until(|_, f| matches!(f.last(), Some(TermFrame::Exit(0))));
+    let (text, frames) = slow.until(|_, f| matches!(f.last(), Some(TermFrame::Exit(0))));
+    let all: String = (1..=700_000).map(|n| format!("{n}\r\n")).collect();
+    assert!(text == format!("{all}finished\r\n"), "{} bytes", text.len());
+    assert_eq!(place(&frames), None);
+}
+
+/// Thousands of lines printed one by one are little to send: a viewer that
+/// is behind by them gets them all.
+#[test]
+fn a_viewer_behind_by_many_small_pieces_misses_none() {
+    let dir = tempdir();
+    let script = "stty -echo; echo ready; read x; i=0; while [ $i -lt 20000 ]; do echo line $i; i=$((i+1)); done; echo finished; cat";
+    let _child = start(&dir, "s25", &["sh", "-c", script]);
+    let mut slow = sized(&dir, "s25", 80, 24);
+    slow.until(|t, _| t.contains("ready"));
+    stall(&dir, "s25", &mut slow, "finished");
+    let (text, _) = slow.until(|t, _| t.contains("finished"));
+    let all: String = (0..20000).map(|i| format!("line {i}\r\n")).collect();
+    assert!(text == format!("{all}finished\r\n"), "{} bytes", text.len());
+}
+
 /// The status a watcher that attaches now is told first.
 fn status_now(dir: &Path, id: &str) -> AgentStatus {
     let mut w = Client::attach(dir, id, false);
@@ -975,6 +1131,7 @@ fn with_proofs(run_dir: &Path, id: &str, interactive: bool) -> Client {
         rows: 0,
         activity: false,
         proofs: true,
+        from: None,
     };
     Client::hello(run_dir, id, hello)
 }

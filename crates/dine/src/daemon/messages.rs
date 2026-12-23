@@ -606,8 +606,8 @@ struct Typist<W> {
 impl<W: tokio::io::AsyncWrite + Unpin> Typist<W> {
     fn new(stdin: W, mut stdout: impl tokio::io::AsyncRead + Unpin + Send + 'static) -> Self {
         let (tx, frames) = tokio::sync::mpsc::channel(16);
-        // Read all along, keeping only what a typist needs: a session drops
-        // a client that falls behind on its output.
+        // Read all along, keeping only what a typist needs: a session holds
+        // back its output from a client that falls behind.
         tokio::spawn(async move {
             let (mut dec, mut buf) = (TermDecoder::default(), vec![0u8; 32 * 1024]);
             loop {
@@ -682,6 +682,7 @@ impl<W: tokio::io::AsyncWrite + Unpin> Typist<W> {
             rows: 0,
             activity: false,
             proofs: true,
+            from: None,
         };
         self.send(&[TermFrame::Hello(hello)]).await?;
         // A session that keeps proofs says so before its first status.

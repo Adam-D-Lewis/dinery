@@ -26,12 +26,19 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const SCROLLBACK: usize = 2 << 20;
-const CLIENT_QUEUE: usize = 1024;
+/// The most output on its way to a viewer: a whole scrollback, and as much
+/// again printed meanwhile. In bytes, not frames: an agent redraws in many
+/// small ones.
+const CLIENT_BEHIND: usize = 2 * SCROLLBACK;
+/// The most of anything on its way to a client. One that asks for more
+/// without reading it is dropped.
+const CLIENT_QUEUE: usize = 2 * CLIENT_BEHIND;
 /// How long a killed program has to exit after SIGTERM before SIGKILL.
 const KILL_GRACE: Duration = Duration::from_secs(3);
 /// How long `kill` waits for the exit after SIGKILL.
@@ -40,11 +47,65 @@ const KILL_WAIT: Duration = Duration::from_secs(5);
 struct Client {
     /// Which connection it is, so the one that leaves can be taken out.
     id: u64,
-    tx: SyncSender<Vec<u8>>,
+    out: Outbox,
     interactive: bool,
     activity: bool,
     /// A watcher that is told each prompt the program submits.
     proofs: bool,
+    /// A viewer that is told where its output starts (`TermFrame::At`).
+    placed: bool,
+    /// A viewer that is too far behind is sent no output from this place
+    /// on, until it has taken all it was sent (`Shared::catch_up`).
+    missed: Option<u64>,
+}
+
+/// What is on its way to one client.
+#[derive(Clone)]
+struct Outbox {
+    /// Its frames. None marks where a viewer missed output.
+    tx: Sender<Option<Vec<u8>>>,
+    /// The bytes in `tx`.
+    waiting: Arc<AtomicUsize>,
+    conn: Arc<UnixStream>,
+}
+
+impl Outbox {
+    /// Sends what is queued on `conn` from a thread of its own, which calls
+    /// `caught_up` where output was missed.
+    fn start(conn: UnixStream, caught_up: impl Fn() + Send + 'static) -> Outbox {
+        let (tx, rx) = channel::<Option<Vec<u8>>>();
+        let out = Outbox {
+            tx,
+            waiting: Arc::default(),
+            conn: Arc::new(conn),
+        };
+        let (left, conn) = (out.waiting.clone(), out.conn.clone());
+        std::thread::spawn(move || {
+            for frame in rx {
+                let Some(frame) = frame else {
+                    caught_up();
+                    continue;
+                };
+                if (&*conn).write_all(&frame).is_err() {
+                    break;
+                }
+                left.fetch_sub(frame.len(), Ordering::SeqCst);
+            }
+            let _ = conn.shutdown(std::net::Shutdown::Both);
+        });
+        out
+    }
+
+    /// Queues a frame. False once the client left, or takes nothing.
+    fn send(&self, frame: Vec<u8>) -> bool {
+        let len = frame.len();
+        if self.waiting.fetch_add(len, Ordering::SeqCst) + len > CLIENT_QUEUE {
+            // A write under way fails too, so nothing goes out after the gap.
+            let _ = self.conn.shutdown(std::net::Shutdown::Both);
+            return false;
+        }
+        self.tx.send(Some(frame)).is_ok()
+    }
 }
 
 /// The attempts typists made, and what the program submitted after them
@@ -134,6 +195,8 @@ fn valid_hash(h: &str) -> bool {
 
 struct Shared {
     history: History,
+    /// When this server started: whose output a `dine_proto::At` counts.
+    run: u64,
     tracker: StatusTracker,
     sent: AgentStatus,
     exit: Option<i32>,
@@ -154,17 +217,70 @@ struct Shared {
 }
 
 impl Shared {
-    /// Queues a frame for the clients `to` picks and drops clients that fell behind.
+    /// Queues a frame for the clients `to` picks and drops those that left.
     fn broadcast(&mut self, frame: &[u8], to: impl Fn(&Client) -> bool) {
-        self.clients.retain(|c| {
-            if !to(c) {
+        self.clients
+            .retain(|c| !to(c) || c.out.send(frame.to_vec()));
+    }
+
+    /// Queues output, or a new size, that comes after the first `at` bytes
+    /// for the viewers that are not too far behind.
+    fn show(&mut self, frame: &TermFrame, at: u64) {
+        let frame = frame.encode();
+        self.clients.retain_mut(|c| {
+            if !c.interactive || c.missed.is_some() {
                 return true;
             }
-            !matches!(
-                c.tx.try_send(frame.to_vec()),
-                Err(TrySendError::Full(_) | TrySendError::Disconnected(_))
-            )
+            if c.out.waiting.load(Ordering::SeqCst) + frame.len() > CLIENT_BEHIND {
+                c.missed = Some(at);
+                return c.out.tx.send(None).is_ok();
+            }
+            c.out.send(frame.clone())
         });
+    }
+
+    /// Viewer `id` has taken all it was sent: it gets the output it missed,
+    /// or the whole scrollback when that no longer holds all of it.
+    fn catch_up(&mut self, id: u64) {
+        let Some(c) = self.clients.iter_mut().find(|c| c.id == id) else {
+            return;
+        };
+        let Some(missed) = c.missed.take() else {
+            return;
+        };
+        let (out, placed) = (c.out.clone(), c.placed);
+        let new = self.history.since(missed).unwrap_or_else(|| {
+            if placed {
+                return self.output(Some(dine_proto::At::default()));
+            }
+            // It does not know to clear its screen: at least no colour or
+            // margin from before the gap stays (DECSTR, a soft reset).
+            let reset = TermFrame::Data(b"\x1b[!p".to_vec());
+            [vec![reset], self.output(None)].concat()
+        });
+        for f in new.into_iter().chain(self.exit.map(TermFrame::Exit)) {
+            out.send(f.encode());
+        }
+    }
+
+    /// What a viewer that attaches gets of the output: the whole scrollback,
+    /// or only what it does not have (`AttachHello::from`).
+    fn output(&self, from: Option<dine_proto::At>) -> Vec<TermFrame> {
+        let Some(from) = from else {
+            return self.history.replay();
+        };
+        let start = |bytes, modes: Vec<u8>| {
+            let run = self.run;
+            vec![TermFrame::At(dine_proto::Start {
+                at: dine_proto::At { run, bytes },
+                modes: String::from_utf8_lossy(&modes).into_owned(),
+            })]
+        };
+        let h = &self.history;
+        match h.since(from.bytes).filter(|_| from.run == self.run) {
+            Some(new) => [start(from.bytes, Vec::new()), new].concat(),
+            None => [start(h.start(), h.modes()), h.after(0)].concat(),
+        }
     }
 
     fn publish_status(&mut self, now: Instant) {
@@ -214,9 +330,7 @@ impl Shared {
         self.screen.resize(cols, rows);
         self.screen_changed = true;
         self.history.resize(cols, rows);
-        self.broadcast(&TermFrame::Resize { cols, rows }.encode(), |c| {
-            c.interactive
-        });
+        self.show(&TermFrame::Resize { cols, rows }, self.history.end());
     }
 }
 
@@ -273,6 +387,9 @@ pub fn run(id: &str, argv: &[String]) -> io::Result<i32> {
     }
     let shared = Arc::new(Mutex::new(Shared {
         history: History::new(80, 24, SCROLLBACK),
+        run: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64),
         tracker,
         sent: AgentStatus::Starting,
         exit: None,
@@ -328,7 +445,8 @@ pub fn run(id: &str, argv: &[String]) -> io::Result<i32> {
     s.exit = Some(code);
     s.tracker.on_exit(code);
     s.publish_status(Instant::now());
-    s.broadcast(&TermFrame::Exit(code).encode(), |_| true);
+    // One that is behind is told once it has the output before it.
+    s.broadcast(&TermFrame::Exit(code).encode(), |c| c.missed.is_none());
     drop(s);
     // Keep serving the scrollback and the exit code until dined removes us.
     loop {
@@ -368,14 +486,13 @@ fn pump_output(master: &File, shared: &Mutex<Shared>) {
             Ok(n) => n,
         };
         let mut s = shared.lock().unwrap();
+        let at = s.history.end();
         s.history.push(&buf[..n]);
         s.screen.feed(&buf[..n]);
         s.screen_changed = true;
         s.tracker.on_output(Instant::now());
         s.progress = Instant::now();
-        s.broadcast(&TermFrame::Data(buf[..n].to_vec()).encode(), |c| {
-            c.interactive
-        });
+        s.show(&TermFrame::Data(buf[..n].to_vec()), at);
         s.publish_status(Instant::now());
     }
 }
@@ -411,27 +528,27 @@ fn serve(mut conn: UnixStream, shared: &Arc<Mutex<Shared>>, master: &File, id: &
     };
     let _ = conn.set_read_timeout(None);
 
-    let (tx, rx) = sync_channel::<Vec<u8>>(CLIENT_QUEUE);
-    let Ok(mut out) = conn.try_clone() else {
+    let client = {
+        let mut s = shared.lock().unwrap();
+        s.next_client += 1;
+        s.next_client
+    };
+    let caught_up = {
+        let shared = shared.clone();
+        move || shared.lock().unwrap().catch_up(client)
+    };
+    let Ok(out) = conn.try_clone().map(|c| Outbox::start(c, caught_up)) else {
         return;
     };
-    std::thread::spawn(move || {
-        for frame in rx {
-            if out.write_all(&frame).is_err() {
-                break;
-            }
-        }
-        let _ = out.shutdown(std::net::Shutdown::Both);
-    });
 
-    let client = {
+    {
         let mut s = shared.lock().unwrap();
         let mut first = Vec::new();
         // Size 0 by 0 is a client that only types (a scheduled prompt): it
         // leaves the size, and gets no scrollback.
         if hello.interactive && (hello.cols, hello.rows) != (0, 0) {
             s.resize(master, hello.cols, hello.rows);
-            first.extend(s.history.replay().iter().map(TermFrame::encode));
+            first.extend(s.output(hello.from).iter().map(TermFrame::encode));
         }
         let activity = hello.activity && !hello.interactive;
         if let Some(line) = s.activity.as_ref().filter(|_| activity) {
@@ -455,21 +572,20 @@ fn serve(mut conn: UnixStream, shared: &Arc<Mutex<Shared>>, master: &File, id: &
             first.push(TermFrame::Exit(code).encode());
         }
         for f in first {
-            if tx.send(f).is_err() {
+            if !out.send(f) {
                 return;
             }
         }
-        s.next_client += 1;
-        let id = s.next_client;
         s.clients.push(Client {
-            id,
-            tx: tx.clone(),
+            id: client,
+            out: out.clone(),
             interactive: hello.interactive,
             activity,
             proofs: hello.proofs && !hello.interactive,
+            placed: hello.from.is_some(),
+            missed: None,
         });
-        id
-    };
+    }
     // However this connection ends, its client leaves the list: the queue's
     // last sender then goes, its writer thread ends and the socket closes.
     // Kept, an idle program never fails a write to it, and every client that
@@ -480,7 +596,6 @@ fn serve(mut conn: UnixStream, shared: &Arc<Mutex<Shared>>, master: &File, id: &
         id: client,
     };
 
-    let reply = tx;
     let mut writer = master;
     loop {
         loop {
@@ -508,13 +623,13 @@ fn serve(mut conn: UnixStream, shared: &Arc<Mutex<Shared>>, master: &File, id: &
                         guest: crate::health::own_build(),
                     };
                     drop(s);
-                    let _ = reply.send(TermFrame::Probed(p).encode());
+                    out.send(TermFrame::Probed(p).encode());
                 }
                 Ok(Some(TermFrame::ScreenRequest)) => {
                     // The live screen, at the terminal's own size: a replay
                     // at another size puts in-place redraws on other rows.
                     let text = shared.lock().unwrap().screen.text();
-                    let _ = reply.send(TermFrame::Screen(text).encode());
+                    out.send(TermFrame::Screen(text).encode());
                 }
                 Ok(Some(TermFrame::Status(st))) => {
                     let mut s = shared.lock().unwrap();
@@ -540,7 +655,7 @@ fn serve(mut conn: UnixStream, shared: &Arc<Mutex<Shared>>, master: &File, id: &
                     s.tracker.hooks_only();
                     s.publish_status(Instant::now());
                     // Taken: what this client sends next is handled after it.
-                    let _ = reply.send(TermFrame::Status(s.sent).encode());
+                    out.send(TermFrame::Status(s.sent).encode());
                 }
                 Ok(Some(TermFrame::PromptLog(kind))) if hello.proofs => {
                     watch_prompt_log(shared, id, &kind);
@@ -606,6 +721,7 @@ pub fn end(id: &str) -> io::Result<()> {
         rows: 0,
         activity: false,
         proofs: false,
+        from: None,
     };
     sock.write_all(&TermFrame::Hello(hello).encode())?;
     sock.write_all(&TermFrame::End.encode())?;
@@ -636,6 +752,7 @@ pub fn kill(id: &str) -> io::Result<()> {
         rows: 0,
         activity: false,
         proofs: false,
+        from: None,
     };
     sock.write_all(&TermFrame::Hello(hello).encode())?;
     sock.write_all(&TermFrame::Kill.encode())?;
@@ -678,6 +795,7 @@ pub fn screen(id: &str) -> io::Result<String> {
         rows: 0,
         activity: false,
         proofs: false,
+        from: None,
     };
     sock.write_all(&TermFrame::Hello(hello).encode())?;
     sock.write_all(&TermFrame::ScreenRequest.encode())?;
@@ -738,6 +856,7 @@ fn tell(frames: &[TermFrame]) -> io::Result<()> {
         rows: 0,
         activity: false,
         proofs: false,
+        from: None,
     };
     sock.write_all(&TermFrame::Hello(hello).encode())?;
     for f in frames {

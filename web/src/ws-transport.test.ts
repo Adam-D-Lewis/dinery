@@ -97,7 +97,7 @@ test("every stream names its machine, and a machine not yet known by id is the o
 	assert.equal((await next()).url, "wss://dine.example.com/ws?machine=k2+%2F%2B");
 	void t.watch(other);
 	assert.equal((await next()).url, "wss://dine.example.com/ws?machine=k2+%2F%2B");
-	void t.attach(other, "ab12cd34", 80, 24);
+	void t.attach(other, "ab12cd34", 80, 24, { run: 0, bytes: 0 });
 	assert.equal((await next()).url, "wss://dine.example.com/ws?machine=k2+%2F%2B");
 	void t.tunnel(other, "ab12cd34", 3000);
 	assert.equal((await next()).url, "wss://dine.example.com/ws?machine=k2+%2F%2B");
@@ -177,7 +177,7 @@ test("reset ends open watches, so the page can watch again after the background"
 
 test("attach sends hello after Ok, then carries terminal frames both ways", async () => {
 	const { t, next } = setup();
-	const pending = t.attach(machine, "ab12cd34:0", 80, 24);
+	const pending = t.attach(machine, "ab12cd34:0", 80, 24, { run: 7, bytes: 5 });
 	const s = await next();
 	s.accept();
 	await tick();
@@ -188,7 +188,7 @@ test("attach sends hello after Ok, then carries terminal frames both ways", asyn
 	assert.deepEqual(d.next(), { op: "attach", agent: "ab12cd34:0" });
 	const sent = new TermDecoder();
 	sent.push(d.remainder());
-	assert.deepEqual(sent.next(), { kind: "hello", hello: { interactive: true, cols: 80, rows: 24 } });
+	assert.deepEqual(sent.next(), { kind: "hello", hello: { interactive: true, cols: 80, rows: 24, from: { run: 7, bytes: 5 } } });
 
 	const first = await term.next();
 	assert.equal(first?.kind, "data");
@@ -205,6 +205,11 @@ test("attach sends hello after Ok, then carries terminal frames both ways", asyn
 	const rs = await term.next();
 	assert.equal(rs?.kind, "resize");
 	assert.deepEqual([rs?.cols, rs?.rows], [40, 30]);
+	s.reply(encodeTermFrame({ kind: "at", at: { run: 7, bytes: 9 } }), encodeTermFrame({ kind: "at", at: { run: 7, bytes: 20, modes: "ab" } }));
+	const at = await term.next();
+	assert.deepEqual([at?.kind, at?.run, at?.bytes, at?.data.length], ["at", 7, 9, 0]);
+	const later = await term.next();
+	assert.deepEqual([later?.bytes, [...later!.data]], [20, [97, 98]]);
 
 	await term.write(new Uint8Array([7]));
 	await term.resize(100, 30);
@@ -217,6 +222,28 @@ test("attach sends hello after Ok, then carries terminal frames both ways", asyn
 	assert.equal(s.readyState, 3);
 	assert.equal(await term.next(), undefined);
 	await assert.rejects(term.write(new Uint8Array([1])), /closed/);
+});
+
+test("a terminal that takes its output far slower than it comes gets no more, but what is typed still gets through", async () => {
+	const { t, next } = setup();
+	const pending = t.attach(machine, "ab12cd34:0", 80, 24, { run: 0, bytes: 0 });
+	const s = await next();
+	s.accept();
+	await tick();
+	s.reply(encodeFrame({ result: "ok" }));
+	const term = await pending;
+	const mib = encodeTermFrame({ kind: "data", data: new Uint8Array(1 << 20) });
+	for (let i = 0; i < 4; i++) {
+		for (let n = 0; n < 7; n++) s.reply(mib);
+		for (let n = 0; n < 7; n++) assert.equal((await term.next())?.data.length, 1 << 20, "one that keeps up may take any amount");
+	}
+	for (let n = 0; n < 9; n++) s.reply(mib);
+	assert.equal(await term.next(), undefined);
+	const sent = s.sent.length;
+	await term.write(new Uint8Array([3]));
+	assert.equal(s.sent.length, sent + 1);
+	await term.close();
+	assert.equal(s.readyState, 3);
 });
 
 test("a tunnel switches to raw bytes after Ok, keeping bytes that came with it", async () => {
@@ -258,7 +285,7 @@ test("a socket refused because the sign-in session is gone fails as signed out, 
 		await assert.rejects(pending, SignedOutError);
 		assert.deepEqual(probes, ["https://dine.example.com/ws?machine=m1"]);
 		await assert.rejects(t.request(machine, { op: "list" }), SignedOutError);
-		await assert.rejects(t.attach(machine, "ab12cd34:0", 80, 24), SignedOutError);
+		await assert.rejects(t.attach(machine, "ab12cd34:0", 80, 24, { run: 0, bytes: 0 }), SignedOutError);
 		assert.equal(sockets.length, 1);
 		assert.equal(probes.length, 1);
 	}

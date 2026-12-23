@@ -4240,6 +4240,30 @@ pub struct AttachHello {
     /// then, as a watcher, each `Took` (`term::TermFrame`).
     #[serde(default)]
     pub proofs: bool,
+    /// A viewer attaching again: how much of the output it has. It is told
+    /// where what it gets starts (`term::TermFrame::At`): there, when the
+    /// session still has all that came after, else at its scrollback's start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<At>,
+}
+
+/// A place in a session's output: after its first `bytes`, counted by the
+/// session server started at `run` (Unix milliseconds).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct At {
+    pub run: u64,
+    pub bytes: u64,
+}
+
+/// Where the output a viewer is sent from here on starts. When that is not
+/// where its screen ends, it clears the screen first and sets `modes`: the
+/// sequences for the terminal modes in effect there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Start {
+    #[serde(flatten)]
+    pub at: At,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub modes: String,
 }
 
 /// A prompt an agent's program submitted, as its session tells it: its
