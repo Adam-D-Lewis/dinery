@@ -32,6 +32,19 @@ pub enum TermFrame {
     /// How the agent's turn ended (done, or waiting for the person), from
     /// a hook of an agent whose output alone shows it working.
     TurnEnd(AgentStatus),
+    /// To a client that asked (`AttachHello::proofs`), before its first
+    /// status: this session tells which prompts its program submitted.
+    Proofs,
+    /// From a typist, before what it types: its attempt's id. Every prompt
+    /// the program submits from then on is told with it (`Took`). Sent only
+    /// to a session that said `Proofs`; an older one ends the connection.
+    Expect(String),
+    /// From a hook: the program submitted a prompt, its `prompt_hash`.
+    Submitted(String),
+    /// To watchers that asked: a prompt the program submitted, with the
+    /// attempts typed in before it. Each is told again to every such
+    /// watcher that attaches later.
+    Took(crate::Took),
 }
 
 const HELLO: u8 = 0;
@@ -47,6 +60,10 @@ const END: u8 = 9;
 const PROBE: u8 = 10;
 const PROBED: u8 = 11;
 const TURN_END: u8 = 12;
+const PROOFS: u8 = 13;
+const EXPECT: u8 = 14;
+const SUBMITTED: u8 = 15;
+const TOOK: u8 = 16;
 
 impl TermFrame {
     pub fn encode(&self) -> Vec<u8> {
@@ -66,6 +83,10 @@ impl TermFrame {
             TermFrame::Probe => (PROBE, Vec::new()),
             TermFrame::Probed(p) => (PROBED, serde_json::to_vec(p).expect("serializes")),
             TermFrame::TurnEnd(s) => (TURN_END, serde_json::to_vec(s).expect("serializes")),
+            TermFrame::Proofs => (PROOFS, Vec::new()),
+            TermFrame::Expect(id) => (EXPECT, id.as_bytes().to_vec()),
+            TermFrame::Submitted(hash) => (SUBMITTED, hash.as_bytes().to_vec()),
+            TermFrame::Took(t) => (TOOK, serde_json::to_vec(t).expect("serializes")),
         };
         debug_assert!(payload.len() <= MAX_FRAME);
         let mut out = Vec::with_capacity(5 + payload.len());
@@ -105,7 +126,7 @@ impl TermDecoder {
         let Some(&kind) = self.buf.first() else {
             return Ok(None);
         };
-        if !matches!(kind, HELLO..=TURN_END) {
+        if !matches!(kind, HELLO..=TOOK) {
             return Err(TermError::UnknownType(kind));
         }
         let Some(len) = peek_len(&self.buf[1..])? else {
@@ -142,6 +163,14 @@ impl TermDecoder {
             PROBE => TermFrame::Probe,
             PROBED => TermFrame::Probed(serde_json::from_slice(p).map_err(FrameError::from)?),
             TURN_END => TermFrame::TurnEnd(serde_json::from_slice(p).map_err(FrameError::from)?),
+            PROOFS => TermFrame::Proofs,
+            EXPECT => TermFrame::Expect(
+                String::from_utf8(p.to_vec()).map_err(|_| TermError::Malformed("expect"))?,
+            ),
+            SUBMITTED => TermFrame::Submitted(
+                String::from_utf8(p.to_vec()).map_err(|_| TermError::Malformed("submitted"))?,
+            ),
+            TOOK => TermFrame::Took(serde_json::from_slice(p).map_err(FrameError::from)?),
             _ => unreachable!("checked above"),
         };
         self.buf.drain(..5 + len);

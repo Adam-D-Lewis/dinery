@@ -17,6 +17,7 @@ const USAGE: &str = "usage:
   dine-guest session answer <id> claude|codex|pi <harness-session> <since-ms>
                                  (the agent's last answer, Markdown, from its own transcript)
   dine-guest hook working|idle|needs_input|claude-notification
+  dine-guest hook claude-prompt  (Claude Code's UserPromptSubmit: working, on the prompt it took)
   dine-guest hook pi-idle    (Pi's turn ended: done or waiting, from its session file)
   dine-guest hook codex-notify <json>  (Codex's notify program: keeps the turn's last message)
   dine-guest connect <port>
@@ -150,6 +151,13 @@ fn main() -> ExitCode {
                 true => session::hook(AgentStatus::NeedsInput),
                 false => Ok(()),
             }
+        }
+        // Claude Code's UserPromptSubmit hook: working, on the prompt in
+        // the hook's JSON, which tells dined it took a message.
+        ["hook", "claude-prompt"] => {
+            let input = hook_input();
+            let v: serde_json::Value = serde_json::from_str(&input).unwrap_or_default();
+            session::submitted(v["prompt"].as_str())
         }
         // Every harness's turn-end hook: done, waiting for the person, or
         // waiting for its own background work, from what it gives on stdin.

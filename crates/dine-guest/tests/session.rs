@@ -64,6 +64,7 @@ impl Client {
             cols: 80,
             rows: 24,
             activity: false,
+            proofs: false,
         };
         Client::hello(run_dir, id, hello)
     }
@@ -75,6 +76,7 @@ impl Client {
             cols: 0,
             rows: 0,
             activity: true,
+            proofs: false,
         };
         Client::hello(run_dir, id, hello)
     }
@@ -184,6 +186,7 @@ fn a_typist_of_size_zero_leaves_the_terminal_size_alone() {
         cols: 0,
         rows: 0,
         activity: false,
+        proofs: false,
     };
     let mut typist = Client::hello(&dir, "s2z", hello);
     typist.send(TermFrame::Data(b"\r".to_vec()));
@@ -814,6 +817,7 @@ fn sized(run_dir: &Path, id: &str, cols: u16, rows: u16) -> Client {
         cols,
         rows,
         activity: false,
+        proofs: false,
     };
     Client::hello(run_dir, id, hello)
 }
@@ -952,4 +956,121 @@ printf '\033]7501;state=working\033\\\033]7501;state=idle\007'; echo after; read
     assert_eq!(status_now(&dir, "s20"), AgentStatus::NeedsInput);
     child.kill().unwrap();
     child.wait().unwrap();
+}
+
+/// A client that wants to hear which prompts the program submitted.
+fn with_proofs(run_dir: &Path, id: &str, interactive: bool) -> Client {
+    let hello = AttachHello {
+        interactive,
+        cols: 0,
+        rows: 0,
+        activity: false,
+        proofs: true,
+    };
+    Client::hello(run_dir, id, hello)
+}
+
+/// `dine-guest hook claude-prompt`, as Claude Code's UserPromptSubmit hook
+/// runs it in the session: the hook's JSON on stdin.
+fn submit(run_dir: &Path, id: &str, prompt: &str) {
+    let mut c = Command::new(BIN)
+        .env("DINE_RUN", run_dir)
+        .env("DINE_SESSION", id)
+        .args(["hook", "claude-prompt"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let json = serde_json::json!({"hook_event_name": "UserPromptSubmit", "prompt": prompt});
+    c.stdin
+        .take()
+        .unwrap()
+        .write_all(json.to_string().as_bytes())
+        .unwrap();
+    assert!(c.wait().unwrap().success());
+}
+
+fn took(frames: &[TermFrame]) -> Vec<dine_proto::Took> {
+    frames
+        .iter()
+        .filter_map(|f| match f {
+            TermFrame::Took(t) => Some(t.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// What dine types in is proven taken only by the program submitting it:
+/// the session tells a typist that it keeps proofs, and tells watchers each
+/// prompt submitted after a typist's attempt, with that attempt. Claude
+/// Code's hook gets the prompt trimmed or not, with its own line ends; the
+/// proof is the same.
+#[test]
+fn a_prompt_submitted_after_an_attempt_is_told_with_that_attempt() {
+    let dir = tempdir();
+    let _s = start(&dir, "p1", &["sh", "-c", "sleep 30"]);
+    submit(&dir, "p1", "fix the build");
+    let mut typist = with_proofs(&dir, "p1", true);
+    let (_, first) = typist.until(|_, f| f.iter().any(|f| matches!(f, TermFrame::Status(_))));
+    assert!(first.contains(&TermFrame::Proofs), "{first:?}");
+    typist.send(TermFrame::Expect("attempt-1".into()));
+    // The typist's frames are read in order: its attempt is in before
+    // anything it types, so before the prompt it takes.
+    typist.send(TermFrame::Data(b"x".to_vec()));
+    let mut w = with_proofs(&dir, "p1", false);
+    w.until(|_, f| f.iter().any(|f| matches!(f, TermFrame::Status(_))));
+    submit(&dir, "p1", "  fix the build\r\nthen push \n");
+    let (_, frames) = w.until(|_, f| !took(f).is_empty());
+    let t = took(&frames);
+    assert_eq!(t.len(), 1, "{t:?}");
+    assert_eq!(
+        t[0].hash,
+        dine_proto::prompt_hash("fix the build\nthen push")
+    );
+    assert_eq!(t[0].attempts, ["attempt-1"]);
+    // A watcher that comes later (dined started again) is told it too; the
+    // prompt from before the attempt is told with no attempt.
+    let mut later = with_proofs(&dir, "p1", false);
+    let (_, frames) = later.until(|_, f| took(f).len() >= 2);
+    let t = took(&frames);
+    assert!(t[0].attempts.is_empty(), "{t:?}");
+    assert_eq!(t[0].hash, dine_proto::prompt_hash("fix the build"));
+    assert_eq!(t[1].attempts, ["attempt-1"]);
+    // One that did not ask hears none of it, as an older dined.
+    let mut old = Client::attach(&dir, "p1", false);
+    let (_, frames) = old.until(|_, f| f.iter().any(|f| matches!(f, TermFrame::Status(_))));
+    std::thread::sleep(Duration::from_millis(300));
+    let (_, more) = old.until(|_, _| true);
+    assert!(
+        !frames
+            .iter()
+            .chain(&more)
+            .any(|f| matches!(f, TermFrame::Took(_) | TermFrame::Proofs)),
+        "{frames:?}"
+    );
+}
+
+/// The proofs outlive the session's server: one started again for the
+/// same id (its program exited and was started again) still tells them, so
+/// a prompt taken while dined was away is never typed in twice.
+#[test]
+fn proofs_outlive_the_sessions_server() {
+    let dir = tempdir();
+    let mut s = start(&dir, "p2", &["sh", "-c", "read x"]);
+    let mut typist = with_proofs(&dir, "p2", true);
+    typist.until(|_, f| f.iter().any(|f| matches!(f, TermFrame::Status(_))));
+    typist.send(TermFrame::Expect("attempt-7".into()));
+    typist.send(TermFrame::Data(b"x".to_vec()));
+    std::thread::sleep(Duration::from_millis(200));
+    submit(&dir, "p2", "write the changelog");
+    typist.send(TermFrame::Data(b"\r".to_vec()));
+    let mut w = with_proofs(&dir, "p2", false);
+    w.until(|_, f| f.iter().any(|f| matches!(f, TermFrame::Exit(_))));
+    assert!(session(&dir, &["end", "p2"]));
+    s.wait().unwrap();
+    let _s = start(&dir, "p2", &["sh", "-c", "sleep 30"]);
+    let mut w = with_proofs(&dir, "p2", false);
+    let (_, frames) = w.until(|_, f| !took(f).is_empty());
+    let t = took(&frames);
+    assert_eq!(t[0].attempts, ["attempt-7"], "{t:?}");
+    assert_eq!(t[0].hash, dine_proto::prompt_hash("write the changelog"));
 }

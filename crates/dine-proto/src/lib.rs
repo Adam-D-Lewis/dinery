@@ -3993,6 +3993,37 @@ pub struct AttachHello {
     /// A watcher that also wants `Activity` frames.
     #[serde(default)]
     pub activity: bool,
+    /// Wants to hear which prompts the program submitted: `Proofs` first,
+    /// then, as a watcher, each `Took` (`term::TermFrame`).
+    #[serde(default)]
+    pub proofs: bool,
+}
+
+/// A prompt an agent's program submitted, as its session tells it: its
+/// `prompt_hash`, and the ids of the attempts typed in before it (the last
+/// few). A message dine typed in is taken when one names its attempt and
+/// has its hash; a prompt from before the attempt never does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Took {
+    pub hash: String,
+    #[serde(default)]
+    pub attempts: Vec<String>,
+}
+
+/// What dine compares to know an agent submitted the text it typed in:
+/// SHA-256 of the text without whitespace or control characters, in hex.
+/// Agents hand their hooks the prompt trimmed, with their own line ends,
+/// tabs turned into spaces and control characters dropped; the words stay.
+pub fn prompt_hash(text: &str) -> String {
+    use sha2::Digest;
+    let kept: String = text
+        .chars()
+        .filter(|c| !c.is_whitespace() && !c.is_control())
+        .collect();
+    sha2::Sha256::digest(kept.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// A DNS name with at least two labels, optionally `*.` in front.

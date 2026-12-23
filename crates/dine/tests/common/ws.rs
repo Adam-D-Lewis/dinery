@@ -182,6 +182,7 @@ impl WebTerm {
             cols: 100,
             rows: 30,
             activity: false,
+            proofs: false,
         });
         send(&mut ws, hello.encode()).await;
         Ok(WebTerm {

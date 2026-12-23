@@ -426,6 +426,7 @@ impl Daemon {
             cols: 0,
             rows: 0,
             activity: true,
+            proofs: false,
         };
         stdin.write_all(&TermFrame::Hello(hello).encode()).await?;
         let mut dec = TermDecoder::default();
@@ -494,6 +495,7 @@ impl Daemon {
                 cols: 0,
                 rows: 0,
                 activity: false,
+                proofs: false,
             };
             stdin.write_all(&TermFrame::Hello(hello).encode()).await?;
             let (mut dec, mut buf, mut status) = (TermDecoder::default(), [0u8; 4096], None);

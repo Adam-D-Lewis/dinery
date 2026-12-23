@@ -1164,6 +1164,7 @@ impl Daemon {
             cols: 0,
             rows: 0,
             activity: false,
+            proofs: false,
         };
         let result = async {
             stdin.write_all(&TermFrame::Hello(hello).encode()).await?;
