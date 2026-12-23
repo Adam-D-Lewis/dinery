@@ -301,7 +301,21 @@ jobs:
           d=$HOME/zig-dl
           mkdir -p "$d"
           zig=zig-x86_64-linux-$ZIG_VERSION.tar.xz czb=cargo-zigbuild-x86_64-unknown-linux-gnu.tar.xz
-          [ -f "$d/$zig" ] || curl -fsSL --retry 3 -o "$d/$zig" "https://ziglang.org/download/$ZIG_VERSION/$zig"
+          # ziglang.org asks CI to download from the mirrors it lists
+          # (ziglang.org/download/community-mirrors.txt), and took over 11 minutes for this file on
+          # a runner: three of those mirrors first, then ziglang.org. Each serves the same file;
+          # one that times out or does not match the sha256 is skipped.
+          if [ ! -f "$d/$zig" ]; then
+            for u in https://pkg.hexops.org/zig/$zig https://zig.linus.dev/zig/$zig https://pkg.earth/zig/$zig \
+                https://ziglang.org/download/$ZIG_VERSION/$zig; do
+              if curl -fsSL --connect-timeout 10 --max-time 180 -o "$d/$zig.part" "$u?source=github-actions" &&
+                echo "$ZIG_SHA256  $d/$zig.part" | sha256sum -c --quiet -; then
+                mv "$d/$zig.part" "$d/$zig"
+                break
+              fi
+              echo "::warning::zig from $u: failed or did not match its sha256"
+            done
+          fi
           [ -f "$d/$czb" ] || curl -fsSL --retry 3 -o "$d/$czb" "https://github.com/rust-cross/cargo-zigbuild/releases/download/v$CARGO_ZIGBUILD_VERSION/$czb"
           printf '%s  %s\n' "$ZIG_SHA256" "$d/$zig" "$CARGO_ZIGBUILD_SHA256" "$d/$czb" | sha256sum -c -
           tar -xJf "$d/$zig" -C "$RUNNER_TEMP"
