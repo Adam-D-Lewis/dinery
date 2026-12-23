@@ -2397,6 +2397,23 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// Starts signing Codex in with a ChatGPT plan through OpenAI's Sign in
+    /// with ChatGPT token sharing (`dine connect chatgpt`). dined makes the
+    /// sign-in's state, nonce and PKCE verifier, keeps them, and replies
+    /// `ConnectStart` with OpenAI's page to open. `reconnect`: the name of a
+    /// ChatGPT connection to sign in again with its own issued client.
+    ChatgptConnectBegin {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reconnect: Option<String>,
+    },
+    /// Finishes a sign-in begun with `ChatgptConnectBegin`: `callback` is
+    /// the address OpenAI sent the browser back to (on 127.0.0.1, which a
+    /// machine without a browser does not serve: the person pastes it).
+    /// dined exchanges its code, stores the connection, and replies
+    /// `Connected`.
+    ChatgptConnectFinish {
+        callback: String,
+    },
     /// Connects GitHub as the fleet's GitHub App (owner). Before the app
     /// exists, replies `GithubAppForm`, which makes it in the personal
     /// account's settings or organization `org`'s; GitHub then sends the

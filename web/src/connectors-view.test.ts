@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { capBadge, codeBlockReason, flowState, needsClient, accountChoice, blockReason, installedParam, rememberInstall, renewalLine, takeInstall, clientChoice, clientUse, tokenBlockReason, callbackParams, callbackUri, capabilityLine, initialPick, pickedLabel, rememberFlow, takeFlow, togglePreset, writesIn } from "./connectors-view.ts";
-import type { ConnectionInfo, ConnectorProvider, TokenProvider } from "./types.ts";
+import { callbackBlockReason, capBadge, chatgptBegin, chatgptStart, codeBlockReason, flowState, modelServices, needsClient, accountChoice, blockReason, installedParam, rememberInstall, renewalLine, takeInstall, clientChoice, clientUse, tokenBlockReason, callbackParams, callbackUri, capabilityLine, initialPick, pickedLabel, rememberFlow, takeFlow, togglePreset, writesIn } from "./connectors-view.ts";
+import type { ConnectionInfo, ConnectorProvider, Response, TokenProvider } from "./types.ts";
 
 // The same catalogue dined serves: crates/dine-proto/src/connectors.json.
 const catalogue = JSON.parse(readFileSync(new URL("../../crates/dine-proto/src/connectors.json", import.meta.url), "utf8"));
@@ -167,4 +167,48 @@ test("a model sign-in's access reads as a sign-in, not as read and write", () =>
 	assert.deepEqual(capBadge(cap, true), { text: "Antigravity: model sign-in", tone: "neutral" });
 	assert.deepEqual(capBadge(cap, false), { text: "Antigravity: read and write", tone: "bad" });
 	assert.deepEqual(capBadge({ service: "Gmail", read_only: true }, false), { text: "Gmail: read-only", tone: "ro" });
+});
+
+const chatgpt: ConnectorProvider = catalogue.providers.find((p: ConnectorProvider) => p.id === "chatgpt");
+
+test("ChatGPT signs in through OpenAI's token sharing: no OAuth client of the owner's, a new sign-in or one again with a connection's own client", () => {
+	assert.equal(chatgpt.token_sharing, true);
+	assert.equal(needsClient(chatgpt), false);
+	assert.deepEqual(chatgptBegin(), { op: "chatgpt_connect_begin" });
+	assert.deepEqual(chatgptBegin("chatgpt-alice-example-com-codex"), { op: "chatgpt_connect_begin", reconnect: "chatgpt-alice-example-com-codex" });
+});
+
+const start = (url: string): Response => ({ result: "connect_start", url });
+
+test("the sign-in opens the machine's https page at OpenAI, and its state is kept to check the pasted address", () => {
+	const url = "https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client&state=st-1";
+	assert.deepEqual(chatgptStart(start(url)), { url, state: "st-1" });
+	assert.throws(() => chatgptStart({ result: "error", message: "too many ChatGPT sign-ins are in progress" }), /too many/);
+	// A machine from before the request: what to do instead.
+	assert.throws(() => chatgptStart({ result: "error", message: "unknown variant `chatgpt_connect_begin`, expected one of …" }), /dine connect chatgpt/);
+	assert.throws(() => chatgptStart(start("javascript:alert(1)")), /not https/);
+	assert.throws(() => chatgptStart(start("http://auth.openai.com/api/accounts/authorize?state=st-1")), /not https/);
+	assert.throws(() => chatgptStart(start("https://auth.openai.com/api/accounts/authorize")), /no state/);
+	assert.throws(() => chatgptStart(start("")), /no address/);
+	assert.throws(() => chatgptStart({ result: "ok" }), /unexpected reply/);
+});
+
+test("only OpenAI's loopback address for this sign-in, with a code or OpenAI's answer, is sent", () => {
+	const back = "http://127.0.0.1:1455/auth/callback?code=c-1&scope=openid&state=st-1&client_id=oaiapp_1";
+	assert.equal(callbackBlockReason(back, "st-1"), null);
+	assert.equal(callbackBlockReason(`  ${back}\n`, "st-1"), null);
+	assert.equal(callbackBlockReason("http://127.0.0.1:1455/auth/callback?error=access_denied&state=st-1", "st-1"), null);
+	assert.match(callbackBlockReason("", "st-1") ?? "", /Paste/);
+	assert.match(callbackBlockReason("c-1", "st-1") ?? "", /whole address/);
+	assert.match(callbackBlockReason("https://evil.example/auth/callback?code=c-1&state=st-1", "st-1") ?? "", /127\.0\.0\.1/);
+	assert.match(callbackBlockReason("http://localhost:1455/auth/callback?code=c-1&state=st-1", "st-1") ?? "", /127\.0\.0\.1/);
+	assert.match(callbackBlockReason(back.replace("st-1", "st-2"), "st-1") ?? "", /another sign-in/);
+	assert.match(callbackBlockReason("http://127.0.0.1:1455/auth/callback?state=st-1", "st-1") ?? "", /no sign-in code/);
+});
+
+test("a model sign-in's badge says so: Antigravity, and Codex on a ChatGPT plan", () => {
+	const antigravity: ConnectorProvider = catalogue.providers.find((p: ConnectorProvider) => p.id === "antigravity");
+	assert.deepEqual([...modelServices(antigravity)], ["Antigravity"]);
+	assert.deepEqual([...modelServices(chatgpt)], ["Codex"]);
+	assert.equal(capBadge({ service: "Codex", read_only: false }, modelServices(chatgpt).has("Codex")).text, "Codex: model sign-in");
 });

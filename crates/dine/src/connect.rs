@@ -750,8 +750,11 @@ pub async fn revoke(
         f.append_pair("token", token)
             .append_pair("token_type_hint", hint);
         if let Some((id, secret)) = client {
-            f.append_pair("client_id", id)
-                .append_pair("client_secret", secret);
+            f.append_pair("client_id", id);
+            // A public client (ChatGPT for Codex) has none to send.
+            if !secret.is_empty() {
+                f.append_pair("client_secret", secret);
+            }
         }
         f.finish()
     };

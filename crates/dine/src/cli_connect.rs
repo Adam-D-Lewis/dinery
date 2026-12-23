@@ -411,6 +411,11 @@ async fn github(paths: &Paths, cmd: GithubCmd) -> anyhow::Result<()> {
 async fn token(paths: &Paths, args: Vec<String>) -> anyhow::Result<()> {
     let a = TokenArgs::try_parse_from(std::iter::once("dine connect".to_owned()).chain(args))
         .unwrap_or_else(|e| e.exit());
+    // ChatGPT (Codex) is not a token service: it signs in through OpenAI's
+    // token sharing, driven here.
+    if dine_proto::connectors::provider(&a.provider).is_some_and(|p| p.token_sharing) {
+        return chatgpt_connect(paths).await;
+    }
     // The services the machine's owner added, as dined reads them.
     for why in dine::token_providers::load(&paths.data) {
         eprintln!("dine: left out: {why}");
@@ -471,6 +476,61 @@ async fn token(paths: &Paths, args: Vec<String>) -> anyhow::Result<()> {
     if !c.tags.is_empty() {
         println!("Tags: {}", c.tags.join(", "));
     }
+    Ok(())
+}
+
+/// Signs Codex in with a ChatGPT plan through OpenAI's Sign in with
+/// ChatGPT token sharing: dined makes the sign-in and keeps its PKCE
+/// verifier; the person approves in any browser, which OpenAI then sends to
+/// a 127.0.0.1 address, and pastes that address here for dined to finish.
+/// No token ever touches this process.
+async fn chatgpt_connect(paths: &Paths) -> anyhow::Result<()> {
+    let url = match Client::connect(&paths.socket)
+        .await?
+        .request(&Request::ChatgptConnectBegin { reconnect: None })
+        .await?
+    {
+        Response::ConnectStart { url } => url,
+        Response::Error { message } => anyhow::bail!(message),
+        other => anyhow::bail!("unexpected reply {other:?}"),
+    };
+    println!("To run Codex on your ChatGPT plan (OpenAI's Sign in with ChatGPT, a preview):");
+    println!("  1. Open this page in a browser signed in to your ChatGPT account, and approve:");
+    println!("     {url}");
+    println!(
+        "  2. The browser then goes to an address starting with http://127.0.0.1:1455/auth/callback,"
+    );
+    println!("     which may show an error page. Copy that whole address from the address bar.");
+    print!("  3. Paste it here: ");
+    use std::io::Write;
+    std::io::stdout().flush()?;
+    let mut pasted = String::new();
+    tokio::io::AsyncBufReadExt::read_line(
+        &mut tokio::io::BufReader::new(tokio::io::stdin()),
+        &mut pasted,
+    )
+    .await?;
+    let credential = match Client::connect(&paths.socket)
+        .await?
+        .request(&Request::ChatgptConnectFinish {
+            callback: pasted.trim().to_owned(),
+        })
+        .await?
+    {
+        Response::Connected { credential } => credential,
+        Response::Error { message } => anyhow::bail!(message),
+        other => anyhow::bail!("unexpected reply {other:?}"),
+    };
+    let label = credential
+        .connection
+        .as_ref()
+        .map(|c| c.label.clone())
+        .unwrap_or_else(|| credential.id.clone());
+    println!("Connected {label} ({})", credential.id);
+    println!(
+        "Start Codex with it: dine new <project> --agent codex --cred {}",
+        credential.id
+    );
     Ok(())
 }
 

@@ -295,6 +295,7 @@ cases! {
     cloudflare: "cloudflare";
     google_access_refresh_and_client_secret: "google";
     antigravity_access_refresh_and_client_secret: "antigravity";
+    chatgpt_access_and_refresh: "chatgpt";
     cloudflare_oauth_access_refresh_and_client_secret: "cloudflare-oauth";
     token_connector: "wiki";
     cloudflare_connection: "cloudflare-connection";

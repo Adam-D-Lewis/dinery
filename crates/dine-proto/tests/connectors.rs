@@ -140,6 +140,50 @@ fn only_a_model_sign_in_may_have_no_read_only_preset() {
     assert!(p.problems().join(" ").contains("must be read-only"));
 }
 
+/// ChatGPT (Codex) signs in through OpenAI's Sign in with ChatGPT token
+/// sharing: no client of anyone else's (each person registers their own on
+/// the first sign-in), OpenAI's own endpoints, and an access token that
+/// reaches only api.openai.com, for the ChatGPT plan.
+#[test]
+fn chatgpt_signs_codex_in_through_openais_token_sharing() {
+    let p = provider("chatgpt").expect("chatgpt is built in");
+    assert_eq!(p.problems(), Vec::<String>::new());
+    assert!(p.sign_in, "a model sign-in, not a data connection");
+    assert!(p.token_sharing);
+    assert_eq!(p.builtin_client, None, "no client id of another app's");
+    assert_eq!(
+        (
+            p.auth_url.as_str(),
+            p.token_url.as_str(),
+            p.revoke_url.as_deref()
+        ),
+        (
+            "https://auth.openai.com/api/accounts/authorize",
+            "https://auth.openai.com/api/accounts/oauth/token",
+            Some("https://auth.openai.com/api/accounts/oauth/revoke")
+        )
+    );
+    assert_eq!(
+        (p.env.as_str(), p.header.as_str()),
+        ("CODEX_CHATGPT_OAUTH_TOKEN", "Authorization")
+    );
+    let ids: Vec<(&str, &str)> = p
+        .scopes
+        .iter()
+        .map(|s| (s.id.as_str(), s.scope.as_str()))
+        .collect();
+    assert_eq!(ids, [("codex", "chatgpt.tokens.use.direct")]);
+    assert_eq!(
+        p.hosts_for(&["chatgpt.tokens.use.direct".to_owned()]),
+        ["api.openai.com".to_owned()]
+    );
+    assert_eq!(p.default_preset, "codex");
+    // Another token-sharing provider must not lean on an identity endpoint.
+    let mut odd = p.clone();
+    odd.identity.url = "https://auth.openai.com/me".into();
+    assert!(!odd.problems().is_empty());
+}
+
 /// Cloudflare through the owner's own OAuth client: every scope's token
 /// reaches only api.cloudflare.com, in Authorization, as wrangler and the
 /// API read `CLOUDFLARE_API_TOKEN`; a refresh token is always asked for.

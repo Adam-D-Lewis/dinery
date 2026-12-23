@@ -347,23 +347,21 @@ fn the_existing_credential_presets_keep_their_variables_and_hosts() {
     }
 }
 
-/// Runs Pi's launch and resume command lines with a stand-in `pi` that prints
-/// what it would see, with `env` as the sandbox's environment.
-fn run_pi(resume: bool, env: &[(&str, &str)]) -> String {
-    let dir = std::env::temp_dir().join(format!("dine-pi-test-{}-{}", std::process::id(), resume));
+/// Runs preset `id`'s launch (or resume) command line with a stand-in
+/// `bin` whose script is `body`, with `env` as the sandbox's environment,
+/// and returns what it printed.
+fn run_stand_in(id: &str, bin: &str, body: &str, resume: bool, env: &[(&str, &str)]) -> String {
+    let dir =
+        std::env::temp_dir().join(format!("dine-{id}-test-{}-{}", std::process::id(), resume));
     std::fs::create_dir_all(&dir).unwrap();
-    let fake = dir.join("pi");
-    std::fs::write(
-        &fake,
-        "#!/bin/sh\necho \"auth=${ANTHROPIC_OAUTH_TOKEN-unset} key=${ANTHROPIC_API_KEY-unset} status=$PI_PROGRAM_STATUS args=$*\"\n",
-    )
-    .unwrap();
+    let fake = dir.join(bin);
+    std::fs::write(&fake, format!("#!/bin/sh\n{body}\n")).unwrap();
     std::process::Command::new("chmod")
         .arg("+x")
         .arg(&fake)
         .status()
         .unwrap();
-    let h = harness("pi");
+    let h = harness(id);
     let argv = if resume {
         resume_argv(&h, SID, None).unwrap()
     } else {
@@ -387,6 +385,83 @@ fn run_pi(resume: bool, env: &[(&str, &str)]) -> String {
     let out = cmd.output().unwrap();
     std::fs::remove_dir_all(&dir).ok();
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+/// Runs Pi's launch and resume command lines with a stand-in `pi` that prints
+/// what it would see.
+fn run_pi(resume: bool, env: &[(&str, &str)]) -> String {
+    run_stand_in(
+        "pi",
+        "pi",
+        "echo \"auth=${ANTHROPIC_OAUTH_TOKEN-unset} key=${ANTHROPIC_API_KEY-unset} status=$PI_PROGRAM_STATUS args=$*\"",
+        resume,
+        env,
+    )
+}
+
+/// With a ChatGPT connection granted, Codex starts on OpenAI's documented
+/// ChatGPT-plan provider: the Responses API at api.openai.com/v1 with the
+/// connection's placeholder as its bearer token, no Codex sign-in, over
+/// HTTP. Without one, its command line is as it was (an OpenAI API key, or
+/// a sign-in of the person's own).
+#[test]
+fn codex_runs_on_the_chatgpt_plan_only_with_a_chatgpt_connection() {
+    let run = |resume: bool, env: &[(&str, &str)]| -> Vec<String> {
+        run_stand_in("codex", "codex", "printf '%s\\n' \"$@\"", resume, env)
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    };
+    let chatgpt = [(
+        "CODEX_CHATGPT_OAUTH_TOKEN",
+        "$MSB_CODEX_CHATGPT_OAUTH_TOKEN",
+    )];
+    let provider: Vec<String> = [
+        r#"model_provider="dine_chatgpt""#,
+        r#"model_providers.dine_chatgpt.name="ChatGPT plan""#,
+        r#"model_providers.dine_chatgpt.base_url="https://api.openai.com/v1""#,
+        r#"model_providers.dine_chatgpt.env_key="CODEX_CHATGPT_OAUTH_TOKEN""#,
+        r#"model_providers.dine_chatgpt.wire_api="responses""#,
+        "model_providers.dine_chatgpt.requires_openai_auth=false",
+        "model_providers.dine_chatgpt.supports_websockets=false",
+    ]
+    .iter()
+    .flat_map(|o| ["-c".to_owned(), (*o).to_owned()])
+    .collect();
+    for resume in [false, true] {
+        let plain = run(resume, &[]);
+        let with = run(resume, &chatgpt);
+        assert!(
+            !plain.iter().any(|a| a.contains("model_provider")),
+            "{plain:?}"
+        );
+        assert_eq!(with[..provider.len()], provider[..], "{with:?}");
+        assert_eq!(with[provider.len()..], plain[..], "the rest as before");
+    }
+    let start = run(false, &[]);
+    assert_eq!(start[0], "--dangerously-bypass-approvals-and-sandbox");
+    assert_eq!(start[start.len() - 2..], ["--", "do it"]);
+    assert_eq!(run(true, &[])[..2], ["resume", "--last"]);
+}
+
+/// A ChatGPT connection is Codex's sign-in, before an OpenAI API key, and
+/// its token reaches only api.openai.com, in Authorization.
+#[test]
+fn a_chatgpt_connection_signs_codex_in_and_reaches_only_api_openai_com() {
+    let c = dine::presets::credential("chatgpt").unwrap();
+    assert_eq!(
+        (c.env, c.hosts, c.headers),
+        (
+            "CODEX_CHATGPT_OAUTH_TOKEN",
+            &["api.openai.com"][..],
+            &["Authorization"][..]
+        )
+    );
+    assert!(c.login.is_none(), "Codex reads it as its provider's key");
+    assert_eq!(
+        dine::presets::sign_ins(dine::presets::find("codex").unwrap()),
+        ["chatgpt", "openai"]
+    );
 }
 
 #[test]

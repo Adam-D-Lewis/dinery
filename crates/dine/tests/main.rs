@@ -50,6 +50,7 @@ mod chaos;
 mod chat;
 mod chat_daemon;
 mod chat_live;
+mod chatgpt_connect_daemon;
 mod checkpoint;
 mod chrome_profiles;
 mod cli_resize;

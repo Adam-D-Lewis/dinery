@@ -42,6 +42,7 @@ const DINED_OWN: &[&str] = &[
     "avatar.rs",
     "aws_sts.rs",
     "cloudflare.rs",
+    "codex.rs",
     "connect.rs",
     "daemon/azure_connect.rs",
     "daemon/azure_setup.rs",

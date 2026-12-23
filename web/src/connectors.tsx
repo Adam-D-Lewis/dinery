@@ -21,7 +21,7 @@ import type { ConnectorClient, ConnectorPreset, ConnectorProvider, CredInfo, Git
 import { Button, ButtonLink, Command, CredFace, Icon, toast } from "./ui";
 import { useMe } from "./use-me";
 import { copyText, domFallback } from "./copy";
-import { capBadge, codeBlockReason, flowState, needsClient, tokenBlockReason, blockReason, callbackUri, clientChoice, clientUse, initialPick, pickedLabel, presetOn, rememberFlow, rememberInstall, renewalLine, takeCallback, takeFlow, takeInstall, takeInstalled, togglePreset, toggleScope, writesIn } from "./connectors-view";
+import { callbackBlockReason, capBadge, chatgptBegin, chatgptStart, codeBlockReason, flowState, modelServices, needsClient, tokenBlockReason, blockReason, callbackUri, clientChoice, clientUse, initialPick, pickedLabel, presetOn, rememberFlow, rememberInstall, renewalLine, takeCallback, takeFlow, takeInstall, takeInstalled, togglePreset, toggleScope, writesIn } from "./connectors-view";
 import "./connectors.css";
 import { CredEditProvider, useCredEdit } from "./cred-edit";
 import { allTags } from "./cred-tags";
@@ -94,6 +94,8 @@ export function Connectors({ dine, machine }: { dine: Dine; machine: MachineInfo
 			{providers.map((s) =>
 				needsClient(s.provider) ? (
 					<ProviderSection key={s.provider.id} dine={dine} machine={machine} s={s} owner={owner} connections={creds.filter((c) => c.connection?.provider === s.provider.id)} token={tokenProviders.find((t) => t.id === s.provider.id)} reload={load} />
+				) : s.provider.token_sharing ? (
+					<TokenSharingSection key={s.provider.id} dine={dine} machine={machine} p={s.provider} connections={creds.filter((c) => c.connection?.provider === s.provider.id)} reload={load} />
 				) : (
 					<SignInSection key={s.provider.id} dine={dine} machine={machine} p={s.provider} connections={creds.filter((c) => c.connection?.provider === s.provider.id)} reload={load} />
 				),
@@ -249,7 +251,7 @@ function SignInSection({ dine, machine, p, connections, reload }: { dine: Dine; 
 			{connections.length > 0 && (
 				<SettingsRows tree label={`${p.name} accounts`}>
 					{connections.map((c) => (
-						<ConnectionRow key={c.id ?? c.name} c={c} mark={<ProviderMark p={p} />} busy={busy} canReconnect signIn onReconnect={() => begin(c.id ?? c.name)} onDisconnect={() => void act(async () => {
+						<ConnectionRow key={c.id ?? c.name} c={c} mark={<ProviderMark p={p} />} busy={busy} canReconnect models={modelServices(p)} onReconnect={() => begin(c.id ?? c.name)} onDisconnect={() => void act(async () => {
 							const r = await dine.request(machine, { op: "cred_remove", name: c.id ?? c.name });
 							if (r.result === "error") throw new Error(r.message);
 							toast(`Disconnected ${c.connection?.label ?? c.name}`);
@@ -315,10 +317,145 @@ function SignInSection({ dine, machine, p, connections, reload }: { dine: Dine; 
 	);
 }
 
+/** ChatGPT, for Codex: OpenAI's Sign in with ChatGPT token sharing (a preview), with a client each person registers on
+ * their first sign-in, so no OAuth client to set. The machine makes the sign-in and keeps its PKCE verifier; OpenAI then
+ * sends the browser to a 127.0.0.1 address, which nothing here serves: the person pastes that address, and the machine
+ * finishes the flow. The browser never sees a token. */
+function TokenSharingSection({ dine, machine, p, connections, reload }: { dine: Dine; machine: MachineInfo; p: ConnectorProvider; connections: CredInfo[]; reload: () => Promise<void> }) {
+	const [busy, act] = useAct(machine);
+	const [flow, setFlow] = useState<{ url: string; state: string } | null>(null);
+	const [pasted, setPasted] = useState("");
+	const [error, setError] = useState<string | null>(null);
+	const [finishing, setFinishing] = useState(false);
+	const stale = connections.filter((c) => c.connection?.needs_reconnect).length;
+	const why = flow ? callbackBlockReason(pasted, flow.state) : null;
+	const begin = (reconnect?: string) => {
+		// Opened now, inside the click, so no popup blocker stops it; OpenAI's page loads once the machine answers.
+		const tab = window.open("", "_blank");
+		if (tab) tab.opener = null;
+		void act(async () => {
+			try {
+				const f = chatgptStart(await dine.request(machine, chatgptBegin(reconnect)));
+				if (tab) tab.location.href = f.url;
+				else window.open(f.url, "_blank", "noopener");
+				setPasted("");
+				setError(null);
+				setFlow(f);
+			} catch (e) {
+				tab?.close();
+				throw e;
+			}
+		});
+	};
+	const finish = async () => {
+		if (!flow || why) return;
+		setFinishing(true);
+		setError(null);
+		try {
+			const r = await dine.request(machine, { op: "chatgpt_connect_finish", callback: pasted.trim() });
+			if (r.result === "error") throw new Error(r.message);
+			setPasted("");
+			if (r.result === "connected") toast(`Connected ${r.credential.connection?.label ?? r.credential.name}`);
+			setFlow(null);
+			await reload();
+		} catch (e) {
+			setError(inPlainWords(e instanceof Error ? e.message : String(e), machine.name));
+		} finally {
+			setFinishing(false);
+		}
+	};
+	return (
+		<SettingsCard
+			mark={<ProviderMark p={p} />}
+			title={p.name}
+			badges={<TagBadges tags={allTags(connections)} />}
+			summary={accounts(connections.length)}
+			status={flow ? <Status tone="needs">Waiting for the address</Status> : stale ? <Status tone="bad">{stale === 1 ? "1 needs reconnecting" : `${stale} need reconnecting`}</Status> : connections.length ? <Status tone="ok">Connected</Status> : <Status tone="off">Not connected</Status>}
+			remember={{ page: "connectors", group: p.id }}
+		>
+			{connections.length > 0 && (
+				<SettingsRows tree label={`${p.name} accounts`}>
+					{connections.map((c) => (
+						<ConnectionRow key={c.id ?? c.name} c={c} mark={<ProviderMark p={p} />} busy={busy} canReconnect models={modelServices(p)} onReconnect={() => begin(c.id ?? c.name)} onDisconnect={() => void act(async () => {
+							const r = await dine.request(machine, { op: "cred_remove", name: c.id ?? c.name });
+							if (r.result === "error") throw new Error(r.message);
+							toast(`Disconnected ${c.connection?.label ?? c.name}`);
+							await reload();
+						})} />
+					))}
+				</SettingsRows>
+			)}
+			<div class="scard-pad">
+				{flow ? (
+					<form
+						class="panel conn-picker"
+						onSubmit={(e) => {
+							e.preventDefault();
+							void finish();
+						}}
+					>
+						<h3 class="panel-title">
+							<ProviderMark p={p} size={16} />
+							Finish signing in
+						</h3>
+						<ol class="conn-steps hint">
+							<li>In the new tab, sign in to OpenAI with the ChatGPT account agents will use, and approve.</li>
+							<li>That tab then shows an error such as “This site can't be reached”. That is expected.</li>
+							<li>Copy the whole address from that tab's address bar (it starts with http://127.0.0.1:1455/auth/callback) and paste it below.</li>
+						</ol>
+						<div class="field">
+							<label for={`callback-${p.id}`}>Paste the address your browser shows</label>
+							<input id={`callback-${p.id}`} class="input mono" type="text" autoComplete="off" autoCapitalize="off" spellcheck={false} autoFocus value={pasted} aria-describedby={pasted.trim() && why ? `callback-why-${p.id}` : undefined} onInput={(e) => setPasted(e.currentTarget.value)} />
+							{pasted.trim() && why ? (
+								<p class="hint" id={`callback-why-${p.id}`} role="status">
+									{why}
+								</p>
+							) : (
+								<p class="hint">Paste it only here, never anywhere else.</p>
+							)}
+						</div>
+						{error && (
+							<p class="error-text" role="alert">
+								{error}
+							</p>
+						)}
+						<div class="panel-actions">
+							<span class="conn-paste-go">
+								<Button type="submit" class="btn-primary" icon={Icon.check} busy={finishing} why={why ?? undefined}>
+									Connect
+								</Button>
+								<ButtonLink class="btn-quiet" href={flow.url} icon={Icon.open}>
+									Open OpenAI again
+								</ButtonLink>
+							</span>
+							<Button class="btn-quiet" onClick={() => setFlow(null)}>
+								Cancel
+							</Button>
+						</div>
+					</form>
+				) : (
+					<>
+						<p class="hint">Runs Codex on your ChatGPT plan instead of an OpenAI API key. The machine keeps the sign-in and refreshes it; a sandbox gets only a placeholder, which works only with api.openai.com.</p>
+						<p class="hint conn-caution">
+							<Icon.alert size={14} />
+							<span>Uses OpenAI's Sign in with ChatGPT for open-source apps, a preview: what it allows (models, tools, limits) may change. Usage counts against your plan's limits, shown in ChatGPT's settings. Grant it only to your own sandboxes.</span>
+						</p>
+						<ButtonGroup>
+							<Button class={connections.length ? "btn-quiet" : "btn-primary"} icon={connections.length ? Icon.plus : Icon.plug} busy={busy} onClick={() => begin()}>
+								{connections.length ? "Add another ChatGPT account" : `Connect ${p.name}`}
+							</Button>
+						</ButtonGroup>
+					</>
+				)}
+			</div>
+		</SettingsCard>
+	);
+}
+
 /** "3 accounts connected", in words. */
 const accounts = (n: number) => (n === 0 ? "No account connected" : n === 1 ? "1 account connected" : `${n} accounts connected`);
 
-function ConnectionRow({ c, mark, busy, canReconnect, onReconnect, onDisconnect, disconnectTitle = "Revokes access at the provider, then deletes it here", signIn = false }: { c: CredInfo; mark?: ComponentChildren; busy: boolean; canReconnect: boolean; onReconnect: () => void; onDisconnect: () => void; disconnectTitle?: string; signIn?: boolean }) {
+function ConnectionRow({ c, mark, busy, canReconnect, onReconnect, onDisconnect, disconnectTitle = "Revokes access at the provider, then deletes it here", models }: { c: CredInfo; mark?: ComponentChildren; busy: boolean; canReconnect: boolean; onReconnect: () => void; onDisconnect: () => void; disconnectTitle?: string; /** The services that sign an agent in to its model (Antigravity, Codex): their badges say so. */ models?: Set<string> }) {
 	const conn = c.connection!;
 	const zones = zoneLine(conn.zones);
 	// A token about to stop working, or stopped: what to do, under its name.
@@ -359,7 +496,7 @@ function ConnectionRow({ c, mark, busy, canReconnect, onReconnect, onDisconnect,
 			)}
 			<span class="conn-caps">
 				{conn.capabilities.map((x) => {
-					const b = capBadge(x, signIn);
+					const b = capBadge(x, !!models?.has(x.service));
 					return (
 						<span key={x.service} class={`badge${b.tone === "ro" ? " cred-ro" : b.tone === "bad" ? " cred-bad" : ""}`}>
 							{b.text}

@@ -29,6 +29,7 @@ pub const CASES: &[&str] = &[
     "cloudflare",
     "google",
     "antigravity",
+    "chatgpt",
     "cloudflare-oauth",
     "wiki",
     "cloudflare-connection",
@@ -147,7 +148,38 @@ pub fn case(name: &str) -> (Credential, Vec<String>) {
             };
             (c, vec![access, refresh, secret])
         }
-        // A Cloudflare account connected through the owner's OAuth client.
+        // A ChatGPT (Codex) connection through OpenAI's token sharing: dined
+        // holds the refresh token and its issued client, and the access
+        // token goes toward api.openai.com only.
+        "chatgpt" => {
+            let p = dine_proto::connectors::provider("chatgpt").unwrap();
+            let (access, refresh) = (random("at-chatgpt-access-"), random("rt-"));
+            let scopes: Vec<String> = p.scopes.iter().map(|s| s.scope.clone()).collect();
+            let c = Credential {
+                name: "chatgpt-scan".into(),
+                env: p.env.clone(),
+                hosts: p.hosts_for(&scopes),
+                headers: vec![p.header.clone()],
+                value: access.clone(),
+                oauth: Some(dine::oauth::Refresh {
+                    token_url: p.token_url.clone(),
+                    client_id: "oaiapp_scan".into(),
+                    client_secret: String::new(),
+                    refresh_token: refresh.clone(),
+                    scopes,
+                    expires: 4_000_000_000,
+                    resource: Some(dine::codex::RESOURCE.into()),
+                    ..Default::default()
+                }),
+                connection: Some(Connection {
+                    provider: p.id.clone(),
+                    account: "alice@example.com".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            (c, vec![access, refresh])
+        }
         "cloudflare-oauth" => {
             let p = dine_proto::connectors::provider("cloudflare").unwrap();
             let (access, refresh, secret) = (random("cfoa_"), random("cfor_"), random("cfcs_"));

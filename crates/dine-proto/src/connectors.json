@@ -71,6 +71,26 @@
 			"default_preset": "agy"
 		},
 		{
+			"id": "chatgpt",
+			"name": "ChatGPT (Codex)",
+			"icon": "openai",
+			"sign_in": true,
+			"token_sharing": true,
+			"auth_url": "https://auth.openai.com/api/accounts/authorize",
+			"token_url": "https://auth.openai.com/api/accounts/oauth/token",
+			"revoke_url": "https://auth.openai.com/api/accounts/oauth/revoke",
+			"env": "CODEX_CHATGPT_OAUTH_TOKEN",
+			"header": "Authorization",
+			"docs": "https://github.com/aktech/dinery/blob/main/docs/connectors.md#chatgpt-codex",
+			"scopes": [
+				{ "id": "codex", "scope": "chatgpt.tokens.use.direct", "service": "Codex", "description": "Run Codex on your ChatGPT plan, through OpenAI's Sign in with ChatGPT token sharing (a preview). The access token goes only to api.openai.com, which accepts it only for the ChatGPT plan's own calls.", "read_only": false, "hosts": ["api.openai.com"] }
+			],
+			"presets": [
+				{ "id": "codex", "label": "Codex", "scopes": ["codex"] }
+			],
+			"default_preset": "codex"
+		},
+		{
 			"id": "cloudflare",
 			"name": "Cloudflare",
 			"icon": "cloudflare",

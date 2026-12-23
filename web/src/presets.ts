@@ -58,6 +58,7 @@ export function agentFor(p: Pick<PresetInfo, "id" | "prompt">, command: string, 
 /** The sign-ins that are connections, not stored values, by kind. */
 const CONNECTION_SIGN_INS: Record<string, { env: string; label: string }> = {
 	antigravity: { env: "ANTIGRAVITY_OAUTH_TOKEN", label: "Google Antigravity connection" },
+	chatgpt: { env: "CODEX_CHATGPT_OAUTH_TOKEN", label: "ChatGPT connection" },
 };
 
 /** The credential kinds `p` signs in with, preferred first. */

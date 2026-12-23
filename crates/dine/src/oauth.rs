@@ -43,6 +43,11 @@ pub struct Refresh {
     /// When the access token was last renewed, Unix seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renewed: Option<u64>,
+    /// The resource the access token is for (RFC 8707), sent on every
+    /// refresh when set: OpenAI's token sharing renews a token for
+    /// `https://api.openai.com/v1` only when asked for it (`crate::codex`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
 }
 
 impl std::fmt::Debug for Refresh {
@@ -129,13 +134,24 @@ pub async fn refresh(http: &reqwest::Client, r: &Refresh, now: u64) -> Result<Fr
     if r.github_installation.is_some() {
         return crate::github_app::mint(http, r, now).await;
     }
-    let body: String = form_urlencoded::Serializer::new(String::new())
-        .append_pair("grant_type", "refresh_token")
+    token_request(http, &r.token_url, refresh_form(r), now).await
+}
+
+/// The form of a refresh of `r`.
+fn refresh_form(r: &Refresh) -> String {
+    let mut form = form_urlencoded::Serializer::new(String::new());
+    form.append_pair("grant_type", "refresh_token")
         .append_pair("refresh_token", &r.refresh_token)
-        .append_pair("client_id", &r.client_id)
-        .append_pair("client_secret", &r.client_secret)
-        .finish();
-    token_request(http, &r.token_url, body, now).await
+        .append_pair("client_id", &r.client_id);
+    // A public client (ChatGPT for Codex) has no secret: omit it rather
+    // than send an empty one, which some token endpoints reject.
+    if !r.client_secret.is_empty() {
+        form.append_pair("client_secret", &r.client_secret);
+    }
+    if let Some(resource) = &r.resource {
+        form.append_pair("resource", resource);
+    }
+    form.finish()
 }
 
 /// POSTs `body` (a form) to a token endpoint and reads the token it answers.
@@ -195,4 +211,45 @@ pub(crate) async fn token_request(
             .unwrap_or_default(),
         refresh_token: t.refresh_token.filter(|r| !r.is_empty()),
     })
+}
+
+#[cfg(test)]
+mod form_tests {
+    use super::*;
+
+    fn fields(form: &str) -> Vec<(String, String)> {
+        form_urlencoded::parse(form.as_bytes())
+            .into_owned()
+            .collect()
+    }
+
+    /// A public client's refresh names its client and no secret, and the
+    /// resource its token is for when it has one.
+    #[test]
+    fn a_public_clients_refresh_names_its_resource_and_no_secret() {
+        let r = Refresh {
+            token_url: "https://auth.example/token".into(),
+            client_id: "oaiapp_1".into(),
+            refresh_token: "rt-1".into(),
+            resource: Some("https://api.openai.com/v1".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            fields(&refresh_form(&r)),
+            [
+                ("grant_type".into(), "refresh_token".into()),
+                ("refresh_token".into(), "rt-1".into()),
+                ("client_id".into(), "oaiapp_1".into()),
+                ("resource".into(), "https://api.openai.com/v1".into()),
+            ]
+        );
+        let confidential = Refresh {
+            client_secret: "s-1".into(),
+            resource: None,
+            ..r
+        };
+        let f = fields(&refresh_form(&confidential));
+        assert!(f.contains(&("client_secret".into(), "s-1".into())));
+        assert!(!f.iter().any(|(k, _)| k == "resource"), "{f:?}");
+    }
 }

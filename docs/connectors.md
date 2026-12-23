@@ -75,6 +75,7 @@ Open **Settings**, **Connectors** in the app. What each provider asks of you, on
 | Google (Gmail, Drive, Docs, Calendar) | Make an OAuth client in Google Cloud once, then sign in | [Google](#google) |
 | Cloudflare | Paste an API token from a page dinery fills in, or sign in with your own OAuth client | [Cloudflare](#cloudflare) |
 | Google Antigravity | Sign in with Google and paste the code it shows | [Google Antigravity](#google-antigravity) |
+| ChatGPT (Codex) | Sign in on OpenAI's page and paste back the address it sends you to, to run Codex on your ChatGPT plan | [ChatGPT (Codex)](#chatgpt-codex) |
 | AWS, Google Cloud, Azure | Sign in and pick a role; no long-lived key is kept | [Cloud accounts](cloud.md) |
 | Kubernetes | Import a kubeconfig | [Kubernetes](kubernetes.md) |
 | A service of your own | Describe it once, then paste its token | [A service of your own](#a-service-of-your-own) |
@@ -179,6 +180,31 @@ Connect Google Antigravity to run `agy` on your own Google account and its Antig
 
 > [!WARNING]
 > This signs in as Antigravity's own client from your machine, which may break Antigravity's terms; Google may restrict the account. A secondary Google account is safer. It has not yet been tested against a real account. `agy` does not run on a Mac.
+
+### ChatGPT (Codex)
+
+Connect ChatGPT to run `codex` on your own ChatGPT plan instead of an OpenAI API key. dinery uses OpenAI's official [Sign in with ChatGPT token sharing for open-source apps](https://developers.openai.com/siwc/token-sharing-open-source), a preview:
+
+1. Run `dine connect chatgpt` on the machine that runs the agents, or in the app: **Settings**, **Connectors**, **ChatGPT (Codex)**, **Connect**.
+2. Open the page it gives you, in a browser signed in to your ChatGPT account, and approve **dinery**.
+3. OpenAI then sends the browser to an address starting with `http://127.0.0.1:1455/auth/callback`. Nothing answers there unless the machine is the one you browse on, so the page may show an error: copy the whole address from the address bar and paste it back. dined finishes the sign-in and stores the connection.
+
+How it works:
+
+- **Your own client.** The first sign-in registers a client of your own at OpenAI, bound to your account and workspace (you see it in ChatGPT's settings as **dinery**). dined keeps its client id and signs in again with it (**Reconnect** in the app). No other app's client is used.
+- **Sign-in.** OAuth with PKCE: dined makes the PKCE verifier and keeps it, so the pasted address is useless to anyone else, and it works once. dined checks the returned id_token's issuer, audience, expiry and nonce. It does not check the id_token's signature, because the token came straight from OpenAI's token endpoint over TLS, which OpenID Connect Core allows (section 3.1.3.7). The machine that signs in names itself to OpenAI with a stable `ext_agent_host_id` (`urn:uuid:...`, kept in its data directory), the same for every sign-in from it.
+- **Tokens.** The access token and the refresh token are stored only encrypted, on the machine that holds the fleet's credentials. dined renews the access token there (it lasts an hour) for `https://api.openai.com/v1` with your client. A sandbox gets only a placeholder in `CODEX_CHATGPT_OAUTH_TOKEN`, swapped for the real token only in the `Authorization` header of calls to `api.openai.com`. OpenAI's token works only for `https://api.openai.com/v1` and the routes it supports for ChatGPT plans.
+- **Codex.** A Codex sandbox granted the connection starts on OpenAI's documented ChatGPT-plan provider: the Responses API at `https://api.openai.com/v1`, the placeholder as its bearer token, no Codex sign-in, over HTTP. One with only an OpenAI API key is unaffected. A new Codex gets a stored ChatGPT connection by default, else the OpenAI key.
+- **Disconnect** revokes the refresh token at OpenAI, then deletes it. A sign-in that could not be stored, for example one where you did not allow use of the plan, has its new refresh token revoked at once.
+
+> [!NOTE]
+> Limits of OpenAI's preview, from its [preview limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations):
+>
+> - Only the Responses API, with `store: false` and `stream: true`. Hosted tools are not supported: image generation, file search, Code Interpreter, hosted MCP and connectors, and Responses `tool_search`. Codex's own shell and MCP tools run as usual.
+> - Use a model the account may use (`GET https://api.openai.com/v1/models` lists them). With Codex 0.169.0 its default model (`gpt-6.1-sol`) sends no `tool_search`. An older model such as `gpt-5.5` sends it, which the preview refuses.
+> - Use counts against your plan's limits; for ChatGPT Plus the five-hour limit is shared across every app using the plan. You can set this app's own limit in [ChatGPT settings, Usage](https://chatgpt.com/settings/usage).
+> - OpenAI's docs cover open-source and locally hosted apps. OpenAI's terms say an account is for its owner, so grant the connection only to your own sandboxes, not to a shared fleet's members.
+> - The preview may change. dinery's side is tested against a stand-in for OpenAI's sign-in server and with the real `codex` 0.169.0 against a stand-in for `api.openai.com`. It has not yet been tested against a real ChatGPT account.
 
 ### A service of your own
 

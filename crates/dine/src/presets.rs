@@ -500,6 +500,18 @@ pub const CREDENTIALS: &[CredentialPreset] = &[
         headers: &["Authorization"],
         login: Some("printenv OPENAI_API_KEY | codex login --with-api-key >/dev/null"),
     },
+    // A ChatGPT connection (`dine connect chatgpt`, OpenAI's Sign in with
+    // ChatGPT token sharing): dined holds the refresh token and renews the
+    // access token, which goes only to api.openai.com. Codex reads the
+    // placeholder as its model provider's key (`CODEX_SCRIPT`): no sign-in
+    // file.
+    CredentialPreset {
+        name: "chatgpt",
+        env: "CODEX_CHATGPT_OAUTH_TOKEN",
+        hosts: &["api.openai.com"],
+        headers: &["Authorization"],
+        login: None,
+    },
     // A Gemini API key; Gemini CLI 0.68.0 sends it as x-goog-api-key.
     CredentialPreset {
         name: "gemini",
@@ -688,6 +700,24 @@ args = ["--cdp-endpoint", "http://127.0.0.1:9222"]
 /// answer. Given on the command line, so it reaches existing sandboxes,
 /// whose config.toml dine does not replace.
 const CODEX_NOTIFY: &str = r#"notify=["/usr/local/bin/dine-guest","hook","codex-notify"]"#;
+
+/// Starts Codex, on the ChatGPT plan when a ChatGPT connection is granted:
+/// OpenAI's documented provider for Sign in with ChatGPT token sharing
+/// (<https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server>),
+/// the Responses API at api.openai.com/v1 with the connection's placeholder
+/// as its bearer token, no Codex sign-in, over HTTP (its WebSocket transport
+/// is not part of the preview). Given on the command line, so it reaches
+/// existing sandboxes and follows the grant both ways.
+const CODEX_SCRIPT: &str = r#"if [ -n "$CODEX_CHATGPT_OAUTH_TOKEN" ]; then
+  set -- -c 'model_provider="dine_chatgpt"' \
+    -c 'model_providers.dine_chatgpt.name="ChatGPT plan"' \
+    -c 'model_providers.dine_chatgpt.base_url="https://api.openai.com/v1"' \
+    -c 'model_providers.dine_chatgpt.env_key="CODEX_CHATGPT_OAUTH_TOKEN"' \
+    -c 'model_providers.dine_chatgpt.wire_api="responses"' \
+    -c 'model_providers.dine_chatgpt.requires_openai_auth=false' \
+    -c 'model_providers.dine_chatgpt.supports_websockets=false' "$@"
+fi
+exec codex "$@""#;
 
 /// Codex's UserPromptSubmit hook tells the prompt it took (`Proof`). In
 /// /etc, which Codex 0.169.0 reads as managed config: its hooks need no
@@ -976,6 +1006,9 @@ pub const PRESETS: &[Preset] = &[
         name: "Codex",
         vendor: "OpenAI",
         launch: &[
+            "sh",
+            "-c",
+            CODEX_SCRIPT,
             "codex",
             "--dangerously-bypass-approvals-and-sandbox",
             "-c",
@@ -983,6 +1016,9 @@ pub const PRESETS: &[Preset] = &[
         ],
         prompt: Prompt::DashDash,
         resume: Resume::Argv(&[
+            "sh",
+            "-c",
+            CODEX_SCRIPT,
             "codex",
             "resume",
             "--last",
@@ -1686,6 +1722,8 @@ pub fn sign_in_envs() -> impl Iterator<Item = &'static str> {
 /// key; Pi with a Claude subscription after an Anthropic key.
 const OTHER_SIGN_INS: &[(&str, &str, bool)] = &[
     ("antigravity", "antigravity", true),
+    // Codex on a ChatGPT plan before an OpenAI API key.
+    ("codex", "chatgpt", true),
     ("pi", "claude", false),
 ];
 

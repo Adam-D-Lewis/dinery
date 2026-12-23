@@ -424,7 +424,9 @@ pub struct Connection {
     pub client: Option<String>,
     /// For an API token connection: the service's id for the token, so
     /// the same token pasted again updates its connection and another
-    /// token of the same account is a connection of its own.
+    /// token of the same account is a connection of its own. For a ChatGPT
+    /// connection: its issued OAuth client (one per registration), so two
+    /// registrations of one email stay apart (`crate::codex::credential`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_id: Option<String>,
     /// The accounts and zones the token reached when it was connected
@@ -742,7 +744,10 @@ pub fn check(c: &Credential) -> Result<(), VaultError> {
             return Err(VaultError::BadTokenUrl);
         }
         let ok = |v: &str| !v.is_empty() && v.len() <= 4096 && !v.contains(['\n', '\r', '\0']);
-        if !ok(&o.client_id) || !ok(&o.client_secret) || !ok(&o.refresh_token) {
+        // A public client (ChatGPT for Codex) has no secret, so an empty one
+        // is allowed; it is then never sent (`oauth::refresh`).
+        let secret_ok = |v: &str| v.is_empty() || ok(v);
+        if !ok(&o.client_id) || !secret_ok(&o.client_secret) || !ok(&o.refresh_token) {
             return Err(VaultError::BadValue);
         }
     }

@@ -509,6 +509,10 @@ export type Request =
 	| { op: "azure_connect_finish"; id: string; scope: string; role: string; resources?: string[]; label?: string; tags?: string[] }
 	| { op: "token_connect"; provider: string; scope: string; token: string; label?: string; tags?: string[] }
 	| { op: "connect_finish"; state: string; code?: string; error?: string }
+	/** Begins a ChatGPT (Codex) sign-in through OpenAI's token sharing; `reconnect` signs a connection in again with its own client. Answered `connect_start`. */
+	| { op: "chatgpt_connect_begin"; reconnect?: string }
+	/** Finishes it with the address OpenAI sent the browser back to (on 127.0.0.1). Answered `connected`. */
+	| { op: "chatgpt_connect_finish"; callback: string }
 	| { op: "connection_rename"; credential: string; label?: string };
 
 export type Response =
@@ -943,6 +947,8 @@ export interface ConnectorProvider {
 	sign_in?: boolean;
 	/** dine's own client for it, so the owner makes none; its redirect shows a code the person pastes back. */
 	builtin_client?: string | null;
+	/** It signs in through OpenAI's token sharing (ChatGPT): a client each person registers, its own request pair. */
+	token_sharing?: boolean;
 	auth_url: string;
 	token_url: string;
 	revoke_url?: string | null;

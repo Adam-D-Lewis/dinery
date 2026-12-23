@@ -968,6 +968,8 @@ pub(super) fn for_control_plane(r: &Request) -> bool {
             | ConnectorClientRemove { .. }
             | ConnectBegin { .. }
             | ConnectFinish { .. }
+            | ChatgptConnectBegin { .. }
+            | ChatgptConnectFinish { .. }
             | GithubAppBegin { .. }
             | GithubInstalled { .. }
             | AwsConnectBegin { .. }

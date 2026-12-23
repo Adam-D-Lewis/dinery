@@ -6,15 +6,15 @@
 
 import { masked } from "./cloud-view.ts";
 import { expiry } from "./cloudflare-view.ts";
-import type { OauthInfo, ConnectionInfo, ConnectorClient, ConnectorPreset, ConnectorProvider, ConnectorScope, TokenProvider } from "./types.ts";
+import type { OauthInfo, ConnectionInfo, ConnectorClient, ConnectorPreset, ConnectorProvider, ConnectorScope, Response, TokenProvider } from "./types.ts";
 
 export const CALLBACK_PATH = "/connectors/callback";
 
 /** The redirect URI for this app: register exactly it with the OAuth client. */
 export const callbackUri = (origin: string) => `${origin}${CALLBACK_PATH}`;
 
-/** Whether a provider needs the owner's own OAuth client: not one dine has its own client for (Google Antigravity). */
-export const needsClient = (p: ConnectorProvider) => !p.builtin_client;
+/** Whether a provider needs the owner's own OAuth client: not one dine has its own client for (Google Antigravity), nor one each person registers through OpenAI's token sharing (ChatGPT). */
+export const needsClient = (p: ConnectorProvider) => !p.builtin_client && !p.token_sharing;
 
 /** The scopes picked when the picker opens: the provider's read-only default preset. */
 export function initialPick(p: ConnectorProvider): Set<string> {
@@ -156,6 +156,51 @@ export function codeBlockReason(code: string): string | null {
 	const c = code.trim();
 	if (!c) return "Paste the code Google shows.";
 	if (/\s/.test(c)) return "The code is one line with no spaces.";
+	return null;
+}
+
+/** The services a sign-in provider's default preset signs an agent in to its model with: Antigravity, Codex. Any other
+ * scope it carried would be access to more than a model, and its badge would say so. */
+export function modelServices(p: ConnectorProvider): Set<string> {
+	const base = p.presets.find((x) => x.id === p.default_preset)?.scopes ?? [];
+	return new Set(p.scopes.filter((s) => base.includes(s.id)).map((s) => s.service));
+}
+
+/** What begins a ChatGPT sign-in: a new one, or `reconnect` a connection again with its own issued client. */
+export const chatgptBegin = (reconnect?: string): { op: "chatgpt_connect_begin"; reconnect?: string } => ({ op: "chatgpt_connect_begin", ...(reconnect ? { reconnect } : {}) });
+
+/** OpenAI's sign-in page from the machine's answer, and the sign-in's state, to check the pasted address against.
+ * Throws the machine's refusal, or on an answer that is not one (a page that is not https). */
+export function chatgptStart(r: Response): { url: string; state: string } {
+	// A machine from before the web could sign ChatGPT in does not know the request.
+	if (r.result === "error") throw new Error(r.message.includes("unknown variant") ? "this machine's dine signs ChatGPT in only with dine connect chatgpt; update dine there to connect it from here" : r.message);
+	if (r.result !== "connect_start") throw new Error("unexpected reply");
+	let url: URL;
+	try {
+		url = new URL(r.url);
+	} catch {
+		throw new Error("the machine sent no address to sign in at");
+	}
+	if (url.protocol !== "https:") throw new Error("the machine sent a sign-in address that is not https");
+	const state = url.searchParams.get("state");
+	if (!state) throw new Error("the sign-in address has no state");
+	return { url: url.href, state };
+}
+
+/** Why a pasted address cannot finish ChatGPT sign-in `state` yet, or null: it must be the 127.0.0.1 address OpenAI sends
+ * the browser back to, for this sign-in, with its code or OpenAI's answer. */
+export function callbackBlockReason(pasted: string, state: string): string | null {
+	const t = pasted.trim();
+	if (!t) return "Paste the address your browser shows after you approve.";
+	let u: URL;
+	try {
+		u = new URL(t);
+	} catch {
+		return "Paste the whole address, starting with http://127.0.0.1";
+	}
+	if (u.protocol !== "http:" || u.hostname !== "127.0.0.1" || u.pathname !== "/auth/callback") return "That is not the address OpenAI sends you back to: it starts with http://127.0.0.1 and has /auth/callback in it.";
+	if (u.searchParams.get("state") !== state) return "That address is for another sign-in: approve this one and paste its address.";
+	if (!u.searchParams.get("code") && !u.searchParams.get("error")) return "That address holds no sign-in code.";
 	return null;
 }
 
