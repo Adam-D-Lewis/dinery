@@ -1108,3 +1108,38 @@ fn with_hooks_only_output_never_says_working() {
     assert!(hook.success());
     w.until(|_, f| f.contains(&TermFrame::Status(AgentStatus::Working)));
 }
+
+/// `dine-guest hook prompt /pointer`: any agent's prompt-submit hook tells
+/// the prompt at that pointer, and no status, so an agent whose status
+/// comes from its output keeps it.
+#[test]
+fn a_prompt_hook_tells_the_prompt_at_its_pointer_and_no_status() {
+    let dir = tempdir();
+    let _s = start(&dir, "p3", &["sh", "-c", "sleep 30"]);
+    let mut typist = with_proofs(&dir, "p3", true);
+    typist.until(|_, f| f.iter().any(|f| matches!(f, TermFrame::Status(_))));
+    typist.send(TermFrame::Expect("attempt-3".into()));
+    // Read in order: the attempt is in before the probe's answer.
+    typist.send(TermFrame::Probe);
+    typist.until(|_, f| f.iter().any(|f| matches!(f, TermFrame::Probed(_))));
+    let mut w = with_proofs(&dir, "p3", false);
+    w.until(|_, f| f.iter().any(|f| matches!(f, TermFrame::Status(_))));
+    let mut c = Command::new(BIN)
+        .env("DINE_RUN", &dir)
+        .env("DINE_SESSION", "p3")
+        .args(["hook", "prompt", "/submitted_prompt"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let json = r#"{"prompt":"expanded text","submitted_prompt":"rebase on main"}"#;
+    c.stdin.take().unwrap().write_all(json.as_bytes()).unwrap();
+    assert!(c.wait().unwrap().success());
+    let (_, frames) = w.until(|_, f| !took(f).is_empty());
+    let t = took(&frames);
+    assert_eq!(t[0].hash, dine_proto::prompt_hash("rebase on main"));
+    assert_eq!(t[0].attempts, ["attempt-3"]);
+    assert!(
+        !frames.contains(&TermFrame::Status(AgentStatus::Working)),
+        "{frames:?}"
+    );
+}

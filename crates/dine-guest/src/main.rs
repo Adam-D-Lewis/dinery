@@ -18,6 +18,7 @@ const USAGE: &str = "usage:
                                  (the agent's last answer, Markdown, from its own transcript)
   dine-guest hook working|idle|needs_input|claude-notification
   dine-guest hook claude-prompt  (Claude Code's UserPromptSubmit: working, on the prompt it took)
+  dine-guest hook prompt /json/pointer  (a prompt-submit hook: the prompt at that pointer in its stdin)
   dine-guest hook pi-idle    (Pi's turn ended: done or waiting, from its session file)
   dine-guest hook codex-notify <json>  (Codex's notify program: keeps the turn's last message)
   dine-guest connect <port>
@@ -156,8 +157,16 @@ fn main() -> ExitCode {
         // the hook's JSON, which tells dined it took a message.
         ["hook", "claude-prompt"] => {
             let input = hook_input();
-            let v: serde_json::Value = serde_json::from_str(&input).unwrap_or_default();
-            session::submitted(v["prompt"].as_str())
+            session::submitted(dine_guest::prompt::at(&input, "/prompt").as_deref())
+        }
+        // Any agent's prompt-submit hook, extension or plugin: the prompt at
+        // that JSON pointer in what it hands on stdin, which tells dined it
+        // took a message. No status: its other hooks, or its output, say it.
+        ["hook", "prompt", pointer] if pointer.starts_with('/') => {
+            match dine_guest::prompt::at(&hook_input(), pointer) {
+                Some(p) => session::prompt_only(&p),
+                None => Ok(()),
+            }
         }
         // Every harness's turn-end hook: done, waiting for the person, or
         // waiting for its own background work, from what it gives on stdin.

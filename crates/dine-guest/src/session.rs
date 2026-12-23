@@ -664,6 +664,12 @@ pub fn submitted(prompt: Option<&str>) -> io::Result<()> {
     }
 }
 
+/// A prompt-submit hook of an agent whose status comes otherwise: only
+/// that it submitted `prompt`.
+pub fn prompt_only(prompt: &str) -> io::Result<()> {
+    tell(&[TermFrame::Submitted(dine_proto::prompt_hash(prompt))])
+}
+
 /// Tells the session the hook runs in each of `frames`, as a hook client.
 fn tell(frames: &[TermFrame]) -> io::Result<()> {
     let (id, run) = current()?;
