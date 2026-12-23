@@ -55,7 +55,7 @@ impl Db {
         now_ms: u64,
     ) -> Result<Vec<(String, u64)>> {
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
+        let tx = super::write_tx(&mut conn)?;
         let have: Option<(String, Option<i64>, i64)> = tx
             .query_row(
                 "SELECT machine, deleted_ms, erased FROM transcripts WHERE workspace = ?1",
@@ -113,7 +113,7 @@ impl Db {
     /// `last` piece arrives; else added at the log's end.
     pub fn transcript_piece(&self, w: TranscriptWrite) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
+        let tx = super::write_tx(&mut conn)?;
         let machine: Option<(String, i64)> = tx
             .query_row(
                 "SELECT machine, erased FROM transcripts WHERE workspace = ?1",
@@ -341,7 +341,7 @@ impl Db {
     /// later captures are dropped. Whether there was one.
     pub fn transcript_delete(&self, workspace: &str) -> Result<bool> {
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
+        let tx = super::write_tx(&mut conn)?;
         tx.execute(
             "DELETE FROM transcript_pieces WHERE workspace = ?1",
             [workspace],

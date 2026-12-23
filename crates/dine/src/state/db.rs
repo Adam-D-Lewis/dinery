@@ -201,14 +201,22 @@ struct CredentialSecret {
 impl Db {
     pub fn open(path: &Path, key: Key) -> Result<Db> {
         // SQLite gives the WAL and shared-memory files the database's mode.
-        std::fs::OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .mode(0o600)
             .open(path)?;
         let mut conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        // Into WAL (kept in the file) by one opener at a time: SQLite fails
+        // the switch at once, past the busy timeout, while another
+        // connection makes it ("database is locked": dined, starting while
+        // a CLI opened the same new database, exited). SQLite's own locks
+        // are fcntl locks, which this one does not touch.
+        rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
+            .map_err(std::io::Error::from)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
+        drop(file);
         conn.pragma_update(None, "synchronous", "FULL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         // Deleted rows (old secrets among them) are zeroed, not left in free pages.
@@ -304,7 +312,7 @@ impl Db {
             return Ok(());
         }
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
+        let tx = write_tx(&mut conn)?;
         // Each row's readable part, with what it is bound to: a credential
         // to its sealed value, a Chrome profile to its sealed archive.
         let rows: Vec<(String, String, Vec<u8>)> = {
@@ -813,7 +821,7 @@ impl Db {
     /// Drops blobs not in `keep` that were added more than `age_ms` ago.
     pub fn blob_prune(&self, keep: &std::collections::BTreeSet<String>, age_ms: u64) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
+        let tx = write_tx(&mut conn)?;
         let old: Vec<String> = {
             let mut st = tx.prepare("SELECT sha256 FROM blobs WHERE added_ms < ?1")?;
             st.query_map([now_ms().saturating_sub(age_ms) as i64], |r| r.get(0))?
@@ -836,7 +844,7 @@ impl Db {
     /// transaction.
     pub fn schedules_save(&self, g: &ScheduleSync) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
+        let tx = write_tx(&mut conn)?;
         save_schedules(&tx, g)?;
         tx.commit()?;
         Ok(())
@@ -895,7 +903,7 @@ impl Db {
         f: impl FnOnce(&mut Import<'_>) -> Result<(T, String)>,
     ) -> Result<T> {
         let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
+        let tx = write_tx(&mut conn)?;
         tx.execute(
             "INSERT INTO imports (machine, name, at_ms, summary) VALUES (?1, ?2, ?3, '')",
             params![machine, name, now_ms() as i64],
@@ -1164,8 +1172,16 @@ fn put_blob(conn: &Connection, bytes: &[u8]) -> Result<FileRef> {
     Ok(f)
 }
 
+/// A transaction that writes: it takes the write lock as it begins, so
+/// another process writing makes it wait (the busy timeout), never fail.
+/// A deferred one that read first could not upgrade to writing while
+/// another connection wrote, and failed at once with "database is locked".
+pub(super) fn write_tx(conn: &mut Connection) -> rusqlite::Result<rusqlite::Transaction<'_>> {
+    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+}
+
 fn migrate(conn: &mut Connection) -> Result<()> {
-    let tx = conn.transaction()?;
+    let tx = write_tx(conn)?;
     let have: u32 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(have as usize) {
         tx.execute_batch(sql)?;
@@ -1220,4 +1236,42 @@ impl Stale {
 
 fn with_hash(meta: &str, sealed: &[u8]) -> String {
     format!("{meta}\n{}", sha256_hex(sealed))
+}
+
+#[cfg(test)]
+mod open_tests {
+    use super::*;
+
+    /// Several openers of one new database at once (dined starting while
+    /// a CLI writes a credential) all open it, each waiting its turn.
+    /// Before, the migration read the schema version and then wrote in one
+    /// deferred transaction: an opener whose read came before another's
+    /// write could not upgrade to writing and failed at once with
+    /// "database is locked", whatever the busy timeout (dined exited at
+    /// startup in handoff_http's test).
+    #[test]
+    fn openers_of_one_new_database_at_once_all_open_it() {
+        let dir = std::env::temp_dir().join(format!("dine-db-open-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for round in 0..20 {
+            let path = dir.join(format!("state-{round}.db"));
+            let start = std::sync::Arc::new(std::sync::Barrier::new(8));
+            let openers: Vec<_> = (0..8)
+                .map(|_| {
+                    let (path, start) = (path.clone(), start.clone());
+                    std::thread::spawn(move || {
+                        start.wait();
+                        Db::open(&path, Key([7; 32])).map(drop)
+                    })
+                })
+                .collect();
+            for o in openers {
+                if let Err(e) = o.join().unwrap() {
+                    panic!("round {round}: {e}");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
