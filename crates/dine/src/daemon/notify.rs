@@ -997,12 +997,13 @@ impl Daemon {
             return Err(smtp::SmtpError::Garbled("no mail server is set".into()));
         };
         let password = self.notifier.password();
+        let app_url = self.link_base();
         let message = email::compose(
             notices,
             &Envelope {
                 from: &s.from,
                 to,
-                app_url: &self.app_url,
+                app_url: &app_url,
                 date: jiff::Timestamp::now(),
                 subject,
             },

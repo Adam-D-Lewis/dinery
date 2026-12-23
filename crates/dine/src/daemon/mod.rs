@@ -143,6 +143,8 @@ pub struct Daemon {
     /// is then dialed through it, never at an n0 relay it may still announce.
     dial_via: Option<iroh::RelayUrl>,
     app_url: String,
+    /// `DINE_APP_URL` as the owner set it, if they did (`link_base`).
+    app_url_given: Option<String>,
     connections: Mutex<HashMap<PublicKey, Vec<Connection>>>,
     /// Listening TCP ports per sandbox and what each serves, polled from
     /// dine-guest. Page titles are page-controlled and never logged.
@@ -554,7 +556,8 @@ pub async fn run(
         fleet_changes: watch::channel(0).0,
         relays: tokio::sync::Mutex::new(relays.clone()),
         dial_via,
-        app_url: std::env::var("DINE_APP_URL").unwrap_or_else(|_| "http://127.0.0.1:7433/".into()),
+        app_url_given: std::env::var("DINE_APP_URL").ok(),
+        app_url: std::env::var("DINE_APP_URL").unwrap_or_else(|_| crate::app::LOCAL_URL.into()),
         connections: Mutex::default(),
         ports: Mutex::default(),
         activity: Mutex::default(),

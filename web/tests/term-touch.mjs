@@ -1,7 +1,7 @@
 // On a phone, an agent's terminal takes a finger as the terminal apps do (Termius, Blink): a tap on a link opens it, a
 // long press selects a word with a handle at each end and a Copy toolbar, a handle drags the selection further, Copy
 // copies it, and a swipe still scrolls, selecting nothing. The demo agent (?demo=agents) prints a PR address, a local
-// dev server's address and an OSC 8 hyperlink, with the mouse turned on as an agent's TUI does. At 390 x 844, touch.
+// dev server's address, a published document's address and an OSC 8 hyperlink, with the mouse turned on as an agent's TUI does. At 390 x 844, touch.
 // Usage: node term-touch.mjs <base-url> [screenshot-dir]   (scripts/e2e-term-touch.sh serves web/dist)
 import { chromium } from "playwright";
 
@@ -90,6 +90,17 @@ check(docs === "https://docs.example.com/billing", `a tap on an OSC 8 hyperlink 
 await tap(await where("The migration is ready", 6));
 check((await opened()).length === 0, "a tap on plain text opens nothing");
 check((await p.locator(".tsel-bar").count()) === 0, "and selects nothing");
+
+// A published document's address (what `dine artifact publish` prints, on this machine's own address) opens its page
+// in the app, wherever the app runs: not a preview of port 7433 and not a browser tab.
+await tap(await where("artifacts/0a1b", 3));
+await p.waitForTimeout(300);
+check(new URL(p.url()).pathname === "/artifacts/0a1b2c3d4e5f6071" && (await opened()).length === 0, `a tap on a published document's address opens its page in the app (${p.url()})`);
+await p.locator(".run-head h1", { hasText: "Billing migration report" }).waitFor();
+await p.goBack();
+await p.locator(".term-host .xterm-rows").waitFor();
+await p.getByText("Run it against staging").first().waitFor();
+await p.waitForTimeout(500);
 
 // Selection.
 await hold(await where("The migration is ready", 6));

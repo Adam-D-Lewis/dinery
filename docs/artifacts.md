@@ -17,7 +17,7 @@ At the end of this guide an agent hands you its report as a formatted page in th
    dine artifact publish report.md
    ```
 
-   It prints the document's address, `https://<app>/artifacts/<id>`.
+   It prints the document's address, `<app>/artifacts/<id>`: the app's address `DINE_APP_URL` when you set one, else the address `dine lan-app on` serves the app at for your network, else `http://127.0.0.1:7433` (`dine app`, this machine only). Clicked in the agent's terminal in the app, the link opens the document's page in the app, on whichever device shows it.
 3. Open **Artifacts** in the app's sidebar, or the link on the agent's header.
 
 **What you should see:** the report, formatted, with the agent that wrote it, when, and links to its agent and run.

@@ -11,6 +11,7 @@ All notable changes to dine are listed here. The format follows [Keep a Changelo
 
 ### Fixed
 
+- The link `dine artifact publish` prints opens the document from another device. Before, it was always `http://127.0.0.1:7433/artifacts/<id>` unless `DINE_APP_URL` was set, and a click on it in the agent's terminal opened a preview of port 7433 in the sandbox, where nothing listens. Now it names the address `dine lan-app on` serves the app at when no `DINE_APP_URL` is set (the call approval link and email links too), and a click on a document's link in a terminal opens its page in the app, on whichever device shows it.
 - A machine that joins a fleet with `dine join` restarts as a worker at once. Before, a machine used on its own first kept serving its own credentials (`dine cred ls`, grants, new agents) until its next restart, and its old credentials never reached the control plane.
 
 ## [0.2.1] - 2026-12-16

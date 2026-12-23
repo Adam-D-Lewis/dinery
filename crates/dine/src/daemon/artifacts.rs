@@ -31,11 +31,7 @@ impl Daemon {
 
     fn published(&self, artifact: Artifact) -> Response {
         tracing::info!("{} published document {}", artifact.workspace, artifact.id);
-        let url = format!(
-            "{}/artifacts/{}",
-            self.app_url.trim_end_matches('/'),
-            artifact.id
-        );
+        let url = format!("{}/artifacts/{}", self.link_base(), artifact.id);
         Response::ArtifactPublished { artifact, url }
     }
 

@@ -62,6 +62,23 @@ fn export_files(files: &[(&str, &[u8])], dir: &std::path::Path) -> anyhow::Resul
     Ok(files.len())
 }
 
+/// Where `dine app` serves the app, and dined's `DINE_APP_URL` when none is set.
+pub const LOCAL_URL: &str = "http://127.0.0.1:7433/";
+
+/// The address, without the trailing slash, a link handed to a person
+/// (a published document's page) starts with: `DINE_APP_URL` when the owner
+/// set it (`given`), else the app on this machine's private network while
+/// `dine lan-app on` serves it (`lan_app`), which other devices reach, and
+/// only failing both this machine's own loopback address.
+pub fn link_base(given: Option<&str>, lan_app: Option<&str>) -> String {
+    given
+        .filter(|u| !u.is_empty())
+        .or(lan_app)
+        .unwrap_or(LOCAL_URL)
+        .trim_end_matches('/')
+        .to_owned()
+}
+
 /// Whether this binary carries the web app (scripts/build-web.sh before the build).
 pub fn built_in() -> bool {
     !FILES.is_empty()
@@ -320,7 +337,22 @@ async fn answer(
 
 #[cfg(test)]
 mod tests {
-    use super::{cache_control, export_files, host_allowed, host_name, is_app_route};
+    use super::{cache_control, export_files, host_allowed, host_name, is_app_route, link_base};
+
+    /// A link handed to a person (a published document's page) names the
+    /// address the owner set, else the one other devices on the network
+    /// open the app at, and only failing both this machine's own.
+    #[test]
+    fn a_link_for_a_person_names_an_address_their_device_reaches() {
+        let lan = Some("http://192.168.1.20:7433/");
+        assert_eq!(
+            link_base(Some("https://dine.example.com/"), lan),
+            "https://dine.example.com"
+        );
+        assert_eq!(link_base(None, lan), "http://192.168.1.20:7433");
+        assert_eq!(link_base(None, None), "http://127.0.0.1:7433");
+        assert_eq!(link_base(Some(""), lan), "http://192.168.1.20:7433");
+    }
 
     /// WEB-6: a DNS-rebinding page names its own host, never this
     /// machine's address: it is refused.
