@@ -12,8 +12,7 @@
 //! upgrade, so an upgrade launched a new program for every agent.
 
 use super::{Daemon, ms_env};
-use crate::model::Workspace;
-use crate::sandbox::{As, GUEST_BIN};
+use crate::sandbox::{As, Backend, GUEST_BIN};
 use dine_proto::SandboxState;
 use std::sync::Arc;
 use std::time::Duration;
@@ -73,21 +72,22 @@ impl Daemon {
         }
         let h = self.health_of(&w, &[]).await?;
         if h.guest.as_deref() != Some(build) {
-            self.install_guest(&w).await?;
+            self.install_guest(&self.msb_for(&w)?, &w.id.sandbox_name())
+                .await?;
             tracing::info!("{id}: installed the new dine-guest");
         }
         Ok(())
     }
 
-    /// Copies dine-guest in next to the old one and renames it over it, so
-    /// a program the old one runs never sees a half-written file.
-    async fn install_guest(&self, w: &Workspace) -> anyhow::Result<()> {
-        let msb = self.msb_for(w)?;
-        let name = w.id.sandbox_name();
+    /// Copies dine-guest into sandbox `name` next to the old one and
+    /// renames it over it, so a program the old one runs never sees a
+    /// half-written file, and the copy never opens the file a running
+    /// dine-guest executes, which fails ("Text file busy").
+    pub(super) async fn install_guest(&self, msb: &Backend, name: &str) -> anyhow::Result<()> {
         let next = format!("{GUEST_BIN}.new");
-        msb.copy_in(&self.guest_bin, &name, &next).await?;
+        msb.copy_in(&self.guest_bin, name, &next).await?;
         msb.exec(
-            &name,
+            name,
             As::Root,
             &[
                 "sh",

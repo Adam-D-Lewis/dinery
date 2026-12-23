@@ -6,8 +6,8 @@
 # depend on, so those behave like the real thing and are logged to
 # $FAKE_MSB/events, one line each, in order. Everything else succeeds quietly.
 #
-# A clone (or msb modify, start, stop, rm) waits while $FAKE_MSB/hold-clone
-# (hold-modify, hold-start, hold-stop, hold-rm) exists, so a test can restart dined
+# A clone (or msb modify, start, stop, rm, ls) waits while $FAKE_MSB/hold-clone
+# (hold-modify, hold-start, hold-stop, hold-rm, hold-ls) exists, so a test can restart dined
 # in the middle of it; an attach to a session, before its first frame, while
 # hold-attach does.
 #
@@ -129,6 +129,7 @@ cmd=$1
 shift
 case $cmd in
 ls)
+	hold ls
 	printf '['
 	sep=
 	for v in "$D"/vms/*; do
@@ -329,7 +330,16 @@ cp)
 	# cp -q HOST NAME:GUEST copies into the VM's directory, as msb does.
 	[ "$1" = -q ] && shift
 	case $2 in *:*)
-		dest=$D/vms/${2%%:*}/fs${2#*:}
+		vm=$D/vms/${2%%:*}
+		dest=$vm/fs${2#*:}
+		# As in a guest, a program's file cannot be opened for writing
+		# while it runs (ETXTBSY): in a running VM, each session's server
+		# is dine-guest, so a copy straight over it fails as msb's does.
+		if [ "${2#*:}" = /usr/local/bin/dine-guest ] && [ "$(cat "$vm/status" 2>/dev/null)" = running ] &&
+			[ -n "$(ls -A "$vm/fs/run/sessions" 2>/dev/null)" ]; then
+			echo "error: sandbox fs error: open: Text file busy (os error 26)" >&2
+			exit 1
+		fi
 		mkdir -p "$(dirname "$dest")" && cp "$1" "$dest" || exit 1
 		;;
 	esac

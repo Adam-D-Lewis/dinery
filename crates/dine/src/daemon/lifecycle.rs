@@ -8,7 +8,7 @@ use crate::model::{Agent, Project, Workspace, random_uuid, random_workspace_id};
 use crate::policy::{apply, secret_args};
 use crate::presets::{self, Place, Preset};
 use crate::projects::{project_name, valid_branch, valid_name};
-use crate::sandbox::{As, Backend, GUEST_BIN, VmState};
+use crate::sandbox::{As, Backend, VmState};
 use dine_proto::{
     AgentId, AgentSpec, AgentStatus, PolicyChange, ProjectSource, Response, SandboxState,
     WorkspaceId,
@@ -577,25 +577,37 @@ impl Daemon {
         Ok((agent_id, notes))
     }
 
-    /// Runs the creation steps a workspace has not finished yet.
+    /// Runs the creation steps a workspace has not finished yet, unless a
+    /// creation of it already runs: a missed schedule's run makes its
+    /// sandbox as dined starts, while the start-up pass finds it Creating.
     fn spawn_create(self: &Arc<Self>, id: WorkspaceId) {
+        // Checked and recorded under one lock, so two callers never both start one.
+        let mut creating = self.creating.lock().unwrap();
+        if creating.get(&id).is_some_and(|t| !t.is_finished()) {
+            return;
+        }
         let task = tokio::spawn(self.clone().create(id.clone()));
-        self.creating
-            .lock()
-            .unwrap()
-            .insert(id, task.abort_handle());
+        creating.insert(id, task.abort_handle());
     }
 
     async fn create(self: Arc<Self>, id: WorkspaceId) {
         let lock = self.lock_for(&id);
         let _held = lock.lock().await;
-        match self.try_create(&id).await {
-            Ok(()) => {}
-            // Still Creating: the next dined picks it up where it stopped.
-            Err(e) if self.draining() => {
-                tracing::info!("creating {id} paused for the restart: {e:#}")
+        // Asked for while it was Creating, it may be made (or have failed)
+        // by the time the lock is free: a second creation would boot it
+        // again under its running agents.
+        if self
+            .get(&id)
+            .is_some_and(|w| w.state == SandboxState::Creating)
+        {
+            match self.try_create(&id).await {
+                Ok(()) => {}
+                // Still Creating: the next dined picks it up where it stopped.
+                Err(e) if self.draining() => {
+                    tracing::info!("creating {id} paused for the restart: {e:#}")
+                }
+                Err(e) => self.fail(&id, &e).await,
             }
-            Err(e) => self.fail(&id, &e).await,
         }
         self.creating.lock().unwrap().remove(&id);
     }
@@ -785,9 +797,11 @@ impl Daemon {
             .await?;
             self.rules_current(&w.id);
         }
-        msb.copy_in(&self.guest_bin, &name, GUEST_BIN).await?;
+        // Renamed into place: a VM booted again while running (a creation a
+        // restart cut short) runs the old copy.
+        self.install_guest(msb, &name).await?;
         // `dine` in the sandbox is dine-guest under another name (see uplink).
-        msb.exec(&name, As::Root, &["sh", "-c", "chmod 755 /usr/local/bin/dine-guest && ln -sf dine-guest /usr/local/bin/dine && mkdir -p /run/dine && chown dine:dine /run/dine"]).await?;
+        msb.exec(&name, As::Root, &["sh", "-c", "ln -sf dine-guest /usr/local/bin/dine && mkdir -p /run/dine && chown dine:dine /run/dine"]).await?;
         self.guest_dns(msb, w).await?;
         self.gvisor_net_audit(msb, w).await?;
         self.trust_net_ca(msb, w).await?;

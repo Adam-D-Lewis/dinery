@@ -402,3 +402,151 @@ async fn sandboxes_dined_cannot_all_start_after_its_restart_wait_for_memory_inst
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
+
+/// A schedule's time passed while dined was down, so its run starts as
+/// dined does, before dined looks over the sandboxes it already had. That
+/// look finds the run's new sandbox still being created: it must not create
+/// it a second time, whose boot would copy dine-guest over the copy the
+/// agent's session already runs ("Text file busy") and fail the run.
+#[tokio::test]
+async fn a_missed_schedule_run_at_start_is_created_once() {
+    use dine_proto::schedule::{Keep, RunStatus, Schedule, Target, When};
+    use dine_proto::{Request, Response, SandboxState};
+    // Small sandboxes, so both fit on the machine running the test.
+    let mut w = World::start_with(vec![("DINE_SANDBOX_MEMORY".into(), "256M".into())]);
+    w.add_credential();
+    // A running sandbox, so dined asks msb about VMs before its look.
+    let first = w.new_held_at("clone");
+    w.release("clone");
+    w.assert_up(&first).await;
+    let me = w.d.machine().await.id;
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3;
+    let s = Schedule {
+        id: "s1".into(),
+        name: "nightly".into(),
+        machine: me,
+        target: Target {
+            repos: vec![],
+            harness: dine_proto::Harness::Claude,
+            prompt: PROMPT.into(),
+            credentials: Some(vec!["anthropic".into()]),
+            machine: None,
+            size: None,
+            keep: Keep::All,
+            network: None,
+            agent_def: None,
+            delegate: 0,
+            browser_profiles: vec![],
+            bare: None,
+        },
+        when: When::At { at },
+        tz: "UTC".into(),
+        paused: false,
+        idle_wait_secs: 600,
+        created_ms: 0,
+        updated_ms: 0,
+        deleted: false,
+        owner: None,
+        overlap: false,
+        files: vec![],
+        shared: Vec::new(),
+        lend_credentials: false,
+        auto_nudge: false,
+    };
+    let saved =
+        w.d.request(Request::ScheduleSave {
+            schedule: Box::new(s),
+        })
+        .await;
+    assert_eq!(saved, Response::Ok);
+    w.d.crash();
+    while std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        <= at
+    {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // dined's first question to msb waits until the run's sandbox is saved.
+    w.hold("ls");
+    w.d.come_back();
+    let records = w.d.home.join("data/workspaces");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while std::fs::read_dir(&records).unwrap().count() < 2 {
+        assert!(Instant::now() < deadline, "no run began\n{}", w.d.log());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    w.release("ls");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let agent = loop {
+        if let Response::Schedules { runs, .. } = w.d.request(Request::ScheduleList).await
+            && let Some(r) = runs.iter().find(|r| r.schedule == "s1")
+        {
+            assert_ne!(
+                r.status,
+                RunStatus::Failed,
+                "{:?}\n{}",
+                r.message,
+                w.d.log()
+            );
+            if let Some(a) = &r.agent {
+                break a.clone();
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the run never started\n{}",
+            w.d.log()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    w.wait_running(&agent).await;
+    // A second creation would follow the first at once: none does.
+    let settle = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < settle {
+        let (ws, _) = w.d.agent(&agent).await;
+        assert_eq!(
+            ws.state,
+            SandboxState::Running,
+            "{:?}\n{}",
+            ws.detail,
+            w.d.log()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // Each boot copies dine-guest in: once.
+    let into = format!(
+        "{}:/usr/local/bin/dine-guest",
+        agent.workspace.sandbox_name()
+    );
+    let calls = std::fs::read_to_string(w.msb.join("calls")).unwrap();
+    let boots = calls
+        .lines()
+        .filter(|c| c.starts_with("cp ") && c.contains(&into))
+        .count();
+    assert_eq!(boots, 1, "{calls}");
+}
+
+/// dined died after a new sandbox's agent started and before it marked the
+/// sandbox running: the next dined finishes the creation on the running VM,
+/// whose agent's session runs dine-guest. Its boot must not write over that
+/// file, which fails ("Text file busy").
+#[tokio::test]
+async fn a_creation_finished_on_a_running_vm_keeps_its_agent_running() {
+    let mut w = World::start();
+    w.add_credential();
+    let id = w.new_held_at("clone");
+    w.release("clone");
+    w.assert_up(&id).await;
+    w.d.crash_and_restart_with(|ws| {
+        ws["state"] = "creating".into();
+        ws["detail"] = "creating the sandbox".into();
+    });
+    w.wait_running(&id).await;
+    assert_eq!(w.launches().len(), 1, "{:?}", w.events());
+}
