@@ -1869,24 +1869,28 @@ async fn a_worker_cannot_have_another_machine_remove_its_sandboxes() {
 /// change is announced, as when a worker misses the control plane's news.
 fn oauth_in_db(f: &Fleet, value: &str, expires: u64, refused: bool) {
     dine::vault::Vault::on(common::state_db(&f.cp.d.home))
-        .add(dine::vault::Credential {
-            name: "gmail".into(),
-            env: "GOOGLE_WORKSPACE_CLI_TOKEN".into(),
-            hosts: vec!["gmail.googleapis.com".into()],
-            headers: vec!["Authorization".into()],
-            value: value.into(),
-            oauth: Some(dine::oauth::Refresh {
-                token_url: "https://oauth2.example/token".into(),
-                client_id: "1234-abc.apps.googleusercontent.com".into(),
-                client_secret: "GOCSPX-secret".into(),
-                refresh_token: "1//refresh".into(),
-                expires,
-                refused,
-                ..Default::default()
-            }),
-            ..Default::default()
-        })
+        .add(gmail(value, expires, refused))
         .unwrap();
+}
+
+fn gmail(value: &str, expires: u64, refused: bool) -> dine::vault::Credential {
+    dine::vault::Credential {
+        name: "gmail".into(),
+        env: "GOOGLE_WORKSPACE_CLI_TOKEN".into(),
+        hosts: vec!["gmail.googleapis.com".into()],
+        headers: vec!["Authorization".into()],
+        value: value.into(),
+        oauth: Some(dine::oauth::Refresh {
+            token_url: "https://oauth2.example/token".into(),
+            client_id: "1234-abc.apps.googleusercontent.com".into(),
+            client_secret: "GOCSPX-secret".into(),
+            refresh_token: "1//refresh".into(),
+            expires,
+            refused,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
 }
 
 fn got_value(f: &Fleet, value: &str) -> bool {
@@ -1933,6 +1937,53 @@ async fn a_worker_fetches_a_refreshed_access_token_it_was_never_told_of() {
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// A credential its provider refused stays as it is when a sandbox on a
+/// worker opens it: the control plane does not ask the provider again (a
+/// failed refresh records its error over whatever was stored meanwhile).
+#[tokio::test]
+async fn a_worker_opening_a_refused_credential_asks_its_provider_nothing() {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let token_url = format!("http://{}/token", l.local_addr().unwrap());
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = asked.clone();
+    tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        while let Ok((mut s, _)) = l.accept().await {
+            // A token request; anything else that knocks is not one.
+            let mut head = [0u8; 5];
+            if s.read_exact(&mut head).await.is_ok() && &head == b"POST " {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    });
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let f = fleet_env(vec![], |_| {}, |_| {});
+    let mut c = gmail("ya29.old-7f2a", now - 10, true);
+    c.oauth.as_mut().unwrap().token_url = token_url;
+    dine::vault::Vault::on(common::state_db(&f.cp.d.home))
+        .add(c)
+        .unwrap();
+    let id =
+        common::device::new_on_worker(&f, &[PROMPT, "--agent", common::SHELL, "--cred", "gmail"])
+            .await;
+    wait_running(&f.worker.d, &id).await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !got_value(&f, "ya29.old-7f2a") {
+        assert!(Instant::now() < deadline, "{}", f.worker.d.log());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        asked.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "{}\n--- worker ---\n{}",
+        f.cp.d.log(),
+        f.worker.d.log()
+    );
 }
 
 /// Whether `r`, as it travels, carries `value`.

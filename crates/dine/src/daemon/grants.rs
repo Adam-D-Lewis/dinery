@@ -701,11 +701,20 @@ impl Daemon {
             (out, asks)
         })?;
         // A sandbox about to boot gets tokens that last. One that starts now
-        // may be the first to hold a connection in a while.
+        // may be the first to hold a connection in a while. One its provider
+        // refused is not asked for again: that takes reconnecting.
         if !granted.is_empty() {
             self.mint_clouds(Some(&granted)).await;
             if !opened.is_empty() {
-                self.refresh_oauth(Some(&granted)).await;
+                let renewable: Vec<String> = self
+                    .vault
+                    .list()?
+                    .into_iter()
+                    .filter(|c| granted.contains(&c.name))
+                    .filter(|c| c.oauth.as_ref().is_some_and(|o| !o.refused))
+                    .map(|c| c.name)
+                    .collect();
+                self.refresh_oauth(Some(&renewable)).await;
             }
         }
         let out: Vec<Credential> = self
