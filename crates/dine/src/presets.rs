@@ -25,6 +25,8 @@ pub struct Preset {
     pub proof: Proof,
     /// What shows it takes typed input.
     pub input: Input,
+    /// How a message is pasted into it.
+    pub paste: Paste,
     /// Where its final answer is read from. `None`: it keeps no record dine
     /// reads, so a scheduled run keeps the end of its terminal instead.
     pub answer: Option<AnswerSource>,
@@ -38,6 +40,34 @@ pub struct Preset {
 }
 
 impl Preset {
+    /// Whether a message typed in as `text` is read only on the proof that
+    /// the agent submitted it, its hook having reported a prompt before
+    /// (`hook_seen`) where it may be missing (`Hook::OnceSeen`).
+    pub fn proves(&self, text: &str, hook_seen: bool) -> bool {
+        match self.proof {
+            Proof::Prompt { seen, hook, .. } => seen(text) && (hook != Hook::OnceSeen || hook_seen),
+            Proof::Turn => false,
+        }
+    }
+
+    /// Whether what is typed in while it works is proven taken too. One
+    /// that is not is typed into only while it is idle.
+    pub fn types_mid_turn(&self) -> bool {
+        !matches!(self.proof, Proof::Prompt { queued: false, .. })
+    }
+
+    /// The kind of file it records each prompt it takes in, read by its
+    /// session as its proof (`TermFrame::PromptLog`).
+    pub fn prompt_log(&self) -> Option<&'static str> {
+        match self.proof {
+            Proof::Prompt {
+                hook: Hook::Log(kind),
+                ..
+            } => Some(kind),
+            _ => None,
+        }
+    }
+
     pub fn ready(&self) -> bool {
         self.not_ready_on(Arch::here()).is_none()
     }
@@ -74,11 +104,61 @@ pub enum Proof {
     /// typed in again until then (`messages::next`). `seen` says whether
     /// the hook sees a text at all: a command to the program itself never
     /// reaches it, so such a message has the `Turn` sign, typed in once.
-    Prompt { seen: fn(&str) -> bool },
+    /// `queued`: a prompt typed in while it works is proven too, so it may
+    /// be typed into then. `hook`: where the proof comes from.
+    Prompt {
+        seen: fn(&str) -> bool,
+        queued: bool,
+        hook: Hook,
+    },
     /// No hook of it gets the prompt: a turn starting after the typing, or
     /// one under way ending, is the strongest sign there is
     /// (`messages::mark_read`), and a message is typed in once.
     Turn,
+}
+
+/// Where an agent's proof of a submitted prompt comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hook {
+    /// A hook in config dine writes on every boot: always there.
+    Always,
+    /// A hook in config dine writes only when it is missing, which a
+    /// sandbox made before it lacks: relied on once it has reported a
+    /// prompt (`model::Agent::prompt_hook_seen`).
+    OnceSeen,
+    /// No hook: the file of this kind it records each prompt in
+    /// (`dine_guest::prompt_log`).
+    Log(&'static str),
+}
+
+/// How a message is pasted into an agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Paste {
+    /// In one paste.
+    Whole,
+    /// In pastes of at most this many lines and characters, then one
+    /// Enter: a longer paste it folds into a placeholder its hook names.
+    Chunks { lines: usize, chars: usize },
+}
+
+impl Paste {
+    /// `text` as the pastes it goes in as.
+    pub fn split(self, text: &str) -> Vec<String> {
+        let Paste::Chunks { lines, chars } = self else {
+            return vec![text.to_owned()];
+        };
+        let mut out = vec![String::new()];
+        for c in text.chars() {
+            let cur = out.last_mut().expect("one");
+            let full = cur.chars().count() >= chars
+                || (cur.ends_with('\n') && cur.matches('\n').count() >= lines);
+            if full {
+                out.push(String::new());
+            }
+            out.last_mut().expect("one").push(c);
+        }
+        out
+    }
 }
 
 /// What shows an agent takes typed input.
@@ -101,11 +181,18 @@ pub enum InputBox {
     Holds(String),
 }
 
-/// Whether Claude Code's UserPromptSubmit hook sees `text` typed in. In
-/// 2.1.324 a slash command (`/compact`, `/cost`) and a shell command
-/// (`!ls`) run without it.
-pub fn claude_hook_sees(text: &str) -> bool {
+/// Whether an agent's prompt hook sees `text` typed in. Checked live on
+/// each pinned version: a slash command (`/compact`, `/help`) runs without
+/// it everywhere, and a shell command (`!ls`) in Claude Code, Codex, Pi,
+/// Kimi, Copilot and Gemini CLI; the others take a pasted `!ls` as a
+/// prompt, but a typed `!` is a shell there too, so neither is relied on.
+pub fn hook_sees(text: &str) -> bool {
     !matches!(text.trim_start().chars().next(), Some('/' | '!'))
+}
+
+/// aider records every prompt it takes, its own commands too.
+fn sees_all(_: &str) -> bool {
+    true
 }
 
 /// Claude Code's input box, as 2.1.324 draws it at the bottom of its screen:
@@ -602,6 +689,51 @@ args = ["--cdp-endpoint", "http://127.0.0.1:9222"]
 /// whose config.toml dine does not replace.
 const CODEX_NOTIFY: &str = r#"notify=["/usr/local/bin/dine-guest","hook","codex-notify"]"#;
 
+/// Codex's UserPromptSubmit hook tells the prompt it took (`Proof`). In
+/// /etc, which Codex 0.169.0 reads as managed config: its hooks need no
+/// review, so no "Hooks need review" dialog takes the first message.
+/// dined rewrites it on every boot. dine's `-c` override on the command
+/// line keeps Codex out of its shared background daemon, so the hook runs
+/// in the agent's own session.
+const CODEX_MANAGED: &str = r#"[[hooks.UserPromptSubmit]]
+hooks = [{ type = "command", command = "/usr/local/bin/dine-guest hook prompt /prompt" }]
+"#;
+
+/// opencode's plugin: its `chat.message` hook tells the prompt it took,
+/// the text parts it was typed as (`Proof`).
+const OPENCODE_PLUGIN: &str = r#"// dine: tells dine which prompt opencode took, through dine-guest.
+// Written by dine on every boot; changes to it do not last.
+import { spawnSync } from "node:child_process"
+
+export const Dine = async () => ({
+  "chat.message": async (input, output) => {
+    const prompt = output.parts
+      .filter((p) => p.type === "text" && !p.synthetic)
+      .map((p) => p.text)
+      .join("\n")
+    try {
+      spawnSync("/usr/local/bin/dine-guest", ["hook", "prompt", "/prompt"], {
+        input: JSON.stringify({ prompt }),
+        stdio: ["pipe", "ignore", "ignore"],
+        timeout: 5000,
+      })
+    } catch {}
+  },
+})
+"#;
+
+/// With any plugin, opencode installs `@opencode-ai/plugin` in its config
+/// folder before it starts, from the npm registry, and shows nothing until
+/// then. Marked installed, it starts at once.
+const OPENCODE_PACKAGE: &str = r#"{"dependencies":{"@opencode-ai/plugin":"1.19.5"}}
+"#;
+const OPENCODE_LOCK: &str = r#"{"name":"opencode","lockfileVersion":3,"requires":true,"packages":{"":{"dependencies":{"@opencode-ai/plugin":"1.19.5"}}}}
+"#;
+
+/// Amp's welcome tour on a fresh home takes keys typed into it.
+const AMP_SESSION: &str = r#"{"neoWelcomeDismissed": true}
+"#;
+
 /// The `mcpServers` shape most agents share, for the sandbox's Chrome.
 const MCP_SERVERS: &str = r#"{"mcpServers":{"playwright":{"command":"playwright-mcp","args":["--cdp-endpoint","http://127.0.0.1:9222"]}}}
 "#;
@@ -683,10 +815,11 @@ fn pi_settings(m: &MachineSettings) -> Option<String> {
 /// must print JSON, hence the full path and the `{}`.
 const GEMINI_SETTINGS: &str = r#"{
   "general": {"enableAutoUpdate": false, "enableAutoUpdateNotification": false},
+  "security": {"auth": {"selectedType": "gemini-api-key"}},
   "privacy": {"usageStatisticsEnabled": false},
   "mcpServers": {"playwright": {"command": "playwright-mcp", "args": ["--cdp-endpoint", "http://127.0.0.1:9222"], "trust": true}},
   "hooks": {
-    "BeforeAgent": [{"hooks": [{"type": "command", "command": "/usr/local/bin/dine-guest hook working >/dev/null 2>&1; echo '{}'"}]}],
+    "BeforeAgent": [{"hooks": [{"type": "command", "command": "/usr/local/bin/dine-guest hook working >/dev/null 2>&1; echo '{}'"}, {"type": "command", "command": "/usr/local/bin/dine-guest hook gemini-prompt >/dev/null 2>&1; echo '{}'"}]}],
     "AfterAgent": [{"hooks": [{"type": "command", "command": "/usr/local/bin/dine-guest hook idle >/dev/null 2>&1; echo '{}'"}]}],
     "Notification": [{"hooks": [{"type": "command", "command": "/usr/local/bin/dine-guest hook needs_input >/dev/null 2>&1; echo '{}'"}]}]
   }
@@ -719,13 +852,13 @@ const ANTIGRAVITY_ONBOARDING: &str = r#"{"consumerOnboardingComplete":true,"ente
 
 /// Antigravity has no prompt-submit hook: a model call means working.
 const ANTIGRAVITY_HOOKS: &str = r#"{"dine": {
-  "PreInvocation": [{"type": "command", "command": "/usr/local/bin/dine-guest hook working", "timeout": 10}],
+  "PreInvocation": [{"type": "command", "command": "/usr/local/bin/dine-guest hook working", "timeout": 10}, {"type": "command", "command": "/usr/local/bin/dine-guest hook prompt /lastUserInput", "timeout": 10}],
   "Stop": [{"type": "command", "command": "/usr/local/bin/dine-guest hook idle", "timeout": 10}]
 }}
 "#;
 
 const CURSOR_HOOKS: &str = r#"{"version": 1, "hooks": {
-  "beforeSubmitPrompt": [{"command": "/usr/local/bin/dine-guest hook working"}],
+  "beforeSubmitPrompt": [{"command": "/usr/local/bin/dine-guest hook working"}, {"command": "/usr/local/bin/dine-guest hook prompt /prompt"}],
   "stop": [{"command": "/usr/local/bin/dine-guest hook idle"}]
 }}
 "#;
@@ -739,7 +872,7 @@ const COPILOT_MCP: &str = r#"{"mcpServers":{"playwright":{"command":"playwright-
 /// Copilot's `notification` hook fires both on completion and on
 /// permission prompts, so it cannot tell idle from needs input: unused.
 const COPILOT_HOOKS: &str = r#"{"version": 1, "hooks": {
-  "userPromptSubmitted": [{"type": "command", "bash": "/usr/local/bin/dine-guest hook working"}],
+  "userPromptSubmitted": [{"type": "command", "bash": "/usr/local/bin/dine-guest hook working"}, {"type": "command", "bash": "/usr/local/bin/dine-guest hook prompt /prompt"}],
   "agentStop": [{"type": "command", "bash": "/usr/local/bin/dine-guest hook idle"}]
 }}
 "#;
@@ -750,7 +883,7 @@ const QWEN_SETTINGS: &str = r#"{
   "telemetry": {"enabled": false},
   "mcpServers": {"playwright": {"command": "playwright-mcp", "args": ["--cdp-endpoint", "http://127.0.0.1:9222"], "trust": true}},
   "hooks": {
-    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "/usr/local/bin/dine-guest hook working"}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "/usr/local/bin/dine-guest hook working"}, {"type": "command", "command": "/usr/local/bin/dine-guest hook prompt /submitted_prompt"}]}],
     "Stop": [{"hooks": [{"type": "command", "command": "/usr/local/bin/dine-guest hook idle"}]}],
     "Notification": [{"matcher": "permission_prompt|idle_prompt", "hooks": [{"type": "command", "command": "/usr/local/bin/dine-guest hook needs_input"}]}]
   }
@@ -760,6 +893,10 @@ const QWEN_SETTINGS: &str = r#"{
 const KIMI_CONFIG: &str = r#"[[hooks]]
 event = "UserPromptSubmit"
 command = "/usr/local/bin/dine-guest hook working"
+
+[[hooks]]
+event = "UserPromptSubmit"
+command = "/usr/local/bin/dine-guest hook prompt /prompt"
 
 [[hooks]]
 event = "Stop"
@@ -804,9 +941,12 @@ pub const PRESETS: &[Preset] = &[
         credential: Some("claude"),
         status: StatusMethod::Hooks,
         proof: Proof::Prompt {
-            seen: claude_hook_sees,
+            seen: hook_sees,
+            queued: true,
+            hook: Hook::Always,
         },
         input: Input::Box(claude_box),
+        paste: Paste::Whole,
         answer: Some(AnswerSource::Claude),
         files: &[
             File {
@@ -865,15 +1005,28 @@ pub const PRESETS: &[Preset] = &[
         },
         credential: Some("openai"),
         status: StatusMethod::Activity,
-        proof: Proof::Turn,
+        proof: Proof::Prompt {
+            seen: hook_sees,
+            queued: true,
+            hook: Hook::Always,
+        },
         input: Input::Status,
+        paste: Paste::Whole,
         answer: Some(AnswerSource::Codex),
-        files: &[File {
-            place: Place::Home,
-            path: ".codex/config.toml",
-            contents: Contents::Text(CODEX_CONFIG),
-            replace: false,
-        }],
+        files: &[
+            File {
+                place: Place::Home,
+                path: ".codex/config.toml",
+                contents: Contents::Text(CODEX_CONFIG),
+                replace: false,
+            },
+            File {
+                place: Place::Etc,
+                path: "/etc/codex/config.toml",
+                contents: Contents::Text(CODEX_MANAGED),
+                replace: true,
+            },
+        ],
         browser: true,
         not_ready: None,
     },
@@ -902,8 +1055,13 @@ pub const PRESETS: &[Preset] = &[
         },
         credential: Some("anthropic"),
         status: StatusMethod::Hooks,
-        proof: Proof::Turn,
+        proof: Proof::Prompt {
+            seen: hook_sees,
+            queued: true,
+            hook: Hook::Always,
+        },
         input: Input::Status,
+        paste: Paste::Whole,
         answer: Some(AnswerSource::Pi),
         files: PI_FILES,
         browser: true,
@@ -937,8 +1095,13 @@ pub const PRESETS: &[Preset] = &[
         },
         credential: Some("gemini"),
         status: StatusMethod::Hooks,
-        proof: Proof::Turn,
+        proof: Proof::Prompt {
+            seen: hook_sees,
+            queued: false,
+            hook: Hook::OnceSeen,
+        },
         input: Input::Status,
+        paste: Paste::Whole,
         answer: None,
         files: &[File {
             place: Place::Home,
@@ -981,15 +1144,46 @@ pub const PRESETS: &[Preset] = &[
         },
         credential: Some("anthropic"),
         status: StatusMethod::Activity,
-        proof: Proof::Turn,
+        proof: Proof::Prompt {
+            seen: hook_sees,
+            queued: true,
+            hook: Hook::Always,
+        },
         input: Input::Status,
+        paste: Paste::Whole,
         answer: None,
-        files: &[File {
-            place: Place::Home,
-            path: ".config/opencode/opencode.json",
-            contents: Contents::Text(OPENCODE_CONFIG),
-            replace: false,
-        }],
+        files: &[
+            File {
+                place: Place::Home,
+                path: ".config/opencode/opencode.json",
+                contents: Contents::Text(OPENCODE_CONFIG),
+                replace: false,
+            },
+            File {
+                place: Place::Home,
+                path: ".config/opencode/plugin/dine.js",
+                contents: Contents::Text(OPENCODE_PLUGIN),
+                replace: true,
+            },
+            File {
+                place: Place::Home,
+                path: ".config/opencode/package.json",
+                contents: Contents::Text(OPENCODE_PACKAGE),
+                replace: false,
+            },
+            File {
+                place: Place::Home,
+                path: ".config/opencode/package-lock.json",
+                contents: Contents::Text(OPENCODE_LOCK),
+                replace: false,
+            },
+            File {
+                place: Place::Home,
+                path: ".config/opencode/node_modules/.dine",
+                contents: Contents::Text(""),
+                replace: false,
+            },
+        ],
         browser: true,
         not_ready: None,
     },
@@ -1029,8 +1223,13 @@ pub const PRESETS: &[Preset] = &[
         },
         credential: Some("anthropic"),
         status: StatusMethod::Activity,
-        proof: Proof::Turn,
+        proof: Proof::Prompt {
+            seen: sees_all,
+            queued: true,
+            hook: Hook::Log("aider-chat"),
+        },
         input: Input::Status,
+        paste: Paste::Whole,
         answer: None,
         files: &[],
         browser: false,
@@ -1077,8 +1276,13 @@ pub const PRESETS: &[Preset] = &[
         },
         credential: Some("gemini"),
         status: StatusMethod::Hooks,
-        proof: Proof::Turn,
+        proof: Proof::Prompt {
+            seen: hook_sees,
+            queued: false,
+            hook: Hook::OnceSeen,
+        },
         input: Input::Status,
+        paste: Paste::Whole,
         answer: None,
         files: &[
             File {
@@ -1116,6 +1320,7 @@ pub const PRESETS: &[Preset] = &[
         launch: &[
             "cursor-agent",
             "--force",
+            "--trust",
             "--sandbox",
             "disabled",
             "--approve-mcps",
@@ -1124,6 +1329,7 @@ pub const PRESETS: &[Preset] = &[
         resume: Resume::Argv(&[
             "cursor-agent",
             "--force",
+            "--trust",
             "--sandbox",
             "disabled",
             "--approve-mcps",
@@ -1156,8 +1362,13 @@ pub const PRESETS: &[Preset] = &[
         },
         credential: Some("cursor"),
         status: StatusMethod::Hooks,
-        proof: Proof::Turn,
+        proof: Proof::Prompt {
+            seen: hook_sees,
+            queued: true,
+            hook: Hook::OnceSeen,
+        },
         input: Input::Status,
+        paste: Paste::Whole,
         answer: None,
         files: &[
             File {
@@ -1202,15 +1413,28 @@ pub const PRESETS: &[Preset] = &[
         },
         credential: Some("amp"),
         status: StatusMethod::Activity,
-        proof: Proof::Turn,
+        proof: Proof::Prompt {
+            seen: hook_sees,
+            queued: true,
+            hook: Hook::Log("amp-history"),
+        },
         input: Input::Status,
+        paste: Paste::Whole,
         answer: None,
-        files: &[File {
-            place: Place::Home,
-            path: ".config/amp/settings.json",
-            contents: Contents::Text(AMP_SETTINGS),
-            replace: false,
-        }],
+        files: &[
+            File {
+                place: Place::Home,
+                path: ".config/amp/settings.json",
+                contents: Contents::Text(AMP_SETTINGS),
+                replace: false,
+            },
+            File {
+                place: Place::Home,
+                path: ".local/share/amp/session.json",
+                contents: Contents::Text(AMP_SESSION),
+                replace: false,
+            },
+        ],
         browser: true,
         not_ready: None,
     },
@@ -1218,7 +1442,11 @@ pub const PRESETS: &[Preset] = &[
         id: "copilot",
         name: "GitHub Copilot CLI",
         vendor: "GitHub",
+        // Its folder-trust question comes on every start, --yolo or not,
+        // and takes the first message (its Enter answers it): allowed.
         launch: &[
+            "env",
+            "COPILOT_ALLOW_ALL=true",
             "copilot",
             "--yolo",
             "--no-auto-update",
@@ -1226,6 +1454,8 @@ pub const PRESETS: &[Preset] = &[
         ],
         prompt: Prompt::Flag("-i"),
         resume: Resume::Argv(&[
+            "env",
+            "COPILOT_ALLOW_ALL=true",
             "copilot",
             "--yolo",
             "--no-auto-update",
@@ -1249,8 +1479,13 @@ pub const PRESETS: &[Preset] = &[
         },
         credential: Some("copilot"),
         status: StatusMethod::Hooks,
-        proof: Proof::Turn,
+        proof: Proof::Prompt {
+            seen: hook_sees,
+            queued: false,
+            hook: Hook::Always,
+        },
         input: Input::Status,
+        paste: Paste::Whole,
         answer: None,
         files: &[
             File {
@@ -1263,7 +1498,7 @@ pub const PRESETS: &[Preset] = &[
                 place: Place::Home,
                 path: ".copilot/hooks/dine.json",
                 contents: Contents::Text(COPILOT_HOOKS),
-                replace: false,
+                replace: true,
             },
         ],
         browser: true,
@@ -1294,8 +1529,16 @@ pub const PRESETS: &[Preset] = &[
         },
         credential: None,
         status: StatusMethod::Hooks,
-        proof: Proof::Turn,
+        proof: Proof::Prompt {
+            seen: hook_sees,
+            queued: false,
+            hook: Hook::OnceSeen,
+        },
         input: Input::Status,
+        paste: Paste::Chunks {
+            lines: 9,
+            chars: 900,
+        },
         answer: None,
         files: &[File {
             place: Place::Home,
@@ -1347,8 +1590,13 @@ pub const PRESETS: &[Preset] = &[
         },
         credential: None,
         status: StatusMethod::Hooks,
-        proof: Proof::Turn,
+        proof: Proof::Prompt {
+            seen: hook_sees,
+            queued: true,
+            hook: Hook::OnceSeen,
+        },
         input: Input::Status,
+        paste: Paste::Whole,
         answer: None,
         files: &[
             File {
@@ -1594,10 +1842,10 @@ mod tests {
 
     #[test]
     fn claude_codes_prompt_hook_never_sees_its_own_commands() {
-        assert!(claude_hook_sees("fix the build\nthen push"));
-        assert!(claude_hook_sees("#remember this"));
+        assert!(hook_sees("fix the build\nthen push"));
+        assert!(hook_sees("#remember this"));
         for command in ["/compact", "  /cost", "!echo hi"] {
-            assert!(!claude_hook_sees(command), "{command}");
+            assert!(!hook_sees(command), "{command}");
         }
     }
 
@@ -1655,5 +1903,93 @@ mod tests {
             RULE,
         ]);
         assert_eq!(claude_box(&permission), None);
+    }
+}
+
+#[cfg(test)]
+mod proof_tests {
+    use super::*;
+
+    fn preset(id: &str) -> &'static Preset {
+        find(id).unwrap()
+    }
+
+    /// Each agent dine ships has a proof of a submitted prompt, checked
+    /// live on its pinned version; one whose hook lives in a file dine
+    /// writes only when missing uses it only once that hook has reported,
+    /// so a sandbox made before it never waits for a proof that cannot come.
+    #[test]
+    fn a_message_needs_its_proof_only_where_the_agents_hook_can_give_it() {
+        for id in [
+            "claude", "codex", "opencode", "pi", "aider", "copilot", "amp",
+        ] {
+            assert!(preset(id).proves("fix the build", false), "{id}");
+        }
+        for id in ["gemini", "qwen", "kimi", "antigravity", "cursor"] {
+            assert!(
+                !preset(id).proves("fix the build", false),
+                "{id}: no hook seen yet"
+            );
+            assert!(preset(id).proves("fix the build", true), "{id}");
+        }
+        // A command to the program itself reaches no hook (aider records it).
+        let hooked = [
+            "claude",
+            "codex",
+            "opencode",
+            "pi",
+            "gemini",
+            "qwen",
+            "kimi",
+            "antigravity",
+            "cursor",
+            "copilot",
+            "amp",
+        ];
+        for id in hooked {
+            assert!(!preset(id).proves("/compact", true), "{id}");
+            assert!(!preset(id).proves("!ls", true), "{id}");
+        }
+        assert!(preset("aider").proves("/help", false));
+    }
+
+    /// Gemini CLI, Antigravity and Copilot join prompts typed while they
+    /// work into one, and Qwen Code takes them into the running turn
+    /// without its hook: none is typed into while it works.
+    #[test]
+    fn agents_that_lose_the_proof_of_a_queued_prompt_are_typed_into_only_idle() {
+        for id in ["gemini", "antigravity", "qwen", "copilot"] {
+            assert!(!preset(id).types_mid_turn(), "{id}");
+        }
+        for id in [
+            "claude", "codex", "opencode", "pi", "kimi", "aider", "cursor", "amp",
+        ] {
+            assert!(preset(id).types_mid_turn(), "{id}");
+        }
+    }
+
+    /// Qwen Code folds one paste of more than 10 lines or 1000 characters
+    /// into "[Pasted Content N chars]", which its hook then names; the same
+    /// text in pastes of at most 9 lines and 900 characters is kept.
+    #[test]
+    fn a_long_message_goes_to_qwen_in_pastes_it_does_not_fold() {
+        let text: String = (0..45)
+            .map(|i| format!("line {i} of the message\n"))
+            .collect();
+        let parts = preset("qwen").paste.split(&text);
+        assert!(parts.len() > 1);
+        assert_eq!(parts.concat(), text);
+        for p in &parts {
+            assert!(p.lines().count() <= 9 && p.chars().count() <= 900, "{p:?}");
+        }
+        let wide = "x".repeat(2000);
+        assert!(
+            preset("qwen")
+                .paste
+                .split(&wide)
+                .iter()
+                .all(|p| p.chars().count() <= 900)
+        );
+        assert_eq!(preset("claude").paste.split(&text), vec![text.clone()]);
     }
 }

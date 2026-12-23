@@ -554,9 +554,10 @@ fn serve(mut conn: UnixStream, shared: &Arc<Mutex<Shared>>, master: &File, id: &
 /// Reads the prompts the program records in a file of `kind` from now on
 /// (`prompt_log`), as a prompt hook's reports. One reader per session.
 fn watch_prompt_log(shared: &Arc<Mutex<Shared>>, id: &str, kind: &str) {
-    let Some(path) = std::env::current_dir()
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let Some(mut log) = std::env::current_dir()
         .ok()
-        .and_then(|cwd| crate::prompt_log::path(kind, &cwd))
+        .and_then(|cwd| crate::prompt_log::open(kind, &cwd, home.as_deref()))
     else {
         return;
     };
@@ -564,7 +565,6 @@ fn watch_prompt_log(shared: &Arc<Mutex<Shared>>, id: &str, kind: &str) {
         return;
     }
     let (shared, id) = (shared.clone(), id.to_owned());
-    let mut log = crate::prompt_log::AiderChat::from_now(path);
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(Duration::from_millis(300));

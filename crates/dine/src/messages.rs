@@ -125,6 +125,22 @@ pub fn left_in_box(inbox: &[AgentMessage]) -> Vec<String> {
         .collect()
 }
 
+/// Whether the bottom of an agent's screen shows `text` typed in (its
+/// start, or a paste the agent folded into a placeholder), with its
+/// whitespace, box drawing and control characters left out.
+pub fn shows_typed(screen: &str, text: &str) -> bool {
+    let keep =
+        |c: &char| !c.is_whitespace() && !c.is_control() && !('\u{2500}'..='\u{259f}').contains(c);
+    let lines: Vec<&str> = screen.lines().collect();
+    let bottom: String = lines[lines.len().saturating_sub(12)..]
+        .concat()
+        .chars()
+        .filter(keep)
+        .collect();
+    let start: String = text.chars().filter(keep).take(24).collect();
+    (!start.is_empty() && bottom.contains(&start)) || bottom.contains("[Pasted")
+}
+
 /// Typed in and not taken yet, with tries left (`AgentMessage::proof`).
 fn not_taken(m: &AgentMessage) -> bool {
     m.proof && m.read_ms.is_none() && !m.attempts.is_empty() && m.attempts.len() < MAX_ATTEMPTS
@@ -547,6 +563,21 @@ mod tests {
         typed(&mut v, 0, "a1", 2_000);
         assert_eq!(next(&v, at, true, false, 0, true), Some(2), "its answer");
         assert_eq!(next(&v, at, true, false, 0, false), None, "idle: waits");
+    }
+
+    #[test]
+    fn a_paste_still_in_the_box_shows_at_the_bottom_of_the_screen() {
+        let text = "Line 0: look at the widget module\nLine 1: and check it";
+        let mut screen = vec!["old conversation"; 30];
+        screen.extend(["┃  Line 0: look at the widget", "┃  module", "╹▀▀▀▀▀▀"]);
+        assert!(shows_typed(&screen.join("\n"), text));
+        let folded = "\n".repeat(20) + "  [Pasted text #1 +45 lines]\n  ? for shortcuts";
+        assert!(shows_typed(&folded, text));
+        let empty = "\n".repeat(20) + "› Ask Codex to do anything\n  gpt-5 default";
+        assert!(!shows_typed(&empty, text));
+        // Only its bottom: the conversation above may hold it from before.
+        let above = format!("❯ {text}\n{}› Ask Codex to do anything", "\n".repeat(20));
+        assert!(!shows_typed(&above, text));
     }
 
     /// A message not yet taken is work left: its sandbox is not paused,

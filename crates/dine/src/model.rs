@@ -228,6 +228,9 @@ pub struct Agent {
     /// its session. Until then, a start launches it with its prompt.
     #[serde(default = "yes")]
     pub launched: bool,
+    /// Its prompt hook reported a prompt (`presets::Hook::OnceSeen`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prompt_hook_seen: bool,
     /// When its program last crashed, in Unix milliseconds, for the
     /// automatic restarts' limit. Cleared by `Recover`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
