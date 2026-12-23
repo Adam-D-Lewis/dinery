@@ -833,11 +833,26 @@ async fn dined_shows_a_change_only_once_it_is_saved() {
 fn full_pipe(path: &std::path::Path) -> std::fs::File {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    let ok = std::process::Command::new("mkfifo")
-        .arg(path)
-        .status()
-        .unwrap();
-    assert!(ok.success());
+    // Made once no save is under way: one in flight holds that path until
+    // it renames it into place, a moment later. Before, the test failed if
+    // a save happened to be under way ("mkfifo: File exists").
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match rustix::fs::mknodat(
+            rustix::fs::CWD,
+            path,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+            0,
+        ) {
+            Ok(()) => break,
+            Err(rustix::io::Errno::EXIST) => {
+                assert!(Instant::now() < deadline, "a save never ended");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
     // Read and write: opening it waits for no other end.
     let mut f = std::fs::OpenOptions::new()
         .read(true)
