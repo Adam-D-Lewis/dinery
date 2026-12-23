@@ -53,9 +53,6 @@ mod other {
     pub fn landlock_abi() -> Option<u32> {
         None
     }
-    pub async fn spawn(mut cmd: tokio::process::Command) -> std::io::Result<tokio::process::Child> {
-        cmd.spawn()
-    }
     pub fn private_files<T: Send>(f: impl FnOnce() -> T + Send) -> std::io::Result<T> {
         Ok(f())
     }
@@ -670,43 +667,6 @@ mod linux {
         })
     }
 
-    /// Starts `cmd` (made with `Confinement::apply`) from one thread that
-    /// lives as long as dined: the death signal a child asks for fires
-    /// when the thread that forked it ends, which must be dined's end, not
-    /// a runtime thread's.
-    pub async fn spawn(mut cmd: tokio::process::Command) -> std::io::Result<tokio::process::Child> {
-        type Job = (
-            tokio::process::Command,
-            tokio::runtime::Handle,
-            tokio::sync::oneshot::Sender<std::io::Result<tokio::process::Child>>,
-        );
-        static SPAWNER: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Sender<Job>>> =
-            std::sync::OnceLock::new();
-        let tx = SPAWNER.get_or_init(|| {
-            let (tx, rx) = std::sync::mpsc::channel::<Job>();
-            std::thread::Builder::new()
-                .name("dine-plugin-spawner".into())
-                .spawn(move || {
-                    while let Ok((mut cmd, handle, reply)) = rx.recv() {
-                        let _in = handle.enter();
-                        let _ = reply.send(cmd.spawn());
-                    }
-                })
-                .expect("a thread");
-            std::sync::Mutex::new(tx)
-        });
-        let (reply, answer) = tokio::sync::oneshot::channel();
-        let handle = tokio::runtime::Handle::current();
-        cmd.kill_on_drop(true);
-        tx.lock()
-            .unwrap()
-            .send((cmd, handle, reply))
-            .map_err(|_| std::io::Error::other("the plug-in spawner stopped"))?;
-        answer
-            .await
-            .map_err(|_| std::io::Error::other("the plug-in spawner stopped"))?
-    }
-
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -910,7 +870,7 @@ print("data", resource.getrlimit(resource.RLIMIT_DATA)[0] <= 2 << 30)
                         .unwrap()
                         .apply(&mut cmd, Vec::new())
                         .unwrap();
-                    spawn(cmd).await.unwrap()
+                    crate::tied::spawn(cmd).await.unwrap()
                 })
             })
             .join()

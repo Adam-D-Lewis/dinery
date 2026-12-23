@@ -863,3 +863,46 @@ fn opened_by(pid: u32, path: &std::path::Path) -> bool {
         .flatten()
         .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|p| p == path))
 }
+
+/// A command dined was starting in a sandbox when it died never boots
+/// that sandbox's VM once it went down: msb boots a stopped VM to run a
+/// command in it, and dined's children outlive it (its unit has
+/// `KillMode=process`). The stand-in msb holds the commands before its
+/// own look at the VM, even with dined gone; dined is killed, the VM goes
+/// down, and they go on. Before, they booted it, outside its unit and
+/// past admission, and the restarted dined took it for one that ran on.
+#[tokio::test]
+async fn a_command_started_as_dined_died_never_boots_the_vm_after_it_went_down() {
+    let (mut w, id) = up(Vec::new()).await;
+    let hold = w.msb.join("hold-exec");
+    let held = w.msb.join("held-exec");
+    std::fs::write(&hold, "").unwrap();
+    until("no command held", &w, || {
+        std::fs::read_dir(&held).is_ok_and(|mut d| d.next().is_some())
+    })
+    .await;
+    let status = vm(&w, &id).join("status");
+    w.d.crash_and_restart_after(|_| {
+        std::fs::write(&status, "stopped").unwrap();
+        std::fs::remove_file(&hold).unwrap();
+        // Each command that was held has ended, one way or another.
+        for f in std::fs::read_dir(&held).unwrap().flatten() {
+            let pid = f.file_name().to_string_lossy().into_owned();
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+                s.rsplit(')')
+                    .next()
+                    .is_some_and(|r| !r.trim_start().starts_with('Z'))
+            }) {
+                assert!(Instant::now() < deadline, "command {pid} never ended");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    });
+    let boots: Vec<String> = w
+        .events()
+        .into_iter()
+        .filter(|e| e.starts_with("exec-boot"))
+        .collect();
+    assert!(boots.is_empty(), "booted by a command: {boots:?}");
+}

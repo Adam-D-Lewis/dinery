@@ -345,6 +345,13 @@ exec)
 		echo "sandbox $name not found" >&2
 		exit 1
 	}
+	# $FAKE_MSB/hold-exec: the command waits here, before msb's own look
+	# at the VM, and goes on even when dined is gone, as a msb exec that
+	# was starting when dined died. Each waiting one's pid is in held-exec/.
+	if [ -e "$D/hold-exec" ]; then
+		mkdir -p "$D/held-exec" && : >"$D/held-exec/$$"
+		while [ -e "$D/hold-exec" ]; do sleep 0.05; done
+	fi
 	# As msb 0.7.15: exec on a stopped sandbox boots it first, resolving
 	# every saved secret from msb's environment.
 	if [ "$(cat "$vm/status" 2>/dev/null)" != running ]; then

@@ -114,6 +114,7 @@ pub mod state;
 pub mod state_version;
 pub mod store;
 pub mod stuck;
+pub mod tied;
 pub mod token_providers;
 pub mod transcripts;
 #[cfg(target_os = "linux")]
