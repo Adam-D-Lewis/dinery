@@ -631,6 +631,15 @@ impl Daemon {
         def: Option<dine_proto::agents::AgentDef>,
         github: crate::github_limit::Swap,
     ) -> anyhow::Result<Response> {
+        // The control plane sends a person's run once its own list has
+        // them: one this machine's list does not have yet (just started,
+        // or the person just added) takes the control plane's first.
+        if let Some(email) = run.started_by.as_deref().or(s.owner.as_deref())
+            && email != dine_proto::notify::OWNER
+            && self.listed_person(email).is_err()
+        {
+            self.pull_cp_people().await;
+        }
         let step = match (&s.target.agent_def, def) {
             (Some(_), Some(def)) => self.boot_def_here(&run, &s, &def).await,
             (Some(id), None) => anyhow::bail!("the custom agent {id} was deleted"),

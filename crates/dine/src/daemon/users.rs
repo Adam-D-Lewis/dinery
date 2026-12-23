@@ -134,20 +134,29 @@ impl Daemon {
         let here = self.listed_person(email);
         let newer = theirs.is_some_and(|h| h.newer_than(&self.profile_head()));
         let stale = newer || !self.profile_from_cp();
-        if here.is_ok() || !stale || self.is_control_plane() || self.profile_unreadable() {
-            return here;
-        }
-        let Some(cp) = self.control_plane() else {
-            return here;
-        };
-        // Briefly: a control plane out of reach must not hold every
-        // request; the person is then refused as before, to try again.
-        let pulled = tokio::time::timeout(ASK_CP, self.pull_profile(&cp)).await;
-        if let Err(e) = pulled.map_err(anyhow::Error::from).and_then(|r| r) {
-            tracing::warn!("asking the control plane for the fleet's list of people: {e:#}");
+        if here.is_ok() || !stale || !self.pull_cp_people().await {
             return here;
         }
         self.listed_person(email)
+    }
+
+    /// On a worker: takes the control plane's list of people now. Briefly:
+    /// a control plane out of reach must not hold every request; whoever
+    /// is not on this machine's list is then refused as before, to try
+    /// again. Whether it was taken.
+    pub(super) async fn pull_cp_people(self: &Arc<Self>) -> bool {
+        if self.is_control_plane() || self.profile_unreadable() {
+            return false;
+        }
+        let Some(cp) = self.control_plane() else {
+            return false;
+        };
+        let pulled = tokio::time::timeout(ASK_CP, self.pull_profile(&cp)).await;
+        if let Err(e) = pulled.map_err(anyhow::Error::from).and_then(|r| r) {
+            tracing::warn!("asking the control plane for the fleet's list of people: {e:#}");
+            return false;
+        }
+        true
     }
 
     /// The sandboxes `p` may see: a signed-in person's own (see
