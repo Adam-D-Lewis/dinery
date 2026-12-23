@@ -40,6 +40,14 @@ runs:
         CARGO_PROFILE_DEV_DEBUG: "0"
       run: |
         set -euo pipefail
+        # dine embeds web/dist (crates/dine/build.rs); the bundle job's is
+        # not ready this early, so the tests get the page the bundle is
+        # built from. Without one, the app's tests (tests/app.rs) skipped.
+        # Every group makes the same one, so they still build alike.
+        if [ ! -e web/dist/index.html ]; then
+          mkdir -p web/dist
+          cp web/public/index.html web/dist/index.html
+        fi
         # The test binaries, packed for the shards (scripts/ci/test-pack.sh).
         # shellcheck disable=SC2086
         scripts/ci/test-pack.sh "$GROUP" $PKGS

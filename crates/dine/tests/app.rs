@@ -2,8 +2,7 @@ use dine::app::asset;
 
 #[test]
 fn serves_index_for_the_root_and_nothing_outside_the_bundle() {
-    if asset("/").is_none() {
-        eprintln!("built without web/dist; nothing to check");
+    if !bundled() {
         return;
     }
     assert_eq!(asset("/"), asset("/index.html"));
@@ -36,8 +35,7 @@ fn serves_index_for_the_root_and_nothing_outside_the_bundle() {
 #[tokio::test]
 async fn serves_the_app_over_http_with_security_headers() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    if asset("/").is_none() || !loopback_works().await {
-        eprintln!("skipped: no web/dist, or this host intercepts loopback TCP");
+    if !bundled() || !loopback_works().await {
         return;
     }
     tokio::spawn(dine::app::serve(17433, None, Default::default()));
@@ -47,7 +45,8 @@ async fn serves_the_app_over_http_with_security_headers() {
             Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
         }
     };
-    conn.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+    // An address the app answers: it refuses other names (DNS rebinding).
+    conn.write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1:17433\r\n\r\n")
         .await
         .unwrap();
     let mut out = String::new();
@@ -66,8 +65,7 @@ async fn serves_the_app_over_http_with_security_headers() {
 #[tokio::test]
 async fn config_names_the_preview_origin_it_was_given() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    if asset("/").is_none() || !loopback_works().await {
-        eprintln!("skipped: no web/dist, or this host intercepts loopback TCP");
+    if !bundled() || !loopback_works().await {
         return;
     }
     let mut fleet = dine::app::FleetConfig::new();
@@ -86,7 +84,7 @@ async fn config_names_the_preview_origin_it_was_given() {
             Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
         }
     };
-    conn.write_all(b"GET /config.json HTTP/1.1\r\nHost: x\r\n\r\n")
+    conn.write_all(b"GET /config.json HTTP/1.1\r\nHost: 127.0.0.1:17533\r\n\r\n")
         .await
         .unwrap();
     let mut out = String::new();
@@ -98,8 +96,38 @@ async fn config_names_the_preview_origin_it_was_given() {
     );
 }
 
-/// Some sandboxed hosts complete loopback connects without delivering them.
+/// Whether this build carries the web app (web/dist, crates/dine/build.rs).
+/// A build without it skips the app's tests, except on CI, whose test
+/// builds carry a stand-in (.github/actions/test-build): there a missing
+/// bundle fails them. Before, CI built none and every test here that
+/// needs it passed by skipping.
+fn bundled() -> bool {
+    if asset("/").is_some() {
+        return true;
+    }
+    assert!(
+        std::env::var_os("CI").is_none(),
+        "this CI test build carries no web/dist: the app's tests would be skipped"
+    );
+    eprintln!("skipped: built without web/dist");
+    false
+}
+
+/// Some sandboxed hosts complete loopback connects without delivering
+/// them; CI's runner is not one.
 async fn loopback_works() -> bool {
+    let works = loopback_answers().await;
+    assert!(
+        works || std::env::var_os("CI").is_none(),
+        "loopback TCP does not work on this CI runner: the app's tests would be skipped"
+    );
+    if !works {
+        eprintln!("skipped: this host intercepts loopback TCP");
+    }
+    works
+}
+
+async fn loopback_answers() -> bool {
     let Ok(l) = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await else {
         return false;
     };
