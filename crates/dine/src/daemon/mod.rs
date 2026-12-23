@@ -10,6 +10,7 @@
 mod access;
 pub mod activity;
 mod agents;
+mod approvals;
 mod artifacts;
 mod avatar;
 mod aws_connect;
@@ -248,6 +249,7 @@ pub struct Daemon {
     captures: transcripts::Captures,
     /// Phone calls agents asked for here (`crate::calls`).
     calls: crate::calls::Store,
+    approvals: crate::approvals::Store,
     /// Orchestrator chats kept here (`daemon::orchestrator`).
     chats: orchestrator::Chats,
     /// Each sandbox's last failure, in full (`fail`).
@@ -535,6 +537,7 @@ pub async fn run(
         artifacts: crate::artifacts::Store::new(paths.data.join("artifacts")),
         captures: Default::default(),
         calls: crate::calls::Store::new(paths.data.join("calls")),
+        approvals: crate::approvals::Store::new(paths.data.join("approvals")),
         chats: orchestrator::Chats::new(paths.data.join("chat")),
         failures: crate::failure::Logs::new(paths.data.join("failures")),
         unadmitted: Mutex::default(),
@@ -787,6 +790,7 @@ pub async fn run(
     tokio::spawn(d.clone().disk_loop());
     tokio::spawn(d.clone().artifact_sweep_loop());
     d.resume_calls();
+    d.resume_approvals();
     tokio::spawn(net::accept_loop(d.clone(), endpoint));
     tokio::spawn(d.clone().sync_loop());
     tokio::spawn(d.clone().device_use_loop());
@@ -2149,6 +2153,8 @@ impl Daemon {
             Request::ChatDecide { id, approve } => self.chat_decide(p, id, approve)?,
             Request::ChatOutcome { id, ok, text } => self.chat_outcome(p, id, ok, &text)?,
             Request::CallList => self.call_list(p),
+            Request::ApprovalList => self.approval_list(p),
+            Request::ApprovalDecide { id, approve } => self.approval_decide(&id, approve, p)?,
             Request::CallDecide { id, approve } => self.call_decide(&id, approve, p)?,
             Request::CallHangUp { id } => self.call_hang_up(&id, p).await?,
             Request::CallLimitsSet { limits } => self.call_limits_set(limits)?,
@@ -2348,7 +2354,18 @@ impl Daemon {
         workspace: &WorkspaceId,
         change: dine_proto::PolicyChange,
     ) -> anyhow::Result<Response> {
-        if let dine_proto::PolicyChange::Grant { credential } = &change {
+        if let dine_proto::PolicyChange::GrantAsk { .. } = &change
+            && !self.is_control_plane()
+        {
+            // The action is done where the sandbox runs, with a credential
+            // only the control plane holds.
+            anyhow::bail!(
+                "a credential is granted with approval only to sandboxes on the fleet's control plane, for now"
+            );
+        }
+        if let dine_proto::PolicyChange::Grant { credential }
+        | dine_proto::PolicyChange::GrantAsk { credential } = &change
+        {
             let scope = self.scope_of(p);
             if !scope.sees(credential) {
                 anyhow::bail!("no credential named {credential}");
@@ -2357,6 +2374,9 @@ impl Daemon {
             let w = self.require(workspace)?;
             self.may_lend(w.owner(), credential, &scope.shown(credential))
                 .map_err(anyhow::Error::msg)?;
+            if matches!(change, dine_proto::PolicyChange::GrantAsk { .. }) {
+                self.may_grant_ask(&w, credential)?;
+            }
         }
         // On a worker, a new grant comes with its asker's proof.
         if matches!(change, dine_proto::PolicyChange::Grant { .. }) && !self.is_control_plane() {

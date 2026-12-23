@@ -1,5 +1,6 @@
 mod cli_agents;
 mod cli_api;
+mod cli_approvals;
 mod cli_audit;
 mod cli_azure;
 mod cli_browser;
@@ -507,6 +508,12 @@ enum Cmd {
     Voice {
         #[command(subcommand)]
         cmd: cli_voice::VoiceCmd,
+    },
+    /// What agents asked to do with a credential granted with approval
+    /// (dine cred grant --ask): list them, show one, approve or decline it.
+    Approvals {
+        #[command(subcommand)]
+        cmd: Option<cli_approvals::ApprovalsCmd>,
     },
     /// The mail server notification emails go through.
     Mail {
@@ -1823,6 +1830,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Cmd::CredPlugin { cmd } => cli_cred_plugin::run(&paths, cmd).await?,
         Cmd::Db { cmd } => cli_db::run(&paths, cmd).await?,
         Cmd::Connect { cmd } => cli_connect::run(&paths, cmd).await?,
+        Cmd::Approvals { cmd } => cli_approvals::run(&paths, cmd).await?,
         Cmd::Mail { cmd } => cli_mail::run(&paths, cmd).await?,
         Cmd::Voice { cmd } => cli_voice::run(&paths, cmd).await?,
         Cmd::Project { cmd } => cli_policy::project(&paths, cmd).await?,

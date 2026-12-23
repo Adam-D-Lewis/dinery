@@ -39,6 +39,11 @@ pub const USAGE: &str = "dine inside a sandbox: delegate work to agents in new s
                              places for them; waits for it and prints the
                              outcome, the transcript and the recording link
   dine call show ID | dine call list
+  dine mail send --to ADDRESS [--to ...] [--cc ADDRESS]... --subject S [--cred NAME] [--no-wait] \"body\"
+                             ask your owner to approve one email (plain text; a
+                             body of - is read from stdin), sent as their account
+                             with a credential granted with approval; waits
+  dine mail show ID          how an email asked for stands
 
 Only your owner's orchestrator (docs/design/orchestrator.md):
   dine ls [--json]           every sandbox of your owner, on every machine
@@ -51,7 +56,7 @@ Only your owner's orchestrator (docs/design/orchestrator.md):
   dine pause|stop|start SANDBOX, dine kill|interrupt AGENT
 
 new, ls, show, wait, send and agent work only where the sandbox's owner turned on
-\"Allow agents to start other agents\"; notify, artifact and call work everywhere.
+\"Allow agents to start other agents\"; notify, artifact, call and mail work everywhere.
 REPO is an https:// git URL. --agent takes a preset id (claude, codex, ...)
 or a command line. Children get those of the machine's default credentials
 this sandbox holds too, and this sandbox's network. They cannot be removed from here: the owner
@@ -245,6 +250,7 @@ fn run(args: &[&str]) -> Result<ExitCode, String> {
         },
         "artifact" => artifact(a),
         "call" => call(a),
+        "mail" => mail(a),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             Ok(ExitCode::SUCCESS)
@@ -352,7 +358,7 @@ impl Args {
                 }
                 "--agent" | "-a" | "--machine" | "--lines" | "--timeout" | "--title" | "--to"
                 | "--business" | "--for" | "--source" | "--why" | "--cred" | "--remove"
-                | "--grant" | "--answer" | "--send" | "--model" => {
+                | "--grant" | "--answer" | "--send" | "--model" | "--cc" | "--subject" => {
                     let v = it.next().ok_or_else(|| format!("{a} needs a value"))?;
                     let name = if *a == "-a" { "--agent" } else { a };
                     flags.push((name.to_owned(), v.to_string()));
@@ -826,6 +832,100 @@ fn call(mut a: Args) -> Result<ExitCode, String> {
                 _ => ExitCode::FAILURE,
             });
         }
+    }
+}
+
+const MAIL_USAGE: &str = "usage: dine mail send --to ADDRESS [--to ...] [--cc ADDRESS]... --subject S [--cred NAME] [--no-wait] \"body\" (- reads it from stdin)\n       dine mail show ID";
+
+/// `dine mail`: asks the owner to approve one email, which dined sends
+/// once they do; then waits for how it went.
+fn mail(mut a: Args) -> Result<ExitCode, String> {
+    use dine_proto::approvals::{Mail, State};
+    match a.rest.first().map(String::as_str) {
+        Some("show") if a.rest.len() == 2 => {
+            let x = get_approval(&a.rest[1])?;
+            print_approval(&x);
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some("send") if a.rest.len() == 2 => {}
+        _ => return Err(MAIL_USAGE.into()),
+    }
+    let to = a.take_all("--to");
+    let cc = a.take_all("--cc");
+    let (false, Some(subject)) = (to.is_empty(), a.take("--subject")?) else {
+        return Err(MAIL_USAGE.into());
+    };
+    // Line feeds only: a carriage return is refused, as it can hide text.
+    let body = match a.rest[1].as_str() {
+        "-" => read_stdin()?,
+        b => b.to_owned(),
+    }
+    .replace("\r\n", "\n");
+    let req = SandboxRequest::MailSend {
+        mail: Mail {
+            to,
+            cc,
+            subject,
+            body,
+        },
+        credential: a.take("--cred")?,
+        from: std::env::var("DINE_SESSION").ok(),
+    };
+    let (x, url) = match ask(&req)? {
+        Response::ApprovalAsked { approval, url } => (approval, url),
+        other => return unexpected(other),
+    };
+    println!(
+        "Asked your user to approve this email from {}. Nothing is sent until they approve it at {url}",
+        x.account
+    );
+    println!("approval id: {}", x.id);
+    if a.switch("--no-wait") {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let every = std::env::var("DINE_CALL_POLL_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map_or(Duration::from_secs(3), Duration::from_millis);
+    let mut state = x.state;
+    println!("status: {}", state.word());
+    loop {
+        std::thread::sleep(every);
+        let now = get_approval(&x.id)?;
+        if now.state != state {
+            state = now.state;
+            println!("status: {}", state.word());
+        }
+        if now.state.is_final() {
+            print_approval(&now);
+            return Ok(match now.state {
+                State::Done => ExitCode::SUCCESS,
+                _ => ExitCode::FAILURE,
+            });
+        }
+    }
+}
+
+fn get_approval(id: &str) -> Result<dine_proto::approvals::Approval, String> {
+    match ask(&SandboxRequest::ApprovalGet { id: id.to_owned() })? {
+        Response::Approval { approval } => Ok(approval),
+        other => Err(format!("unexpected answer from dined: {other:?}")),
+    }
+}
+
+fn print_approval(x: &dine_proto::approvals::Approval) {
+    let dine_proto::approvals::Action::MailSend(m) = &x.action;
+    println!("email {} from {}: {}", x.id, x.account, x.state.word());
+    println!("to: {}", m.to.join(", "));
+    if !m.cc.is_empty() {
+        println!("cc: {}", m.cc.join(", "));
+    }
+    println!("subject: {}", m.subject);
+    if let Some(r) = &x.result {
+        println!("sent: message {r}");
+    }
+    if let Some(e) = &x.error {
+        println!("not sent: {e}");
     }
 }
 

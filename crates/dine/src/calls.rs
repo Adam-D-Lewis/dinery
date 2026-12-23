@@ -259,15 +259,16 @@ impl Store {
     }
 }
 
-/// Who answers, as the call records it: a person, or the owner at the
-/// machine or one of the fleet's devices. Nothing else answers for a person.
-fn decider(p: &Principal) -> Result<String, String> {
+/// Who answers, as a call or an approval (`crate::approvals`) records it: a
+/// person, or the owner at the machine or one of the fleet's devices.
+/// Nothing else answers for a person.
+pub(crate) fn decider(p: &Principal) -> Result<String, String> {
     match p {
         Principal::User { email, .. } => Ok(email.clone()),
         Principal::Owner | Principal::Client(_) | Principal::LanOpen => {
             Ok(dine_proto::notify::OWNER.into())
         }
-        _ => Err("only the call's owner approves or declines it".into()),
+        _ => Err("only the sandbox's owner approves or declines it".into()),
     }
 }
 
@@ -324,7 +325,7 @@ fn missing() -> String {
 }
 
 /// Ids are this machine's own: 16 lowercase hex characters, never a path.
-fn valid_id(id: &str) -> bool {
+pub(crate) fn valid_id(id: &str) -> bool {
     id.len() == 16 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 

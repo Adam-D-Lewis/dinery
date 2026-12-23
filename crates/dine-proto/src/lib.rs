@@ -2,6 +2,7 @@
 
 pub mod activity;
 pub mod agents;
+pub mod approvals;
 pub mod artifacts;
 pub mod audit;
 pub mod bare;
@@ -827,6 +828,11 @@ pub struct Policy {
     /// size at all where sandboxes use the machine's disk (gVisor).
     #[serde(default)]
     pub disk_mib: Option<u32>,
+    /// Credentials granted with approval: the sandbox gets nothing of them,
+    /// not even a placeholder; its agents ask the owner for each use, which
+    /// dined then makes (`dine mail send`, docs/approvals.md).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ask: Vec<String>,
 }
 
 impl Default for Policy {
@@ -838,6 +844,7 @@ impl Default for Policy {
             cpus: 2,
             memory_mib: 1024,
             disk_mib: None,
+            ask: vec![],
         }
     }
 }
@@ -888,6 +895,12 @@ pub enum PolicyChange {
     Grant {
         credential: String,
     },
+    /// Grants `credential` with approval: the sandbox gets nothing of it,
+    /// and its agents ask the owner for each use (`Policy::ask`).
+    GrantAsk {
+        credential: String,
+    },
+    /// Takes `credential` away, granted either way.
     Revoke {
         credential: String,
     },
@@ -2264,6 +2277,15 @@ pub enum Request {
     /// The phone calls agents asked for on this machine that the asker
     /// may see, newest first, and the calling settings. Replies `Calls`.
     CallList,
+    /// The actions agents asked the owner to approve on this machine that
+    /// the asker may see, newest first. Replies `Approvals`.
+    ApprovalList,
+    /// The owner's answer to an action waiting for approval: only an
+    /// approval does it. Replies `Approval`.
+    ApprovalDecide {
+        id: String,
+        approve: bool,
+    },
     /// The owner's answer to a call waiting for approval: only an
     /// approval dials it. Replies `Call`.
     CallDecide {
@@ -3487,6 +3509,20 @@ pub enum Response {
     /// One call.
     Call {
         call: calls::Call,
+    },
+    /// Actions waiting for, or given, the owner's approval, newest first
+    /// (`Request::ApprovalList`).
+    Approvals {
+        approvals: Vec<approvals::Approval>,
+    },
+    /// One action asked for with approval.
+    Approval {
+        approval: approvals::Approval,
+    },
+    /// An action an agent asked for, waiting for approval at `url`.
+    ApprovalAsked {
+        approval: approvals::Approval,
+        url: String,
     },
     /// The orchestrator chat since a revision (`ChatGet`).
     Chat {

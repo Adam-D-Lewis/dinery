@@ -358,6 +358,13 @@ fn yes() -> bool {
 }
 
 impl Workspace {
+    /// Whether credential `name` is granted to it, either way: with a
+    /// placeholder or with approval (`Policy::ask`).
+    pub fn holds(&self, name: &str) -> bool {
+        self.policy.credentials.iter().any(|c| c == name)
+            || self.policy.ask.iter().any(|c| c == name)
+    }
+
     /// Whether its agents may start, list, read and prompt agents with
     /// `dine`: only when its owner allowed it, and never in a custom
     /// agent's sandbox whose definition forbids it.

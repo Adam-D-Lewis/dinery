@@ -183,7 +183,8 @@ Every credential is stored once on the fleet's control plane. A sandbox gets onl
 | `dine cred ls` | List stored credentials: names, variables and hosts, never values. |
 | `dine cred rm NAME` | Delete a stored credential. |
 | `dine cred default NAME on\|off` | Whether new agents get it when none are chosen (`dine new` without `--cred`, schedules, agents started from inside a sandbox). |
-| `dine cred grant WS NAME` | Give a running sandbox a placeholder for it. Restarts the sandbox. |
+| `dine cred grant WS NAME` | Give a running sandbox a placeholder for it. Restarts the sandbox. `--ask` grants it with approval instead: the sandbox gets nothing of it, its agents ask you before each use (`dine mail send`), and nothing restarts. [approvals.md](../approvals.md) |
+| `dine approvals` | What agents asked to do with a credential granted with approval. `show ID` shows one in full; `approve ID` does it, as shown; `decline ID`. |
 | `dine cred revoke WS NAME` | Take it away from a sandbox. Restarts the sandbox. |
 | `dine cred tag NAME [TAG...]` | Replace its tags (lowercase words of letters, digits, `-` and `_`). No tags clears them. |
 | `dine cred rename NAME NEW` | A name of your own, shown instead of its id. `""` clears it. |
@@ -212,6 +213,7 @@ dine cred add github < token.txt
 | `dine connect azure` | Connect an Azure account in one Microsoft sign-in, with no client secret. `--tenant`, `--app`, `--subscription`, `--resource-group`, `--role`, `--resource` (repeat), `--label`, `--tag`, `--yes`, `--remove NAME`. |
 | `dine connect azure-app add CLIENT_ID --redirect-uri URL` | Set the fleet's Entra app that Connect Azure goes through. `--label`, `--cert-out FILE` (default `dine-azure.pem`). Also `azure-app ls` and `azure-app rm ID`. |
 | `dine connect aws-template URL` | Where dinery's CloudFormation template for Connect AWS is hosted in S3. |
+| `dine connect github limit NAME` | Set what a GitHub App connection's tokens reach: `--repo OWNER/NAME` (repeat; none: every repository the app is installed on), `--workflows` (may change workflow files), `--as NAME` (a second connection with these limits instead). [connectors.md](../connectors.md#github) |
 
 [connectors.md](../connectors.md) explains each.
 

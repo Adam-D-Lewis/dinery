@@ -1819,6 +1819,33 @@ impl Daemon {
         if policy == w.policy {
             return Ok(Response::Ok);
         }
+        // Granted with approval: nothing of it is in the VM, so nothing
+        // restarts for it.
+        let in_vm = |p: &dine_proto::Policy| dine_proto::Policy {
+            ask: Vec::new(),
+            ..p.clone()
+        };
+        if in_vm(&policy) == in_vm(&w.policy) {
+            let record = match change {
+                PolicyChange::GrantAsk { credential } => {
+                    Some((credential.clone(), self.grant_record(who, None, credential)))
+                }
+                _ => None,
+            };
+            self.update(id, |w| {
+                w.policy.ask = policy.ask.clone();
+                match (change, record) {
+                    (_, Some((c, r))) => {
+                        w.granted.insert(c, r);
+                    }
+                    (PolicyChange::Revoke { credential }, None) => {
+                        w.granted.remove(credential);
+                    }
+                    _ => {}
+                }
+            });
+            return Ok(Response::Ok);
+        }
         let stopped = w.state == SandboxState::Stopped;
         let record = match change {
             PolicyChange::Grant { credential } => Some(self.grant_record(who, None, credential)),
