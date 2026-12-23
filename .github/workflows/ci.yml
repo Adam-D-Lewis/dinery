@@ -236,29 +236,33 @@ jobs:
           deps-key: ${{ steps.cache.outputs.deps-key }}
           ws-key: ${{ steps.cache.outputs.ws-key }}
 
-  # dine compiles for Apple-silicon Macs. Nothing else in ci builds it for macOS, and
-  # Linux-only code once reached a release that way (v0.2.0's Mac build failed on
+  # dine compiles for Macs, Apple silicon and Intel. Nothing else in ci builds it for macOS,
+  # and Linux-only code once reached a release that way (v0.2.0's Mac build failed on
   # rustix socket flags macOS lacks). A check, not a build: third-party crates come
   # from the cache (cargo-deps), dine itself is checked every run.
   macos-check:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
-    runs-on: macos-15
-    # The limit also counts the wait for a free macOS runner: on 2026-12-11 two attempts were
-    # cancelled at 15 minutes without ever getting one, while the check itself takes 60 to 100 s.
-    # A wider limit lets a busy queue delay the run instead of failing it; still a hang guard.
-    timeout-minutes: 45
+    # Intel, not the arm64 macos-15: on 2026-12-23 GitHub cancelled 17 of 24 main runs'
+    # macos-15 jobs after 15 minutes without a runner ("not acquired by Runner of type
+    # hosted"; arm64 capacity constraints). Xcode's toolchain compiles C for either
+    # architecture, so this runner checks the aarch64-apple-darwin target as well as its own.
+    runs-on: macos-26-intel
+    # A cold cache compiles every third-party crate for both targets.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/rustup-macos
+        with:
+          targets: aarch64-apple-darwin
       - id: deps
         uses: ./.github/actions/cargo-deps
         with:
           name: macos-check
       - name: Check
-        run: cargo check --locked -p dine
+        run: cargo check --locked -p dine --target aarch64-apple-darwin --target x86_64-apple-darwin
       - if: ${{ !cancelled() }}
         uses: ./.github/actions/cargo-deps
         with:
