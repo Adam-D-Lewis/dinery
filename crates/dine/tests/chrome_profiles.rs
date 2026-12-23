@@ -247,6 +247,41 @@ async fn uses(w: &World) -> Vec<dine_proto::browser::ProfileUse> {
     }
 }
 
+/// A stop hands each profile back before the sandbox shows stopped, and
+/// the profile is not held again for it meanwhile. For its first minute
+/// dined holds again the profiles of running sandboxes it holds none of
+/// (for Chromes that ran on through a restart, every 2 s); it took a
+/// stopping sandbox for one, and recorded uses of its profiles that never
+/// ended. Here msb's stop is held past two of those passes.
+#[tokio::test]
+async fn a_stopping_sandboxs_profile_is_handed_back_and_not_held_again() {
+    let (w, _) = world_with_proxies(1);
+    let dir = chrome_dir(&[("github.com", false)]);
+    import(&w, "Work", archive_of(&dir, &["Default"])).await;
+    let id = with_profile(&w, "Work");
+    w.wait_running(&id).await;
+    w.hold("stop");
+    let stopping = stop(&w, &id);
+    tokio::pin!(stopping);
+    let held = async {
+        while !w.msb.join("stop-started").exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        // Two passes of the loop.
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    };
+    tokio::select! {
+        () = &mut stopping => panic!("stopped while held"),
+        () = held => {}
+    }
+    w.release("stop");
+    stopping.await;
+    let u = uses(&w).await;
+    assert_eq!(u.len(), 1, "{u:?}");
+    assert!(u[0].ended_ms.is_some(), "{u:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[tokio::test]
 async fn an_agent_given_a_profile_starts_chrome_with_it_and_its_changes_are_saved_back_at_stop() {
     let (mut w, ports) = world_with_proxies(1);

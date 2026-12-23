@@ -629,6 +629,19 @@ impl Daemon {
                 return;
             }
             for w in &missing {
+                // Under its lock, asked again: a stop, pause or creation
+                // holds it, and a stop hands the profiles back before the
+                // sandbox shows stopped. Before, a stopping sandbox was
+                // taken for an adopted one and its profiles held again,
+                // with uses that never ended. One that is busy is tried
+                // on the next pass.
+                let lock = self.lock_for(&w.id);
+                let Ok(_held) = lock.try_lock() else { continue };
+                let still = self.running(&w.id).is_ok()
+                    && !self.chrome_held.lock().unwrap().contains_key(&w.id);
+                if !still {
+                    continue;
+                }
                 match self.chrome_rehold(w).await {
                     Ok(()) => self.ensure_services(&w.id),
                     Err(e) => tracing::debug!("holding the Chrome profiles of {}: {e:#}", w.id),
