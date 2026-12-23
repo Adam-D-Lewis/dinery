@@ -44,6 +44,7 @@ mod netaudit;
 pub mod notify;
 mod oauth;
 mod orchestrator;
+mod own_image;
 mod pause;
 mod previews;
 mod profile;
@@ -257,6 +258,15 @@ pub struct Daemon {
     /// This machine's own settings (`crate::machine`), for new sandboxes.
     machine: Mutex<dine_proto::MachineSettings>,
     machine_path: PathBuf,
+    /// The setup script and the image it makes (`crate::own_image`).
+    own_image: crate::own_image::Store,
+    /// One build of that image at a time (`ensure_own_image`).
+    own_build: tokio::sync::Mutex<()>,
+    /// The image being built, or about to be, for the owner to see.
+    own_building: Mutex<Option<String>>,
+    /// Held to read while a sandbox is made from the image, and to write
+    /// while an old image is deleted.
+    own_use: tokio::sync::RwLock<()>,
     /// Wakes the scheduler: a change, or a run for it to start.
     schedules_wake: tokio::sync::Notify,
     /// GitHub repository lists per credential, kept on disk.
@@ -630,6 +640,10 @@ pub async fn run(
         profile_unreadable: std::sync::atomic::AtomicBool::new(profile_unreadable),
         machine: Mutex::new(crate::machine::load(&paths.data.join("machine.json"))),
         machine_path: paths.data.join("machine.json"),
+        own_image: crate::own_image::Store::new(&paths.data),
+        own_build: tokio::sync::Mutex::new(()),
+        own_building: Mutex::new(None),
+        own_use: tokio::sync::RwLock::new(()),
         schedules_wake: tokio::sync::Notify::new(),
         delegations: Mutex::default(),
         uplinks: Mutex::default(),
@@ -786,11 +800,13 @@ pub async fn run(
     tokio::spawn({
         let d = d.clone();
         async move {
-            if !in_use {
-                return;
-            }
-            if let Err(e) = crate::base::ensure(&d.msb, |s| tracing::info!("{s}")).await {
+            if in_use && let Err(e) = crate::base::ensure(&d.msb, |s| tracing::info!("{s}")).await {
                 tracing::warn!("building the base image: {e:#}");
+            }
+            // The image the owner's setup script makes, on the base of
+            // this build, or none when the script was removed.
+            if d.msb.kind() == crate::sandbox::Kind::Msb {
+                d.ensure_own_image().await;
             }
         }
     });
@@ -1662,6 +1678,10 @@ impl Daemon {
             Request::MachineSettingsSet { settings } => {
                 self.set_machine_settings(settings, p).await?
             }
+            Request::SetupScriptGet => Response::SetupScript {
+                status: self.setup_script_status(),
+            },
+            Request::SetupScriptSet { script } => self.set_setup_script(script).await?,
             Request::Propose { text, catalog, .. } => {
                 self.propose(&text, &catalog, p, |_| {}).await?
             }

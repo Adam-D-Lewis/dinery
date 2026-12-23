@@ -444,6 +444,8 @@ The orchestrator itself speaks through its sandbox (`dine say`, `dine ask`, `fro
 | `relay_reach` | `host` | `ok` | local | `dine relay check` |
 | `machine_settings_get` | none | `machine_settings {settings}` | all | `dine machine show` |
 | `machine_settings_set` | `settings: MachineSettings` | `machine_settings` | shared | `dine machine set` |
+| `setup_script_get` | none | `setup_script {status: {sha256?, image?, image_base?, wanted?, building?, failed?: {image, at_ms, output}}}` | local | `dine machine show` |
+| `setup_script_set` | `script?` (left out: removed). Up to 256 KiB. Answers at once; the image builds in the background ([setup-script.md](setup-script.md)) | `setup_script {status}` | local | `dine machine set --setup-script FILE` |
 | `control_plane_set` | `to`: the machine taking over | `ok` | local, on the control plane | `dine machine set --control-plane --to MACHINE` |
 | `control_plane_status` | none | `control_plane_status {status}` | all +machine | `dine machine check` |
 | `grant_ledger` | none | `grant_ledger {ledger}` | local | `dine machine grants` |

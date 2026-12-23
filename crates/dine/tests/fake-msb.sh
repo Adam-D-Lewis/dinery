@@ -142,11 +142,19 @@ snapshot)
 			esac
 			shift
 		done
-		mkdir -p "$D/snapshots" "$D/snapshot-mounts" && rm -rf "$D/snapshots/$group:$member" &&
+		# As msb: never over a snapshot of the same name.
+		if [ -d "$D/snapshots/$group:$member" ]; then
+			echo "error: snapshot $group:$member already exists" >&2
+			exit 1
+		fi
+		mkdir -p "$D/snapshots" "$D/snapshot-mounts" &&
 			cp -a "$D/vms/$sandbox/fs" "$D/snapshots/$group:$member" || exit 1
 		sed 's/:ro$//' "$D/vms/$sandbox/mounts" >"$D/snapshot-mounts/$group:$member" 2>/dev/null
 		;;
 	rm) rm -rf "${D:?}/snapshots/$2" "$D/snapshot-mounts/$2" ;;
+	# The base is always there (it is built elsewhere); any other
+	# snapshot once made here.
+	inspect) case $2 in dine-base:*) ;; *) [ -d "$D/snapshots/$2" ] || exit 1 ;; esac ;;
 	esac
 	;;
 restore)
@@ -177,6 +185,7 @@ restore)
 	fi
 	mkdir -p "$D/vms/$name/fs/run/sessions" "$D/vms/$name/fs/workspace"
 	printf '%s' "$mounts" >"$D/vms/$name/mounts"
+	echo "$1" >"$D/vms/$name/from"
 	: >"$D/vms/$name/saved"
 	: >"$D/vms/$name/active"
 	: >"$D/vms/$name/values"
@@ -612,6 +621,18 @@ exec)
 	"git init -q")
 		git init -q -b main "$fs$4" || exit 1
 		event "init $4"
+		;;
+	# The owner's setup script (copied to /root/dine-setup), run as dine
+	# runs it, in the VM's directory with $ROOT naming it: a test's script
+	# writes "$ROOT/usr/local/bin/tool".
+	"sh -c chmod 700 /root/dine-setup"*)
+		event "setup-script $name"
+		(cd "$fs" && ROOT=$fs sh "$fs/root/dine-setup" </dev/null >"$fs/root/dine-setup.log" 2>&1)
+		s=$?
+		tail -c 16384 "$fs/root/dine-setup.log"
+		rm -f "$fs/root/dine-setup" "$fs/root/dine-setup.log"
+		echo
+		echo "dine-setup: exit $s"
 		;;
 	*)
 		# What is left of a session, as dined's probe asks the guest: its

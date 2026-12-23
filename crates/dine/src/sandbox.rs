@@ -251,13 +251,16 @@ impl Backend {
         }
     }
 
-    /// Boots a new sandbox from the base image with `policy`.
+    /// Boots a new sandbox from the base image with `policy`, on msb from
+    /// `own` instead when given: the machine's own image, the base with its
+    /// owner's setup script run in it (`crate::own_image`).
     /// `credential_hosts`: see `policy::credential_hosts`; `lan_hosts`: the
     /// machine's (see `MachineSettings`), reachable on TCP 443; `audit`:
     /// where its traffic is logged, when the network audit is on.
     pub async fn create_from_base(
         &self,
         name: &str,
+        own: Option<&str>,
         policy: &Policy,
         credential_hosts: Vec<String>,
         lan_hosts: &[String],
@@ -268,7 +271,7 @@ impl Backend {
                 let m = &m.with_audit(audit.as_ref());
                 let reach = reach(policy, credential_hosts, lan_hosts, audit).await;
                 m.restore(
-                    crate::base::BASE,
+                    own.unwrap_or(crate::base::BASE),
                     name,
                     policy.memory_mib,
                     &restore_args(policy, &reach),

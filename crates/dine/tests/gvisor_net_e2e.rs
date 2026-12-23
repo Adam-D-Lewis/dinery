@@ -103,7 +103,7 @@ async fn a_gvisor_sandbox_uses_its_github_token_without_holding_it() {
     let name = "dine-gvnete2e";
     let _ = backend.remove(name).await;
     backend
-        .create_from_base(name, &policy, Vec::new(), &[], None)
+        .create_from_base(name, None, &policy, Vec::new(), &[], None)
         .await
         .unwrap();
     let result = async {
@@ -204,7 +204,7 @@ async fn a_gvisor_sandbox_reaches_the_public_but_never_the_host() {
     let name = "dine-gvnetoff";
     let _ = backend.remove(name).await;
     backend
-        .create_from_base(name, &Default::default(), Vec::new(), &[], None)
+        .create_from_base(name, None, &Default::default(), Vec::new(), &[], None)
         .await
         .unwrap();
     let mut seen = Vec::new();

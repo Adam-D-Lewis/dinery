@@ -629,14 +629,7 @@ impl Daemon {
                     }
                 })
                 .ok_or_else(|| anyhow::anyhow!("no workspace {id}"))?;
-            msb.create_from_base(
-                &name,
-                &w.policy,
-                self.credential_hosts(&w)?,
-                &self.machine_settings().lan_hosts,
-                self.net_audit(&w)?,
-            )
-            .await?;
+            self.create_vm(&msb, &w).await?;
             // Its address at the egress proxy is in the record now: every
             // msb call from here on carries what msb needs for it.
             let w = self.require(id)?;
@@ -651,14 +644,7 @@ impl Daemon {
                 tracing::error!("{id}: made again without the network audit: {e:#}");
                 msb.remove(&name).await?;
                 let w = self.require(id)?;
-                msb.create_from_base(
-                    &name,
-                    &w.policy,
-                    self.credential_hosts(&w)?,
-                    &self.machine_settings().lan_hosts,
-                    self.net_audit(&w)?,
-                )
-                .await?;
+                self.create_vm(&msb, &w).await?;
                 let w = self.require(id)?;
                 let msb = self.msb_for(&w)?;
                 self.boot(&msb, &w, Fresh::New).await?;

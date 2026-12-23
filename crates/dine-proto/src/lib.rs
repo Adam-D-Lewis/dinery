@@ -1459,6 +1459,18 @@ pub enum Request {
     MachineSettingsSet {
         settings: MachineSettings,
     },
+    /// This machine's setup script and its image (`SetupScript`). The
+    /// owner at the machine only.
+    SetupScriptGet,
+    /// Sets (or with `None` removes) the script dine runs as root in a copy
+    /// of the base image to make this machine's own image, which new
+    /// sandboxes start from once it is built. Answered at once with
+    /// `SetupScript`; the image builds in the background. The owner at the
+    /// machine only: it runs as root in every new sandbox's image.
+    SetupScriptSet {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        script: Option<String>,
+    },
     /// How this machine updates itself, and how its last updates went.
     UpdateStatus,
     /// Replaces this machine's update settings: the owner at the machine
@@ -2937,6 +2949,48 @@ pub struct MachineSettings {
     pub networks: Vec<MachineNetwork>,
 }
 
+/// A machine's setup script and the image it makes (`Request::SetupScriptSet`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupScript {
+    /// The SHA-256 of the script set, hex; `None` when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// The image new sandboxes start from: this machine's own (a snapshot
+    /// name), or `None` for the plain base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// The base snapshot that image was built on: an older base than this
+    /// build's while the image for the new one builds, or after it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_base: Option<String>,
+    /// The image the script set makes, built or not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wanted: Option<String>,
+    /// That image is being built now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub building: bool,
+    /// The last build that failed, when it is of the image wanted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<SetupFailure>,
+}
+
+impl SetupScript {
+    /// The image wanted is the one new sandboxes start from.
+    pub fn current(&self) -> bool {
+        self.wanted.is_some() && self.wanted == self.image
+    }
+}
+
+/// A build of the setup script's image that failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupFailure {
+    pub image: String,
+    pub at_ms: u64,
+    /// Why, and the end of what the script printed (control characters
+    /// removed).
+    pub output: String,
+}
+
 /// How a machine is joined to one of its private networks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -3075,6 +3129,9 @@ pub enum Response {
     },
     MachineSettings {
         settings: MachineSettings,
+    },
+    SetupScript {
+        status: SetupScript,
     },
     Update {
         status: Box<update::UpdateStatus>,

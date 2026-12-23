@@ -432,6 +432,14 @@ pub fn authorize(p: &Principal, r: &Request, now: u64) -> bool {
             Principal::Client(_) | Principal::LanOpen,
             CredPluginInstall { .. } | CredPluginRemove { .. },
         ) => false,
+        // The setup script runs as root in the image every new sandbox
+        // starts from, and what it printed may say anything: the owner at
+        // the machine only, so a stolen phone cannot plant a program in
+        // every sandbox to come.
+        (Principal::Owner, SetupScriptGet | SetupScriptSet { .. }) => true,
+        (Principal::Client(_) | Principal::LanOpen, SetupScriptGet | SetupScriptSet { .. }) => {
+            false
+        }
         (
             Principal::Client(_) | Principal::LanOpen,
             UpdatePolicy {
