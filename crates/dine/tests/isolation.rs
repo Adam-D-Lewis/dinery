@@ -149,6 +149,19 @@ async fn drain(watch: &mut common::ws::WebWatch) -> Vec<String> {
     seen
 }
 
+/// Whether `v` shows sandbox `id` stopped anywhere in it.
+fn names_stopped(v: &serde_json::Value, id: &str) -> bool {
+    match v {
+        serde_json::Value::Object(o) => {
+            (o.get("id").and_then(|i| i.as_str()) == Some(id)
+                && o.get("state").and_then(|s| s.as_str()) == Some("stopped"))
+                || o.values().any(|v| names_stopped(v, id))
+        }
+        serde_json::Value::Array(a) => a.iter().any(|v| names_stopped(v, id)),
+        _ => false,
+    }
+}
+
 async fn as_lan(w: &common::fake::World, who: &str, r: Request) -> Response {
     common::ws::request_as(w.d.lan_addr(), who, r).await
 }
@@ -250,10 +263,24 @@ async fn a_persons_live_stream_never_names_another_persons_sandbox() {
     .await;
     assert!(!matches!(r, Response::Error { .. }), "{r:?}");
     let _ = as_lan(&w, ALICE, new_sandbox()).await;
+    // A change only made after he left: the machine's owner stops his
+    // sandbox. What his stream had on its way from before may still come;
+    // this never may. Before, any event naming his sandbox failed the
+    // test, though a usage sample taken just before the removal could
+    // arrive after it.
+    let r =
+        w.d.request(Request::Stop {
+            workspace: bobs.workspace.clone(),
+        })
+        .await;
+    assert_eq!(r, Response::Ok);
     let after = drain(&mut bob).await;
     let mine = bobs.workspace.to_string();
     for e in &after {
-        assert!(!e.contains(&mine), "a person off the list still sees: {e}");
+        assert!(
+            !names_stopped(&serde_json::from_str(e).unwrap(), &mine),
+            "a person off the list still sees: {e}"
+        );
     }
     assert!(
         bob.ended(Duration::from_secs(10)).await,

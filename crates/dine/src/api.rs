@@ -239,9 +239,12 @@ async fn until_revoked(
     workspace: Option<&dine_proto::WorkspaceId>,
     f: impl std::future::Future<Output = anyhow::Result<()>>,
 ) -> anyhow::Result<()> {
+    // The revocation first: with it and the stream's next event both
+    // ready, an unbiased select could still send the event.
     tokio::select! {
-        r = f => r,
+        biased;
         () = d.revoked(p, workspace) => Ok(()),
+        r = f => r,
     }
 }
 
