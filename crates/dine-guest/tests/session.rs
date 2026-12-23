@@ -1011,6 +1011,10 @@ fn a_prompt_submitted_after_an_attempt_is_told_with_that_attempt() {
     let dir = tempdir();
     let _s = start(&dir, "p1", &["sh", "-c", "sleep 30"]);
     submit(&dir, "p1", "fix the build");
+    // The hook exits once it sent its report; the session takes it a moment
+    // later. Seen first, so it is from before the attempt.
+    let mut before = with_proofs(&dir, "p1", false);
+    before.until(|_, f| !took(f).is_empty());
     let mut typist = with_proofs(&dir, "p1", true);
     let (_, first) = typist.until(|_, f| f.iter().any(|f| matches!(f, TermFrame::Status(_))));
     assert!(
