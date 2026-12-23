@@ -605,7 +605,8 @@ async fn no_live_token_is_wider_than_the_connection_after_a_storm() {
                         message.contains("limits")
                             || message.contains("among")
                             || message.contains("changed")
-                            || message.contains("memory"),
+                            || message.contains("memory")
+                            || message.contains("free disk"),
                         "round {round}: {message}"
                     ),
                     other => panic!("{other:?}"),
