@@ -16,6 +16,12 @@
 # starts or `modify --restart` restarts it. One line per secret,
 # "S<tab>name<tab>options<tab>hosts", and per variable, "E<tab>key<tab>value".
 #
+# A VM's host folders are vms/<name>/mounts, one "-v" guest side per line
+# (/mnt/data or /mnt/data:ro). As in msb 0.7.15, a snapshot of its disk
+# records their guest paths (snapshot-mounts/<group>:<member>), and a
+# restore from it refuses unless each one is mounted again, or the restore
+# passes --allow-missing-resources.
+#
 # What a running VM swaps each placeholder for is vms/<name>/values, one
 # "name<tab>value" per secret, as msb's proxy holds them: read from msb's
 # environment when the VM boots, and for a running VM changed only by a live
@@ -125,24 +131,41 @@ snapshot)
 			esac
 			shift
 		done
-		mkdir -p "$D/snapshots" && rm -rf "$D/snapshots/$group:$member" &&
+		mkdir -p "$D/snapshots" "$D/snapshot-mounts" && rm -rf "$D/snapshots/$group:$member" &&
 			cp -a "$D/vms/$sandbox/fs" "$D/snapshots/$group:$member" || exit 1
+		sed 's/:ro$//' "$D/vms/$sandbox/mounts" >"$D/snapshot-mounts/$group:$member" 2>/dev/null
 		;;
-	rm) rm -rf "${D:?}/snapshots/$2" ;;
+	rm) rm -rf "${D:?}/snapshots/$2" "$D/snapshot-mounts/$2" ;;
 	esac
 	;;
 restore)
-	name=
+	name= mounts= missing_ok=no
 	while [ $# -gt 1 ]; do
-		[ "$1" = --name ] && name=$2
+		case $1 in
+		--name) name=$2 ;;
+		-v) mounts="$mounts${2#*:}
+" ;;
+		--allow-missing-resources) missing_ok=yes ;;
+		esac
 		shift
 	done
+	if [ -f "$D/snapshot-mounts/$1" ] && [ $missing_ok = no ]; then
+		missing=
+		for g in $(cat "$D/snapshot-mounts/$1"); do
+			printf '%s' "$mounts" | sed 's/:ro$//' | grep -qxF "$g" || missing="${missing:+$missing, }mount $g"
+		done
+		if [ -n "$missing" ]; then
+			echo "error: invalid config: restore requires destination bindings for: $missing; provide a destination mount for each path or explicitly allow missing resources" >&2
+			exit 1
+		fi
+	fi
 	# $1 is the snapshot: a disk snapshotted here, or the base (empty).
 	if [ -d "$D/snapshots/$1" ]; then
 		mkdir -p "$D/vms/$name" && cp -a "$D/snapshots/$1" "$D/vms/$name/fs" || exit 1
 		rm -f "$D/vms/$name/fs/run/sessions/"*
 	fi
 	mkdir -p "$D/vms/$name/fs/run/sessions" "$D/vms/$name/fs/workspace"
+	printf '%s' "$mounts" >"$D/vms/$name/mounts"
 	: >"$D/vms/$name/saved"
 	: >"$D/vms/$name/active"
 	: >"$D/vms/$name/values"

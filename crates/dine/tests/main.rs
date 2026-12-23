@@ -208,6 +208,7 @@ mod stuck;
 mod transcripts;
 mod units;
 mod unknown_request;
+mod unmount;
 mod update;
 mod update_restart;
 mod usage;

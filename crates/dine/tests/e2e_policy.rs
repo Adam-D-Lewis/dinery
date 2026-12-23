@@ -224,3 +224,58 @@ async fn a_host_directory_mounts_read_only_into_a_running_sandbox() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+#[ignore = "boots real sandboxes: run scripts/e2e.sh"]
+async fn an_unmounted_folder_is_gone_after_the_restart_and_the_agent_resumes() {
+    let d = Dine::start();
+    let dir = std::env::temp_dir().join(format!("dine-unmount-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("hello.txt"), "from-the-host").unwrap();
+    let host = std::fs::canonicalize(&dir)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let agent = d.new_agent(&["--agent", SHELL]);
+    d.wait_started(&agent).await;
+    let change = |change| Request::UpdatePolicy {
+        workspace: agent.workspace.clone(),
+        change,
+    };
+    let mount = PolicyChange::Mount {
+        host,
+        guest: "/mnt/data".into(),
+        read_only: true,
+    };
+    assert_eq!(d.request(change(mount)).await, Response::Ok);
+    d.wait_restarted(&agent).await;
+    let mut t = d.attach(&agent).await;
+    t.until("ready").await;
+    assert!(
+        t.run("cat /mnt/data/hello.txt")
+            .await
+            .contains("from-the-host")
+    );
+    t.type_str("touch /home/dine/kept-across-restart\r").await;
+    drop(t);
+
+    let unmount = PolicyChange::Unmount {
+        guest: "/mnt/data".into(),
+    };
+    assert_eq!(d.request(change(unmount)).await, Response::Ok);
+    d.wait_restarted(&agent).await;
+    let mut t = d.attach(&agent).await;
+    t.until("ready").await;
+    assert!(
+        t.run("cat /mnt/data/hello.txt 2>/dev/null || echo gone")
+            .await
+            .contains("gone")
+    );
+    assert!(
+        t.run("ls /home/dine/kept-across-restart")
+            .await
+            .contains("/home/dine/kept-across-restart"),
+        "the disk survives"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

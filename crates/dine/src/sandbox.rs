@@ -966,6 +966,15 @@ impl MsbCli {
 
     /// Boots a new sandbox of `memory_mib` from a snapshot. `flags` come
     /// from `policy::restore_args`.
+    ///
+    /// A snapshot of a VM's disk records the guest path of each folder the
+    /// VM had mounted, and msb refuses to restore it unless each one is
+    /// mounted again. The sandbox's policy is the whole list of its mounts:
+    /// one the snapshot recorded that the policy no longer has was taken
+    /// out (`dine unmount`), so `--allow-missing-resources` lets msb boot
+    /// without it. For a disk snapshot that waives only this check: msb
+    /// inherits nothing from the old VM and still checks every `-v` given
+    /// (microsandbox v0.7.15, `require_recorded_mounts`).
     pub async fn restore(
         &self,
         snapshot: &str,
@@ -973,7 +982,7 @@ impl MsbCli {
         memory_mib: u32,
         flags: &[String],
     ) -> anyhow::Result<()> {
-        let mut a = os(&["restore", "-q", "--name", name]);
+        let mut a = os(&["restore", "-q", "--allow-missing-resources", "--name", name]);
         a.extend(flags.iter().map(OsString::from));
         a.push(snapshot.into());
         self.run_boot(name, memory_mib, &a).await.map(drop)
