@@ -424,7 +424,9 @@ pub struct Connection {
     pub client: Option<String>,
     /// For an API token connection: the service's id for the token, so
     /// the same token pasted again updates its connection and another
-    /// token of the same account is a connection of its own.
+    /// token of the same account is a connection of its own. For a ChatGPT
+    /// connection: its issued OAuth client (one per registration), so two
+    /// registrations of one email stay apart (`crate::codex::credential`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_id: Option<String>,
     /// The accounts and zones the token reached when it was connected

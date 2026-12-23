@@ -572,7 +572,17 @@ impl Daemon {
         let existing = self.vault.list()?;
         let c = match &done.reconnect {
             Some(name) => {
-                let Some(was) = existing.iter().find(|c| &c.name == name) else {
+                // Only the connection this began for: one that took its name
+                // meanwhile has another client.
+                let Some(was) = existing.iter().find(|c| {
+                    &c.name == name
+                        && c.connection
+                            .as_ref()
+                            .is_some_and(|x| x.provider == "chatgpt")
+                        && c.oauth
+                            .as_ref()
+                            .is_some_and(|o| o.client_id == done.client_id)
+                }) else {
                     anyhow::bail!("the connection was removed meanwhile; connect it again");
                 };
                 let same = was

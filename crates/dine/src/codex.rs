@@ -11,9 +11,9 @@
 //! reaches nothing: the person pastes the address their browser lands on,
 //! and dined, which holds the PKCE verifier, exchanges the code. The access
 //! token is for `https://api.openai.com/v1` only (the `resource`); a sandbox
-//! gets a placeholder for it, swapped in by the API guard on Codex's own
-//! calls there (`api_guard::only_paths`), and Codex is pointed at it as a
-//! model provider (`presets::CODEX_SCRIPT`). dined renews it itself.
+//! gets a placeholder for it, which msb's proxy swaps for the token only in
+//! the Authorization header of calls to `API_HOST`, and Codex is pointed at
+//! it as a model provider (`presets::CODEX_SCRIPT`). dined renews it itself.
 
 use crate::authz::Principal;
 use crate::vault::{Connection, Credential};
@@ -290,10 +290,24 @@ pub async fn exchange(
         o.filter(|v| !v.is_empty() && !v.contains(['\n', '\r', '\0']) && v.len() <= 8192)
             .ok_or_else(|| anyhow::anyhow!("OpenAI's answer held no {what}"))
     };
+    let refresh_token = want(t.refresh_token, "refresh token")?;
+    // A refresh token in an answer that is not a whole sign-in is revoked,
+    // not left live at OpenAI with nobody holding it.
+    let rest = want(t.access_token, "access token")
+        .and_then(|a| want(t.id_token, "id_token").map(|i| (a, i)));
+    let (access_token, id_token) = match rest {
+        Ok(both) => both,
+        Err(e) => {
+            if let Err(r) = revoke(http, client_id, &refresh_token).await {
+                tracing::warn!("revoking a ChatGPT sign-in OpenAI did not finish: {r:#}");
+            }
+            return Err(e);
+        }
+    };
     Ok(Tokens {
-        access_token: want(t.access_token, "access token")?,
-        refresh_token: want(t.refresh_token, "refresh token")?,
-        id_token: want(t.id_token, "id_token")?,
+        access_token,
+        refresh_token,
+        id_token,
         expires: now + t.expires_in.unwrap_or(3600).min(24 * 3600),
         scopes: t
             .scope
@@ -323,6 +337,10 @@ pub fn credential(
         connection: Some(Connection {
             provider: "chatgpt".into(),
             account: account.to_owned(),
+            // Each registration is bound to one workspace, so two of one
+            // email (a personal and a team workspace) are two connections,
+            // never one over the other (`connect::place`).
+            token_id: Some(client_id.to_owned()),
             ..Default::default()
         }),
         oauth: Some(crate::oauth::Refresh {
@@ -362,6 +380,9 @@ pub async fn revoke(
 /// kept in `dir`, so every sign-in from here names the same host. Not a
 /// credential: it only tells OpenAI's usage pages which machine is which.
 pub fn host_id(dir: &std::path::Path) -> anyhow::Result<String> {
+    // One at a time: two first sign-ins would each make one.
+    static MAKING: Mutex<()> = Mutex::new(());
+    let _one = MAKING.lock().unwrap_or_else(|e| e.into_inner());
     let path = dir.join("chatgpt-host-id");
     if let Ok(s) = std::fs::read_to_string(&path) {
         let s = s.trim();
@@ -776,5 +797,20 @@ mod tests {
         assert_eq!(&a[23..24], "4", "a version 4 UUID: {a}");
         assert_eq!(host_id(&dir).unwrap(), a);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Sign-ins begun at once on a new machine all name it the same.
+    #[test]
+    fn sign_ins_begun_at_once_get_one_host_id() {
+        let dir = std::env::temp_dir().join(format!("dine-host-id-race-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ids: Vec<String> = std::thread::scope(|s| {
+            let all: Vec<_> = (0..16).map(|_| s.spawn(|| host_id(&dir))).collect();
+            all.into_iter()
+                .map(|t| t.join().unwrap().unwrap())
+                .collect()
+        });
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(ids.iter().all(|i| i == &ids[0]), "{ids:?}");
     }
 }

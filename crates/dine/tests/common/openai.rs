@@ -41,6 +41,8 @@ struct Expect {
     scope: String,
     /// The access token's lifetime it answers with.
     expires_in: u64,
+    /// Answer a code exchange without an id_token.
+    no_id_token: bool,
 }
 
 pub struct OpenAi {
@@ -68,6 +70,11 @@ impl OpenAi {
     /// Answers every token request with `scope` from now on.
     pub fn grant(&self, scope: &str) {
         self.expect.lock().unwrap().scope = scope.into();
+    }
+
+    /// Answers every code exchange without an id_token from now on.
+    pub fn without_id_token(&self) {
+        self.expect.lock().unwrap().no_id_token = true;
     }
 
     /// Answers every token request with an access token lasting `secs`.
@@ -173,11 +180,10 @@ pub async fn serve() -> OpenAi {
                                             Some((nonce, challenge))
                                                 if pkce_ok(&field("code_verifier"), &challenge) =>
                                             {
-                                                tokens(Some(id_token(
-                                                    &iss,
-                                                    &field("client_id"),
-                                                    &nonce,
-                                                )))
+                                                let bare = e.lock().unwrap().no_id_token;
+                                                tokens((!bare).then(|| {
+                                                    id_token(&iss, &field("client_id"), &nonce)
+                                                }))
                                             }
                                             _ => json(
                                                 400,

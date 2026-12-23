@@ -224,3 +224,73 @@ async fn signing_in_again_keeps_the_connections_own_client() {
     assert_eq!(ex.len(), 2, "the other client's code was never exchanged");
     assert_eq!(ex[1]["client_id"], CLIENT);
 }
+
+/// Two registrations with the same email (a personal and a team workspace)
+/// are two connections: the second never replaces the first, whose own
+/// client still signs it in again.
+#[tokio::test]
+async fn a_second_registration_with_the_same_email_is_a_connection_of_its_own() {
+    let o = openai::serve().await;
+    let w = World::start_with(o.env());
+    let url = begin(&w, None).await;
+    o.expect("code-1", &url);
+    let first = connected(finish(&w, openai::callback(&url, "code-1", Some(CLIENT))).await);
+    let url = begin(&w, None).await;
+    o.expect("code-2", &url);
+    let second = connected(finish(&w, openai::callback(&url, "code-2", Some("oaiapp_team"))).await);
+    assert_ne!(second.name, first.name);
+    let q = openai::query(&begin(&w, Some(&first.name)).await);
+    assert_eq!(q["client_id"], CLIENT, "the first keeps its own client");
+    let q = openai::query(&begin(&w, Some(&second.name)).await);
+    assert_eq!(q["client_id"], "oaiapp_team");
+}
+
+/// A sign-in again finishes only into the connection it began for: if that
+/// one was removed meanwhile and another took its name, nothing changes.
+#[tokio::test]
+async fn a_sign_in_again_never_lands_on_another_connection_that_took_the_name() {
+    let o = openai::serve().await;
+    let w = World::start_with(o.env());
+    let url = begin(&w, None).await;
+    o.expect("code-1", &url);
+    let first = connected(finish(&w, openai::callback(&url, "code-1", Some(CLIENT))).await);
+    let again = begin(&w, Some(&first.name)).await;
+    o.expect("code-2", &again);
+    assert_eq!(
+        w.d.request(Request::CredRemove {
+            name: first.name.clone()
+        })
+        .await,
+        Response::Ok
+    );
+    let url = begin(&w, None).await;
+    o.expect("code-3", &url);
+    let other = connected(finish(&w, openai::callback(&url, "code-3", Some("oaiapp_other"))).await);
+    assert_eq!(other.name, first.name, "the new registration took the name");
+    let e = error(finish(&w, openai::callback(&again, "code-2", None)).await);
+    assert!(e.contains("removed meanwhile"), "{e}");
+    let q = openai::query(&begin(&w, Some(&other.name)).await);
+    assert_eq!(q["client_id"], "oaiapp_other", "left as it was");
+}
+
+/// OpenAI's answer to a code exchange that holds a refresh token but is not
+/// a whole sign-in (no id_token) is refused, and that refresh token revoked.
+#[tokio::test]
+async fn a_partial_answer_from_openai_leaves_no_live_refresh_token() {
+    let o = openai::serve().await;
+    o.without_id_token();
+    let w = World::start_with(o.env());
+    let url = begin(&w, None).await;
+    o.expect("code-1", &url);
+    let e = error(finish(&w, openai::callback(&url, "code-1", Some(CLIENT))).await);
+    assert!(e.contains("id_token"), "{e}");
+    let revoked = o.seen.lock().unwrap().revoked.clone();
+    assert_eq!(revoked.len(), 1, "{revoked:?}");
+    assert_eq!(
+        (
+            revoked[0]["token"].as_str(),
+            revoked[0]["client_id"].as_str()
+        ),
+        (openai::REFRESH, CLIENT)
+    );
+}
