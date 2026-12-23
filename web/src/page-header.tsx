@@ -49,6 +49,8 @@ const ICON: Record<CrumbIcon, (p: { size?: number }) => JSX.Element> = {
 	transcript: Icon.transcript,
 	calls: Icon.phone,
 	call: Icon.phone,
+	approvals: Icon.mail,
+	approval: Icon.mail,
 	chat: Icon.comment,
 	network: Icon.network,
 };
@@ -118,7 +120,7 @@ export function AgentHeading({ brand, title, tone, state, changed, row, children
 }
 
 /** The pages the sidebar lists: on a phone their bar opens the menu rather than going back. */
-const TOP = new Set(["chat", "list", "workflows", "schedules", "artifacts", "network", "hosts", "github", "calls", "config", "profile"]);
+const TOP = new Set(["chat", "list", "workflows", "schedules", "artifacts", "network", "hosts", "github", "calls", "approvals", "config", "profile"]);
 
 /**
  * The page with its header. Leaving by Back, a segment or Escape asks first

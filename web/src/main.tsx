@@ -34,10 +34,12 @@ import { ArtifactPage, ArtifactsPage } from "./artifact-page";
 import { TranscriptPage, TranscriptsPage } from "./transcript-page";
 import { useArtifacts } from "./artifacts-store";
 import { CallPage, CallsPage } from "./calls-page";
+import { ApprovalPage, ApprovalsPage } from "./approvals-page";
 import { ChatPage } from "./chat-page";
 import { NetworkPage } from "./net-page";
 import { DevicePage } from "./device-page";
 import { useCalls } from "./calls-store";
+import { useApprovals } from "./approvals-store";
 import { useAgentDefs } from "./agent-defs-store";
 import { ownerZone, showTime } from "./schedules-view";
 import { Schedules, useSchedules } from "./schedules";
@@ -169,6 +171,7 @@ function App({ dine }: { dine: Dine }) {
 	const { data: workflows } = useAgentDefs(dine);
 	const { data: artifacts } = useArtifacts(dine);
 	const { data: calls } = useCalls(dine);
+	const { data: approvals } = useApprovals(dine);
 	const names: Names = {
 		machine: (id) => dine.states.get(id)?.machine.name,
 		agent: (machine, agent) => {
@@ -181,6 +184,7 @@ function App({ dine }: { dine: Dine }) {
 		workflow: (id) => workflows.defs.find((d) => d.id === id)?.name,
 		artifact: (id) => artifacts.list.find((k) => k.artifact.id === id)?.artifact.title,
 		call: (id) => calls.list.find((k) => k.call.id === id)?.call.ask.business,
+		approval: (id) => approvals.list.find((k) => k.approval.id === id)?.approval.action.subject,
 		run: (id) => {
 			const r = schedules.runs.find((x) => x.id === id) ?? workflows.runs.find((x) => x.id === id);
 			return r && showTime(Math.floor((r.started_ms ?? r.created_ms) / 1000) || r.due, ownerZone(), Math.floor(Date.now() / 1000));
@@ -338,6 +342,8 @@ function App({ dine }: { dine: Dine }) {
 	if (view.name === "transcript") return inShell({ kind: "none" }, <TranscriptPage key={view.workspace} dine={dine} workspace={view.workspace} />);
 	if (view.name === "calls") return inShell({ kind: "none" }, <CallsPage dine={dine} />);
 	if (view.name === "call") return inShell({ kind: "none" }, <CallPage key={view.id} dine={dine} id={view.id} />);
+	if (view.name === "approvals") return inShell({ kind: "none" }, <ApprovalsPage dine={dine} />);
+	if (view.name === "approval") return inShell({ kind: "none" }, <ApprovalPage key={view.id} dine={dine} id={view.id} />);
 	if (view.name === "network") return inShell({ kind: "none" }, <NetworkPage dine={dine} />);
 	if (view.name === "hosts") return inShell({ kind: "none" }, <HostsPage dine={dine} onHost={(id) => toList({ kind: "host", id })} />);
 	if (view.name === "device") return inShell({ kind: "new" }, <DevicePage key={view.code ?? ""} dine={dine} code={view.code} />);

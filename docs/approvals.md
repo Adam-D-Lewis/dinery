@@ -39,7 +39,7 @@ Google lets `gmail.modify` and `gmail.compose` send email too, and no Gmail scop
    dine mail send --to bob@example.com --cc carol@example.com --subject "Dinner on Friday" "Hi Bob, see you at 7. Alice"
    ```
 
-2. Your bell rings: "Approve an email to bob@example.com?". Read the email in full and approve or decline it:
+2. Your bell rings: "Approve an email to bob@example.com?". Open it: the app's **Approvals** page (`/approvals`, or search for Approvals) shows the email in full, from, to, cc, subject and body, with **Approve and send** and **Decline**. From the terminal:
 
    ```sh
    dine approvals                 # what agents asked, newest first
@@ -64,7 +64,7 @@ Google lets `gmail.modify` and `gmail.compose` send email too, and no Gmail scop
 
 ## Not yet
 
-- Only Gmail sending. Slack messages, texts and other providers are to come; so is approving in the app's own page (the bell links to it).
+- Only Gmail sending. Slack messages, texts and other providers are to come.
 - Only sandboxes on the fleet's control plane: a grant with approval is refused for a sandbox on a worker.
 - No remembered approvals ("this recipient is fine for an hour"): every email asks.
 - Where a provider cannot split the risky action off (Google Calendar invites, Drive sharing), a credential that can do it lets the agent do it freely; grant only read-only access to those.

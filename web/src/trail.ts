@@ -6,7 +6,7 @@ import { FIRST_SECTION, sectionOf, type SectionId } from "./settings-sections.ts
 import { ghList, type View } from "./view.ts";
 
 /** What a segment's icon shows: a kind of page, or a Settings section. */
-export type CrumbIcon = "list" | "needs" | "profile" | "host" | "repo" | "hosts" | "repos" | "agent" | "new" | "schedules" | "schedule" | "run" | "edit" | "settings" | "changes" | "file" | "browser" | "sandbox" | "github" | "pull" | "workflows" | "workflow" | "artifacts" | "artifact" | "transcripts" | "transcript" | "calls" | "call" | "chat" | "network" | "device" | SectionId;
+export type CrumbIcon = "list" | "needs" | "profile" | "host" | "repo" | "hosts" | "repos" | "agent" | "new" | "schedules" | "schedule" | "run" | "edit" | "settings" | "changes" | "file" | "browser" | "sandbox" | "github" | "pull" | "workflows" | "workflow" | "artifacts" | "artifact" | "transcripts" | "transcript" | "calls" | "call" | "approvals" | "approval" | "chat" | "network" | "device" | SectionId;
 
 export interface Crumb {
 	label: string;
@@ -28,6 +28,8 @@ export interface Names {
 	artifact(id: string): string | undefined;
 	/** Whom a phone call is to. */
 	call(id: string): string | undefined;
+	/** What an action asked for with approval is: an email's subject. */
+	approval(id: string): string | undefined;
 }
 
 const at = (view: View, nav: Nav = { kind: "all" }): Route => ({ view, nav, filter: "all" });
@@ -100,6 +102,12 @@ export function trail(r: Route, n: Names): [Crumb, ...Crumb[]] {
 			const list = c("Calls", "calls", at({ name: "calls" }));
 			const to = v.name === "call" ? n.call(v.id) : undefined;
 			return v.name === "calls" ? [list] : [list, c(to ? `Call to ${to}` : "Call", "call", at(v))];
+		}
+		case "approvals":
+		case "approval": {
+			const list = c("Approvals", "approvals", at({ name: "approvals" }));
+			const what = v.name === "approval" ? n.approval(v.id) : undefined;
+			return v.name === "approvals" ? [list] : [list, c(what ?? "Email", "approval", at(v))];
 		}
 		case "chat":
 			return [c("Chat", "chat", at(v))];
