@@ -79,6 +79,8 @@ export interface AgentInfo {
 	id: string;
 	harness: Harness;
 	prompt: string | null;
+	/** The name its owner gave it (rename_agent), listed in place of its first message; absent: none. */
+	name?: string;
 	status: AgentStatus;
 	/** The last line of text the agent's terminal shows; absent from older machines. */
 	activity?: string | null;
@@ -160,6 +162,8 @@ export interface CheckpointInfo {
 export interface WorkspaceInfo {
 	id: string;
 	name: string;
+	/** The name its owner gave its group on the Agents page (rename_group), in place of its repositories or folder; absent: none. */
+	group?: string;
 	/** Its owner's orchestrator, which the chat talks to (docs/design/orchestrator.md); absent: not one. */
 	orchestrator?: boolean;
 	state: SandboxState;
@@ -397,6 +401,8 @@ export type Request =
 	| { op: "control_plane_status" }
 	| { op: "revoke"; id: string }
 	| { op: "rename_machine"; machine: string; name: string }
+	| { op: "rename_agent"; agent: string; name: string | null }
+	| { op: "rename_group"; workspace: string; name: string | null }
 	| { op: "machine_settings_get" }
 	| { op: "propose"; text: string; catalog: import("./intent").Catalog; stream?: boolean }
 	| { op: "machine_settings_set"; settings: MachineSettings }

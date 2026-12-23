@@ -1169,6 +1169,20 @@ export class DemoDine {
 				this.emit();
 				return { result: "ok" };
 			}
+			case "rename_agent": {
+				const a = this.states.get(m.id)?.workspaces.flatMap((w) => w.agents).find((x) => x.id === req.agent);
+				if (!a) return { result: "error", message: "no such agent" };
+				a.name = req.name ?? undefined;
+				this.emit();
+				return { result: "ok" };
+			}
+			case "rename_group": {
+				const w = this.states.get(m.id)?.workspaces.find((x) => x.id === req.workspace);
+				if (!w) return { result: "error", message: "no such sandbox" };
+				w.group = req.name ?? undefined;
+				this.emit();
+				return { result: "ok" };
+			}
 			case "cred_list":
 				if (na === "older") return { result: "credentials", credentials: [] } as Response;
 				return { result: "credentials", credentials: this.creds() } as Response;

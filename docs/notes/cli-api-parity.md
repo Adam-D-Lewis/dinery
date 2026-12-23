@@ -51,6 +51,8 @@ Bulk actions (`web/src/bulk-view.tsx`) send the same lifecycle ops for many sele
 | Open an agent's terminal (`web/src/ws-transport.ts`) | `attach` | `dine attach AGENT` | no |
 | See what an agent's terminal shows (the agent page) | `screen` (the app reads it from `attach`) | `dine screen AGENT [--lines N]` | no (closed by this work) |
 | Interrupt a stalled agent (its notice's **Interrupt**) | `interrupt` | `dine interrupt AGENT` | no |
+| Rename an agent (its More menu, the agents list; `web/src/rename.tsx`) | `rename_agent` | `dine rename AGENT "NAME"` | no |
+| Rename a group on the Agents page (`web/src/rename.tsx`) | `rename_group` | `dine rename --group AGENT "NAME"` | no |
 | Drop files onto the terminal: write them into the sandbox (`web/src/terminal.tsx`) | `file_place` | none | yes |
 | Upload file chunks before `new`, `agent_def_start`, `file_place` or a schedule (`web/src/files.ts`) | `file_upload` | `dine new --file PATH` (for `new`) | partial: not yet for `agents start`, `file_place` or schedules |
 

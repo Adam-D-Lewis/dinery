@@ -59,6 +59,7 @@ import { activityLine, agentHeading, agentLookup, bucketOf, openOf, offlineText,
 import { brandOf } from "./brand";
 import { chipAvatar, knowRepos } from "./repos";
 import { groupRows, type Group } from "./agent-groups";
+import { RenameAgentDialog, RenameGroupDialog } from "./rename";
 import { useGrow } from "./grow";
 import { Button, ButtonLink, Command, Elapsed, Glyph, Icon, Kbd, KindTile, LineBadge, Logo, MachineMark, MOD, OsMark, Mark, Toasts, toast, typing, usePresence } from "./ui";
 import { osLabel, osTitle } from "./logos/os";
@@ -387,6 +388,11 @@ function reposOfRow(r: Row): string[] {
 	return r.workspace.projects.map((p) => r.workspace.repos?.[p] ?? p);
 }
 
+/** A group's heading: the name its owner gave it, else its repositories. */
+function groupTitle(g: Group<Row>): string {
+	return g.name ?? (g.repos.length ? g.repos.join(" + ") : "No repository");
+}
+
 /** Rows grouped by repository, repositories in name order: the sidebar's order. */
 function groupByRepo(list: Row[]): [string, Row[]][] {
 	const by = new Map<string, Row[]>();
@@ -664,10 +670,12 @@ function AgentList({ dine, bulk, leaving, nav, filter, onFilter, onOpen, onNew }
 		}
 	};
 	const [folded, setFolded] = useState<Set<string>>(new Set());
+	const [renaming, setRenaming] = useState<Group<Row> | null>(null);
+	const [renamingAgent, setRenamingAgent] = useState<Row | null>(null);
 	const [query, setQuery] = useState("");
 	const found = shown.filter((r) => matches([subtitle(r), repoOf(r), r.machine.name, status(r).text], query));
-	const groups: Group<Row>[] = byRepo ? groupRows(found, reposOfRow, (r) => (isShell(r.agent.harness) ? null : bucketOf(r))) : [{ repos: [], rows: found, counts: { needs: 0, working: 0, idle: 0, stopped: 0 } }];
-	const groupKey = (g: Group<Row>) => g.repos.join("\n").toLowerCase();
+	const groups: Group<Row>[] = byRepo ? groupRows(found, reposOfRow, (r) => (isShell(r.agent.harness) ? null : bucketOf(r)), (r) => (r.workspace.group ? { name: r.workspace.group, owner: r.workspace.owner } : undefined)) : [{ key: "", repos: [], rows: found, counts: { needs: 0, working: 0, idle: 0, stopped: 0 } }];
+	const groupKey = (g: Group<Row>) => g.key;
 	const heading = nav.kind === "needs" ? "Needs you" : nav.kind === "repo" ? nav.name : host ? host.machine.name : "All agents";
 	// What the list shows, in its order: what select all takes and Shift ranges run over.
 	const order = groups.flatMap((g) => (folded.has(groupKey(g)) ? [] : g.rows.map(rowKey)));
@@ -765,7 +773,12 @@ function AgentList({ dine, bulk, leaving, nav, filter, onFilter, onOpen, onNew }
 												<span class="repo-faces" aria-hidden="true">
 													{g.repos.length === 0 ? <Icon.folder size={16} /> : g.repos.slice(0, 3).map((n) => <Face key={n} image={n.includes("/") ? chipAvatar(`https://github.com/${n}`, [], 32) : null} email={n.split("/")[0]} size={18} lazy />)}
 												</span>
-												<span class="repo-names">{g.repos.length ? g.repos.join(" + ") : "No repository"}</span>
+												<span class="repo-names" title={g.name && g.repos.length ? g.repos.join(" + ") : undefined}>
+													{groupTitle(g)}
+												</span>
+											</button>
+											<button type="button" class="icon-btn repo-rename" aria-label={`Rename the group ${groupTitle(g)}`} title="Rename group" onClick={() => setRenaming(g)}>
+												<Icon.pencil size={16} />
 											</button>
 											<GroupCounts c={g.counts} />
 										</h2>
@@ -773,7 +786,7 @@ function AgentList({ dine, bulk, leaving, nav, filter, onFilter, onOpen, onNew }
 									{!shut && (
 										<ul class="ag-rows">
 											{g.rows.map((r) => (
-												<AgentRow key={r.machine.id + r.agent.id} dine={dine} bulk={bulk} leaving={leaving} order={order} r={r} onOpen={onOpen} />
+												<AgentRow key={r.machine.id + r.agent.id} dine={dine} bulk={bulk} leaving={leaving} order={order} r={r} onOpen={onOpen} onRename={setRenamingAgent} />
 											))}
 										</ul>
 									)}
@@ -785,6 +798,8 @@ function AgentList({ dine, bulk, leaving, nav, filter, onFilter, onOpen, onNew }
 					{shown.length === 0 && <HostNote m={host ?? machines.find((x) => x.link !== "online")} empty={all.length === 0} gateway={dine.gateway} filtered={scoped.length > 0} />}
 				</>
 			)}
+			{renaming && <RenameGroupDialog dine={dine} rows={renaming.rows} current={groupTitle(renaming)} onClose={() => setRenaming(null)} />}
+			{renamingAgent && <RenameAgentDialog dine={dine} row={renamingAgent} onClose={() => setRenamingAgent(null)} />}
 		</main>
 	);
 }
@@ -986,7 +1001,7 @@ function AgentWaiting({ machine }: { machine: MachineState | null }) {
 }
 
 /** One agent: its mark, what it was asked, its state and last words, where it runs and for how long. */
-function AgentRow({ dine, bulk, leaving, order, r, onOpen }: { dine: Dine; bulk: Bulk; leaving: Leaving; order: readonly string[]; r: Row; onOpen: (r: Row) => void }) {
+function AgentRow({ dine, bulk, leaving, order, r, onOpen, onRename }: { dine: Dine; bulk: Bulk; leaving: Leaving; order: readonly string[]; r: Row; onOpen: (r: Row) => void; onRename: (r: Row) => void }) {
 	const act = activityLine(r.agent.activity, 90);
 	return (
 		<li class={`ag-row pick-row${bulk.sel.keys.has(rowKey(r)) ? " picked" : ""}`} data-motion-key={rowKey(r)}>
@@ -1016,17 +1031,18 @@ function AgentRow({ dine, bulk, leaving, order, r, onOpen }: { dine: Dine; bulk:
 				</span>
 				<Elapsed since={r.agent.since} label={status(r).text} />
 			</button>
-			<CardActions dine={dine} r={r} leaving={leaving} onOpen={(agent) => onOpen({ ...r, sandbox: undefined, agent: { ...r.agent, id: agent } })} />
+			<CardActions dine={dine} r={r} leaving={leaving} onOpen={(agent) => onOpen({ ...r, sandbox: undefined, agent: { ...r.agent, id: agent } })} onRename={onRename} />
 		</li>
 	);
 }
 
 /** Open a shell, stop the agent and delete it (with its sandbox when it is the last); stop and delete ask once more. */
-function CardActions({ dine, r, leaving, onOpen }: { dine: Dine; r: Row; leaving: Leaving; onOpen: (agent: string) => void }) {
+function CardActions({ dine, r, leaving, onOpen, onRename }: { dine: Dine; r: Row; leaving: Leaving; onOpen: (agent: string) => void; onRename: (r: Row) => void }) {
 	const stop = choices(r, dine.states.get(r.machine.id)?.link ?? "offline").find((c) => c.op === "stop_agent");
 	const blocked = shellBlocker(dine, r);
 	return (
 		<span class="card-actions">
+			{!r.sandbox && !isShell(r.agent.harness) && <Button class="btn-quiet card-act" title="Rename" aria-label={`Rename ${subtitle(r)}`} onClick={() => onRename(r)} icon={Icon.pencil} />}
 			<Button class="btn-quiet card-act" disabled={blocked !== null} title={blocked ?? "Open shell"} aria-label={`Open shell in ${title(r)}`} onClick={() => void openShell(dine, r, (agent) => onOpen(agent))} icon={Icon.terminal} />
 			{stop && (
 				<ConfirmButton class="btn-quiet card-act" disabled={stop.disabled !== null} label={isShell(r.agent.harness) ? "Close shell" : `Stop ${subtitle(r)}`} confirm={isShell(r.agent.harness) ? "Close?" : "Stop?"} onConfirm={() => void act(dine, r, "stop_agent", () => {})} icon={Icon.stop} />

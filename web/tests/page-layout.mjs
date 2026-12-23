@@ -36,6 +36,14 @@ const pickWorkflow = async (p, name) => {
 	await p.locator("#start-from").click();
 	await p.getByRole("option", { name: new RegExp(name) }).click();
 };
+/** Opens Rename for the first agent: its row's button, or on a touch screen its page's More menu. */
+const renameAgent = async (p, menu = false) => {
+	const b = p.locator('.card-act[aria-label^="Rename"]').first();
+	if (!menu && (await b.isVisible())) return b.click({ force: true });
+	await p.locator(".ag-row-btn").first().click();
+	await p.getByRole("button", { name: "More", exact: true }).click();
+	await p.getByRole("menuitem", { name: "Rename" }).click();
+};
 export const pages = [
 	// New agent's start line closes the form in its column, not a bar along the panel's foot.
 	{ name: "new-agent", open: (p) => go(p, { name: "new" }) },
@@ -78,6 +86,27 @@ export const pages = [
 		name: "agents-picked",
 		open: async (p) => {
 			for (const b of (await p.locator(".pick").all()).slice(0, 2)) await b.click({ force: true });
+		},
+	},
+	// Rename in an agent's More menu and on a group's heading; then the list with a group and an agent renamed (on a row's
+	// button where there is one; a touch screen has none, so the agent's More menu).
+	{ name: "rename-agent", open: (p) => renameAgent(p, true), full: true },
+	{ name: "rename-group", open: (p) => p.locator(".repo-rename").first().click({ force: true }) },
+	{
+		name: "agents-renamed",
+		open: async (p) => {
+			await p.locator(".repo-rename").first().click({ force: true });
+			await p.locator("#rename-group-name").fill("Billing");
+			await p.locator("#rename-group-name").press("Enter");
+			await p.locator("#rename-group-name").waitFor({ state: "detached" });
+			const touch = !(await p.locator('.card-act[aria-label^="Rename"]').first().isVisible());
+			await renameAgent(p);
+			await p.locator("#rename-agent-name").fill("Setup only");
+			await p.locator("#rename-agent-name").press("Enter");
+			await p.locator("#rename-agent-name").waitFor({ state: "detached" });
+			if (touch) await path(p, "/");
+			// The list, once the toasts that said so are gone.
+			await p.waitForFunction(() => !document.querySelector(".toasts > *"), null, { timeout: 15000 });
 		},
 	},
 	{ name: "notices", open: (p) => p.getByRole("button", { name: /^Notifications/ }).first().click() },
@@ -448,7 +477,8 @@ async function generic() {
 	// A bar that stays put (sticky or fixed) covers nothing at the page's top, nor at its foot.
 	const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 	const scrollers = [document.scrollingElement, ...all.filter((e) => /auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 1)];
-	const bars = () => all.filter((e) => /sticky|fixed/.test(getComputedStyle(e).position) && shown(e) && !e.closest("[role=dialog], dialog, .bell-panel, .menu, [role=menu], [role=listbox]"));
+	// A modal dialog's own frame (its scrim and wrap) covers the page on purpose.
+	const bars = () => all.filter((e) => /sticky|fixed/.test(getComputedStyle(e).position) && shown(e) && !e.closest("[role=dialog], dialog, .bell-panel, .menu, [role=menu], [role=listbox]") && !e.querySelector("[aria-modal=true]"));
 	const items = all.filter((e) => e.matches("h1, h2, h3, p, li, label, button, a, input, select, textarea, .card, [role=row]") && !e.closest("[role=dialog], dialog, .bell-panel, [role=menu], [role=listbox]"));
 	// The page's top is what a bar along the window's top must leave in view, its foot what a bar along the bottom must.
 	const covered = (where) => {

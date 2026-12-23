@@ -43,3 +43,26 @@ test("a sandbox with no repository is its own group, last", () => {
 		[["acme/api"], []],
 	);
 });
+
+test("a group name of its owner's stands in place of the repositories, whatever the case; unnamed sandboxes keep theirs", () => {
+	const named: Record<string, string> = { a: "Billing", b: "billing", c: "Docs" };
+	const gs = groupRows([row("a", ["work"], "idle"), row("b", ["acme/api"], "idle"), row("c", [], "idle"), row("d", ["acme/api"], "idle"), row("e", [], "idle")], (r) => r.repos, (r) => r.bucket, (r) => (named[r.id] ? { name: named[r.id] } : undefined));
+	assert.deepEqual(
+		gs.map((g) => [g.name ?? null, g.repos, g.rows.map((r) => r.id)]),
+		[
+			[null, ["acme/api"], ["d"]],
+			["Billing", ["acme/api", "work"], ["a", "b"]],
+			["Docs", [], ["c"]],
+			[null, [], ["e"]],
+		],
+	);
+});
+
+test("one person's group name never gathers another person's sandboxes", () => {
+	const owner: Record<string, string> = { a: "alice@example.com", b: "bob@example.com", c: "alice@example.com" };
+	const gs = groupRows([row("a", ["acme/api"], "idle"), row("b", ["acme/web"], "idle"), row("c", ["acme/web"], "idle")], (r) => r.repos, (r) => r.bucket, (r) => ({ name: "Billing", owner: owner[r.id] }));
+	assert.deepEqual(
+		gs.map((g) => g.rows.map((r) => r.id)),
+		[["a", "c"], ["b"]],
+	);
+});

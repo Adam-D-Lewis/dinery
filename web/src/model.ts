@@ -163,9 +163,16 @@ export function title(r: Row): string {
 	return r.workspace.projects.join(", ") || r.workspace.name;
 }
 
-/** The agent's name wherever it is listed: the first line of what it was asked,
+/** The agent's name wherever it is listed: the name its owner gave it, else the first line of what it was asked,
  * cut near 60 characters at a word, or what runs. `fullAsk` has the whole prompt. */
 export function subtitle(r: Row): string {
+	if (!r.sandbox && r.agent.name) return r.agent.name;
+	return askLine(r);
+}
+
+/** What lists the agent when it has no name: the first line of what it was asked, cut near 60 characters at a word, or
+ * what runs. */
+export function askLine(r: Row): string {
 	const ask = fullAsk(r);
 	return activityLine(ask.split("\n").find((l) => l.trim()), 60) ?? ask;
 }

@@ -10542,7 +10542,7 @@ a.btn-primary {
 }
 
 /* On a touch screen there is no hover to bring them out, and shown on every row they sat on the status and the time.
-   The agent's own page has the same three in its More menu, and selecting rows stops or deletes several. */
+   The agent's own page has the same four in its More menu, and selecting rows stops or deletes several. */
 @media (hover: none) {
 	.ag-table .ag-row .card-actions {
 		display: none;
@@ -11114,6 +11114,29 @@ a.ag-row-btn {
 	overflow: hidden;
 	white-space: nowrap;
 	text-overflow: ellipsis;
+}
+
+/* Rename beside a group's name; with a mouse it shows while the heading is hovered or a key moved focus into it. */
+.repo-rename {
+	margin-left: -10px;
+	color: var(--ink-3);
+}
+
+/* As a row's own quick actions. */
+.repo-rename:hover {
+	background: color-mix(in srgb, var(--ink) 8%, transparent);
+	color: var(--ink);
+}
+
+@media (hover: hover) {
+	.repo-rename.icon-btn {
+		width: 32px;
+		height: 32px;
+	}
+
+	.repo-title:not(:hover, :has(:focus-visible)) .repo-rename {
+		opacity: 0;
+	}
 }
 
 .repo-counts {

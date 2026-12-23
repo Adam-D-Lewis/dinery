@@ -509,3 +509,10 @@
 		color: var(--ink-2);
 	}
 }
+
+/* A dialog's form (rename.tsx): its field, any error, then its buttons, spaced as the token dialog's. */
+.name-dialog-form {
+	display: flex;
+	flex-direction: column;
+	gap: var(--s3);
+}

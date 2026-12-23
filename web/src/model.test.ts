@@ -349,3 +349,11 @@ test("a repo with no known owner reads by its name alone, and a sandbox with no 
 	assert.deepEqual(agentHeading(headed("x", ["notes"])).repo, { label: "notes", owner: null });
 	assert.equal(agentHeading(headed("x", [])).repo, null);
 });
+
+test("an agent given a name is listed by it; without one, by the first line of its prompt", () => {
+	const named = (name: string | undefined): Row => ({ ...asked("Run the setup script and stop"), agent: { ...asked("Run the setup script and stop").agent, name } });
+	assert.equal(subtitle(named("Billing fixes")), "Billing fixes");
+	assert.equal(subtitle(named(undefined)), "Run the setup script and stop");
+	// The whole prompt stays what it was asked.
+	assert.equal(fullAsk(named("Billing fixes")), "Run the setup script and stop");
+});

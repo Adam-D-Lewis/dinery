@@ -30,6 +30,7 @@ import { goTo } from "./link";
 import { desktop } from "./shell";
 import { claiming, SharedSize, type Grid } from "./shared-size";
 import { act, LifecycleItems, openShell, ShellItem, shellBlocker, StartButton } from "./lifecycle-menu";
+import { RenameAgentDialog } from "./rename";
 import { resumeOnOpen } from "./lifecycle";
 import { crashed } from "./recovery";
 import { CheckpointsButton, DownloadFilesButton, FailureLogButton, RecoverButton } from "./recovery-view";
@@ -394,6 +395,7 @@ export function TerminalView({ dine, row, onBack, onSettings, onBrowser, onChang
 	const heading = agentHeading(row);
 	const [vitals, setVitals] = useState(false);
 	const [resize, setResize] = useState(false);
+	const [renaming, setRenaming] = useState(false);
 	/** The OOM kill whose banner was dismissed, by its time. */
 	const resizeSheet = usePresence(resize, 200);
 	const [resume, setResume] = useState(false);
@@ -852,6 +854,12 @@ export function TerminalView({ dine, row, onBack, onSettings, onBrowser, onChang
 							</button>
 						)}
 						<p class="menu-group" role="presentation">Work</p>
+						{!row.sandbox && !isShell(row.agent.harness) && (
+							<button role="menuitem" onClick={() => setRenaming(true)} title="A name of your own, in place of its first message">
+								<Icon.pencil size={16} />
+								<span>Rename</span>
+							</button>
+						)}
 						<button role="menuitem" onClick={onChanges} title="Diffs, commits and what is pushed">
 							<Icon.branch size={16} />
 							<span>Changes</span>
@@ -1065,6 +1073,7 @@ export function TerminalView({ dine, row, onBack, onSettings, onBrowser, onChang
 			)}
 			{vitals && <VitalsSheet dine={dine} row={row} onClose={() => setVitals(false)} />}
 			{resizeSheet.mounted && <ResizeSheet dine={dine} row={row} onClose={() => setResize(false)} closing={resizeSheet.closing} />}
+			{renaming && <RenameAgentDialog dine={dine} row={row} onClose={() => setRenaming(false)} />}
 			{resumeSheet.mounted && <ResumeSheet dine={dine} row={row} onClose={() => setResume(false)} closing={resumeSheet.closing} />}
 			{allSheet.mounted && !wide && <PortSheet dine={dine} row={row} ports={ports} onBrowser={onBrowser} onClose={closeAll} closing={allSheet.closing} />}
 			<p class="visually-hidden" aria-live="polite">
