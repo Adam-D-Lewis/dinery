@@ -234,6 +234,20 @@ impl Daemon {
         told: Vec<String>,
         how: How,
     ) {
+        // Typed in before: what the program took meanwhile first. A prompt
+        // it submitted while dined was away is kept by its session and told
+        // to a watcher as it attaches; dined's own watcher may not have heard
+        // it yet (a dined just started again). Before, the message was typed
+        // in again at once, and the agent got it twice.
+        if self.typed_before(agent, id) {
+            if let Err(e) = self.hear_kept_proofs(w, agent).await {
+                tracing::debug!("{agent}: message {id} waits: its session's proofs: {e:#}");
+                return;
+            }
+            if self.read(agent, id) {
+                return;
+            }
+        }
         // A status after typing began is the agent taking it.
         let at = super::now_ms();
         let attempt = attempt_id();
@@ -366,6 +380,72 @@ impl Daemon {
         if let Some(id) = read {
             tracing::info!("{agent}: took message {id}");
         }
+    }
+
+    /// Whether message `id` of `agent` was typed in before (it has an attempt).
+    fn typed_before(&self, agent: &AgentId, id: u64) -> bool {
+        self.message(agent, id, |m| !m.attempts.is_empty())
+    }
+
+    /// Whether message `id` of `agent` is read.
+    fn read(&self, agent: &AgentId, id: u64) -> bool {
+        self.message(agent, id, |m| m.read_ms.is_some())
+    }
+
+    fn message(&self, agent: &AgentId, id: u64, f: impl Fn(&AgentMessage) -> bool) -> bool {
+        self.get(&agent.workspace).is_some_and(|w| {
+            w.agents
+                .iter()
+                .find(|b| b.index == agent.index)
+                .and_then(|b| b.inbox.iter().find(|m| m.id == id))
+                .is_some_and(f)
+        })
+    }
+
+    /// Hears every prompt `agent`'s session kept (`TermFrame::Took`), as a
+    /// watcher does on attach, each applied (`on_took`): the session tells
+    /// them all before its first status.
+    async fn hear_kept_proofs(
+        &self,
+        w: &crate::model::Workspace,
+        agent: &AgentId,
+    ) -> anyhow::Result<()> {
+        let mut child = self
+            .msb_for(w)?
+            .exec_stream(
+                &w.id.sandbox_name(),
+                As::Agent,
+                &["dine-guest", "session", "attach", &agent.to_string()],
+            )
+            .await?;
+        let mut stdin = child.stdin.take().expect("piped");
+        let mut stdout = child.stdout.take().expect("piped");
+        let hello = AttachHello {
+            interactive: false,
+            cols: 0,
+            rows: 0,
+            activity: false,
+            proofs: true,
+        };
+        let heard = async {
+            stdin.write_all(&TermFrame::Hello(hello).encode()).await?;
+            let (mut dec, mut buf) = (TermDecoder::default(), [0u8; 4096]);
+            loop {
+                while let Some(f) = dec.next_frame()? {
+                    match f {
+                        TermFrame::Took(t) => self.on_took(agent, &t),
+                        TermFrame::Status(_) | TermFrame::Exit(_) => return Ok(()),
+                        _ => {}
+                    }
+                }
+                let n = stdout.read(&mut buf).await?;
+                anyhow::ensure!(n > 0, "its session ended before its status");
+                dec.push(&buf[..n]);
+            }
+        };
+        let r = tokio::time::timeout(ANSWER, heard).await;
+        let _ = child.kill().await;
+        r.map_err(|_| anyhow::anyhow!("its session did not answer within {ANSWER:?}"))?
     }
 
     /// The agent's prompt hook works: it reported a prompt. Kept, so a
