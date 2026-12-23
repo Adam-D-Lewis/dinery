@@ -1030,8 +1030,13 @@ fn a_prompt_submitted_after_an_attempt_is_told_with_that_attempt() {
     );
     typist.send(TermFrame::Expect("attempt-1".into()));
     // The typist's frames are read in order: its attempt is in before
-    // anything it types, so before the prompt it takes.
+    // anything it types, so before the prompt it takes. The prompt is
+    // submitted once what was typed reached the program (its terminal
+    // echoes it), as a program submits only what it was given. Before, the
+    // test submitted at once, and the hook's report, on a connection of
+    // its own, could come before the session read the attempt.
     typist.send(TermFrame::Data(b"x".to_vec()));
+    typist.until(|text, _| text.contains('x'));
     let mut w = with_proofs(&dir, "p1", false);
     w.until(|_, f| f.iter().any(|f| matches!(f, TermFrame::Status(_))));
     submit(&dir, "p1", "  fix the build\r\nthen push \n");
