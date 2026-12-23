@@ -37,7 +37,14 @@ impl Drop for Server {
 }
 
 fn start(run_dir: &Path, id: &str, argv: &[&str]) -> Server {
+    start_with(run_dir, id, &[], argv)
+}
+
+/// `start`, with `env` in the session server's environment, as dined
+/// launches it.
+fn start_with(run_dir: &Path, id: &str, env: &[(&str, &str)], argv: &[&str]) -> Server {
     let child = Command::new(BIN)
+        .envs(env.iter().copied())
         .env("DINE_RUN", run_dir)
         .env("HOME", run_dir)
         .current_dir(run_dir)
@@ -1084,25 +1091,79 @@ fn proofs_outlive_the_sessions_server() {
     assert_eq!(t[0].hash, dine_proto::prompt_hash("write the changelog"));
 }
 
-/// An agent whose hooks say when it works (dined says so, `HooksOnly`):
-/// its output alone never says working, so a program started again that
-/// draws itself, or echoes what is typed, takes no turn. Once quiet it is
-/// idle; a hook says working.
+/// A session dined launches for an agent whose hooks say when it works
+/// (`DINE_HOOKS_ONLY` in its environment) is hooks-only before its program
+/// prints anything: a program started again that draws itself at once, or
+/// echoes what dined types on another connection, takes no turn, whoever
+/// attaches when. Before, dined said so only with a `HooksOnly` frame once
+/// its watcher had attached, and output before that frame, or typed on
+/// another connection while it was on its way, read as working: a turn the
+/// agent never took. Its program does not get the variable.
+#[test]
+fn a_session_launched_hooks_only_never_says_working_on_output() {
+    let dir = tempdir();
+    let script = "echo \"hooks=${DINE_HOOKS_ONLY:-none}\"; i=0; while [ $i -lt 20 ]; do echo draw; sleep 0.05; i=$((i+1)); done; while :; do read line; echo \"echo $line\"; done";
+    let _s = start_with(
+        &dir,
+        "h2",
+        &[("DINE_HOOKS_ONLY", "1")],
+        &["sh", "-c", script],
+    );
+    // Attached while it draws itself, and typed into on another connection.
+    let mut w = with_proofs(&dir, "h2", false);
+    let mut t = Client::attach(&dir, "h2", true);
+    t.send(TermFrame::Data(b"one\r".to_vec()));
+    let (_, frames) = w.until(|_, f| f.contains(&TermFrame::Status(AgentStatus::Idle)));
+    t.send(TermFrame::Data(b"two\r".to_vec()));
+    std::thread::sleep(Duration::from_millis(600));
+    let (_, more) = w.until(|_, _| true);
+    let seen: Vec<_> = frames.iter().chain(&more).collect();
+    assert!(
+        !seen.contains(&&TermFrame::Status(AgentStatus::Working)),
+        "{seen:?}"
+    );
+    let (text, _) = t.until(|text, _| text.contains("hooks="));
+    assert!(text.contains("hooks=none"), "{text:?}");
+    let hook = Command::new(BIN)
+        .env("DINE_RUN", &dir)
+        .env("DINE_SESSION", "h2")
+        .args(["hook", "working"])
+        .status()
+        .unwrap();
+    assert!(hook.success());
+    w.until(|_, f| f.contains(&TermFrame::Status(AgentStatus::Working)));
+}
+
+/// An agent whose hooks say when it works, told so by a `HooksOnly` frame
+/// (a session launched before dined said it at launch): its output alone
+/// never says working once the session has answered the frame with its
+/// status, so a program started again that draws itself, or echoes what
+/// is typed, takes no turn. Once quiet it is idle; a hook says working.
+/// Before, nothing answered the frame, and input typed on another
+/// connection right after it could be taken first.
 #[test]
 fn with_hooks_only_output_never_says_working() {
     let dir = tempdir();
     let script = "sleep 0.5; while :; do read line; echo \"echo $line\"; done";
     let _s = start(&dir, "h1", &["sh", "-c", script]);
     let mut w = with_proofs(&dir, "h1", false);
-    let (_, first) = w.until(|_, f| f.contains(&TermFrame::Proofs(dine_proto::term::PROOFS_LEVEL)));
+    // Attached: `Proofs`, then its status.
+    w.until(|_, f| {
+        f.contains(&TermFrame::Proofs(dine_proto::term::PROOFS_LEVEL))
+            && f.iter().any(|f| matches!(f, TermFrame::Status(_)))
+    });
     w.send(TermFrame::HooksOnly);
+    // Taken: the session answers with its status (its program prints
+    // nothing until typed into, so no other status comes first).
+    w.until(|_, f| f.iter().any(|f| matches!(f, TermFrame::Status(_))));
     let mut t = Client::attach(&dir, "h1", true);
     t.send(TermFrame::Data(b"one\r".to_vec()));
     let (_, frames) = w.until(|_, f| f.contains(&TermFrame::Status(AgentStatus::Idle)));
     t.send(TermFrame::Data(b"two\r".to_vec()));
     std::thread::sleep(Duration::from_millis(600));
     let (_, more) = w.until(|_, _| true);
-    let seen: Vec<_> = first.iter().chain(&frames).chain(&more).collect();
+    // From the answer on; before it the frame had not taken effect.
+    let seen: Vec<_> = frames.iter().chain(&more).collect();
     assert!(
         !seen.contains(&&TermFrame::Status(AgentStatus::Working)),
         "{seen:?}"

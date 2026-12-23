@@ -248,7 +248,11 @@ pub fn run(id: &str, argv: &[String]) -> io::Result<i32> {
     let master = Arc::new(File::from(master));
     set_size(&master, 80, 24);
 
+    // Hooks-only from the start when dined launched it so, before its
+    // program prints anything; the program never sees the variable.
+    let hooks_only = std::env::var_os(dine_proto::term::HOOKS_ONLY_ENV).is_some();
     let mut cmd = Command::new(&argv[0]);
+    cmd.env_remove(dine_proto::term::HOOKS_ONLY_ENV);
     cmd.args(&argv[1..])
         .stdin(Stdio::from(slave.try_clone()?))
         .stdout(Stdio::from(slave.try_clone()?))
@@ -263,9 +267,13 @@ pub fn run(id: &str, argv: &[String]) -> io::Result<i32> {
     // A session leader's process group id is its pid.
     let group = rustix::process::Pid::from_raw(child.id() as i32);
 
+    let mut tracker = StatusTracker::default();
+    if hooks_only {
+        tracker.hooks_only();
+    }
     let shared = Arc::new(Mutex::new(Shared {
         history: History::new(80, 24, SCROLLBACK),
-        tracker: StatusTracker::default(),
+        tracker,
         sent: AgentStatus::Starting,
         exit: None,
         group,
@@ -531,6 +539,8 @@ fn serve(mut conn: UnixStream, shared: &Arc<Mutex<Shared>>, master: &File, id: &
                     let mut s = shared.lock().unwrap();
                     s.tracker.hooks_only();
                     s.publish_status(Instant::now());
+                    // Taken: what this client sends next is handled after it.
+                    let _ = reply.send(TermFrame::Status(s.sent).encode());
                 }
                 Ok(Some(TermFrame::PromptLog(kind))) if hello.proofs => {
                     watch_prompt_log(shared, id, &kind);

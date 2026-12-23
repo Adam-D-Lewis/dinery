@@ -130,6 +130,7 @@ mod handoff;
 mod handoff_cred;
 mod handoff_http;
 mod harness;
+mod hooks_only;
 mod host_setup;
 mod identity;
 mod identity_daemon;

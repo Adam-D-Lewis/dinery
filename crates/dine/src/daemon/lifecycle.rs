@@ -913,10 +913,25 @@ impl Daemon {
                 merge_pi_models(msb, w).await?;
             }
         }
-        let mut argv: Vec<String> = ["dine-guest", "session", "run", &id, "--"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+        // An agent whose hooks say when it works: its session is hooks-only
+        // from the start, so the program drawing itself, or echoing what
+        // dined types, is no turn. Before, a frame said so once dined's
+        // watcher had attached, and what came first read as one. A
+        // dine-guest from before it ignores the variable.
+        let hooks = harness::preset(&a.harness)?
+            .is_some_and(|p| p.status == dine_proto::StatusMethod::Hooks);
+        let mut argv: Vec<String> = Vec::new();
+        if hooks {
+            argv.extend([
+                "env".to_owned(),
+                format!("{}=1", dine_proto::term::HOOKS_ONLY_ENV),
+            ]);
+        }
+        argv.extend(
+            ["dine-guest", "session", "run", &id, "--"]
+                .iter()
+                .map(|s| s.to_string()),
+        );
         argv.extend(command);
         self.forget_pid(&w.agent_id(a));
         msb.exec_detached(&w.id.sandbox_name(), As::Agent, &a.cwd, &argv)

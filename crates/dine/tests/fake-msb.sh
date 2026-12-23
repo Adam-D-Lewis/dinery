@@ -349,6 +349,15 @@ exec)
 		shift
 	done
 	shift
+	# `env K=V... CMD`, as dined launches a session with a variable set:
+	# CMD runs with them.
+	if [ "$1" = env ]; then
+		shift
+		while case $1 in *=*) true ;; *) false ;; esac; do
+			export "$1"
+			shift
+		done
+	fi
 	vm=$D/vms/$name
 	[ -d "$vm" ] || {
 		echo "sandbox $name not found" >&2
@@ -397,6 +406,8 @@ exec)
 		fi
 		echo "$*" >"$ses/$id"
 		printf '%s' "$guest_env" >"$ses/$id.env"
+		# <session>.hooks-only: dined launched it hooks-only (DINE_HOOKS_ONLY).
+		[ -n "${DINE_HOOKS_ONLY:-}" ] && : >"$ses/$id.hooks-only"
 		# Each launch is its own program, with a pid of its own: counted
 		# under a lock, as sandboxes launch at the same moment.
 		n=$(flock "$D/next-pid.lock" sh -c 'n=$(($(cat "$1" 2>/dev/null || echo 1000) + 1)); echo "$n" >"$1"; echo "$n"' sh "$D/next-pid")

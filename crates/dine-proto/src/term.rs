@@ -51,7 +51,11 @@ pub enum TermFrame {
     Took(crate::Took),
     /// From dined, to a session that said `Proofs`: its agent's hooks say
     /// when it works, so its output alone never says working (a program
-    /// started again draws itself before any hook, which is no turn).
+    /// started again draws itself before any hook, which is no turn). The
+    /// session answers with its `Status`, once the frame has taken effect.
+    /// dined launches such a session with `HOOKS_ONLY_ENV` instead, so it
+    /// holds from the program's first output; the frame is for a session
+    /// launched before that.
     HooksOnly,
     /// From dined, to a session that said `Proofs`: its program records
     /// each prompt it takes in a file of this kind (`"aider-chat"`), which
@@ -78,6 +82,12 @@ const SUBMITTED: u8 = 15;
 const TOOK: u8 = 16;
 const HOOKS_ONLY: u8 = 17;
 const PROMPT_LOG: u8 = 18;
+
+/// Set in a session server's environment when dined launches it for an
+/// agent whose hooks say when it works: hooks-only (`HooksOnly`) from its
+/// start, before its program prints anything. A dine-guest from before it
+/// ignores it.
+pub const HOOKS_ONLY_ENV: &str = "DINE_HOOKS_ONLY";
 
 /// What a session of this build understands besides `Proofs` itself:
 /// 1 adds `HooksOnly`, `PromptLog`, and `Submitted` naming its source.
