@@ -426,6 +426,7 @@ impl Daemon {
             rows: 0,
             activity: false,
             proofs: true,
+            from: None,
         };
         let heard = async {
             stdin.write_all(&TermFrame::Hello(hello).encode()).await?;
