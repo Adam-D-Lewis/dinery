@@ -147,6 +147,7 @@ function paintImages(root: HTMLElement, loader: ImageLoader, paths: string[]) {
 			delete img.dataset.tries;
 		}
 		if (s.state === "loading") img.classList.add("is-loading");
+		if (s.state === "failed") img.classList.remove("is-loading");
 		img.classList.toggle("is-failed", s.state === "failed");
 		let note = img.nextElementSibling instanceof HTMLElement && img.nextElementSibling.dataset.retry === img.dataset.slot ? img.nextElementSibling : null;
 		if (s.state === "failed" && !note) {

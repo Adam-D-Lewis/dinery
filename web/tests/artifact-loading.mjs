@@ -27,7 +27,8 @@ const look = (p) =>
 		return {
 			all: imgs.length,
 			shown: imgs.filter((i) => i.complete && i.naturalWidth > 0 && !i.classList.contains("is-loading")).length,
-			waiting: imgs.filter((i) => i.classList.contains("is-loading") && i.getBoundingClientRect().height > 40).length,
+			waiting: imgs.filter((i) => i.classList.contains("is-loading")).length,
+			boxed: imgs.filter((i) => i.classList.contains("is-loading") && i.getBoundingClientRect().height > 40).length,
 			broken: imgs.filter((i) => !i.classList.contains("is-loading") && !i.classList.contains("is-failed") && (!i.complete || i.naturalWidth === 0)).length,
 			failed: [...document.querySelectorAll(".artifact-img-failed")].map((b) => b.textContent),
 		};
@@ -67,7 +68,7 @@ async function until(p, done, ms) {
 	const { p, ctx } = await open("&net=500k");
 	const early = await until(p, (l) => l.shown >= 1, 4_000);
 	check(early.shown >= 1 && early.shown < PAGES, `500 KB/s: the first images show before the last has arrived (${JSON.stringify(early)})`);
-	check(early.waiting === PAGES - early.shown && early.broken === 0, `500 KB/s: the others wait in a placeholder, none broken (${JSON.stringify(early)})`);
+	check(early.waiting === PAGES - early.shown && early.boxed === early.waiting && early.broken === 0, `500 KB/s: the others wait in a placeholder, none broken (${JSON.stringify(early)})`);
 	if (shots) await p.screenshot({ path: `${shots}/loading-500k.png`, fullPage: true });
 	// Download .html before they are all here: it waits, then keeps every image.
 	const saved = p.waitForEvent("download", { timeout: 30_000 });
@@ -97,6 +98,7 @@ async function until(p, done, ms) {
 	const l = await until(p, (l) => l.shown === PAGES - 1 && l.failed.length === 1, 15_000);
 	check(l.shown === PAGES - 1 && l.broken === 0, `one lost: the other ${PAGES - 1} show (${JSON.stringify(l)})`);
 	check(l.failed.length === 1 && l.failed[0].includes("pages/page-05.svg did not load"), `one lost: it says it did not load, with a retry (${JSON.stringify(l.failed)})`);
+	check(l.waiting === 0, `one lost: nothing is left waiting (${JSON.stringify(l)})`);
 	if (shots) await p.screenshot({ path: `${shots}/one-failed.png`, fullPage: true });
 	let downloaded = false;
 	p.on("download", () => (downloaded = true));
