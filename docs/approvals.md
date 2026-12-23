@@ -63,7 +63,9 @@ The message is posted as plain text exactly as shown: Slack's markup (`*bold*`, 
 
 ## Sandboxes on a worker
 
-A worker never holds a credential granted with approval. A sandbox there asks through its worker; the control plane checks its grant ledger (which records the grant with approval like any other, opened only by your device's signed request), keeps the request, and sends what you approve, from the control plane. Approve it there: the app lists every machine's requests together. A worker cannot ask for a sandbox the ledger gives no such grant, nor read another sandbox's requests.
+A worker never holds a credential granted with approval. A sandbox there asks through its worker; the control plane checks its grant ledger (which records the grant with approval like any other, opened only by your device's signed request), keeps the request, and sends what you approve, from the control plane. Approve it there: the app lists every machine's requests together. A worker cannot ask for a sandbox the ledger gives no such grant, nor read another sandbox's requests. Its sandboxes together have at most 20 requests waiting. A sandbox removed while the control plane is away is told to it again every 30 seconds until it hears, and a request of a machine that left the fleet is never done.
+
+A compromised worker can still keep asking for its sandboxes' grants with approval after you revoke them there (the control plane learns of a revoke from the worker): each request still needs your approval. Remove the worker from the fleet to end them.
 
 ## What is sent is what you approved
 

@@ -372,7 +372,7 @@ impl Ledger {
     /// `w` on `machine` is gone: its grants end.
     pub fn close(&mut self, machine: &str, w: &WorkspaceId, now_ms: u64) {
         if let Some(row) = self.rows.get_mut(machine).and_then(|ws| ws.remove(w)) {
-            let names: Vec<String> = row.credentials.into_iter().collect();
+            let names: Vec<String> = row.credentials.into_iter().chain(row.ask).collect();
             self.log(
                 now_ms,
                 machine,

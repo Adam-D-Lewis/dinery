@@ -1841,6 +1841,20 @@ impl Daemon {
         if let PolicyChange::Grant { credential } = change {
             crate::policy::require_held(std::slice::from_ref(credential), &granted)?;
         }
+        // On a worker, the control plane's ledger must have taken it.
+        if let PolicyChange::GrantAsk { credential } = change
+            && !self.is_control_plane()
+            && !self
+                .held_ask
+                .lock()
+                .unwrap()
+                .get(id)
+                .is_some_and(|a| a.contains(credential))
+        {
+            anyhow::bail!(
+                "the control plane did not grant {credential} with approval to {id}; ask again from the app or a device of the fleet"
+            );
+        }
         secret_args(&policy, &granted)?;
         self.msb.check_credentials(&policy, &granted)?;
         self.msb.check(&policy)?;

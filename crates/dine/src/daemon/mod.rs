@@ -216,6 +216,10 @@ pub struct Daemon {
     /// On a worker, the credentials each of its sandboxes is granted, as
     /// the control plane gave them. In memory only, never on disk.
     held: Mutex<HashMap<WorkspaceId, Vec<crate::vault::Credential>>>,
+    /// On a worker: per sandbox, what the control plane's ledger gave it
+    /// with approval at the last hold, so a grant it refused is not taken
+    /// for granted.
+    held_ask: Mutex<HashMap<WorkspaceId, Vec<String>>>,
     /// On a worker: sandboxes whose credentials came from its sealed copy
     /// after a start, to load again from the control plane once it answers.
     held_stale: Mutex<std::collections::HashSet<WorkspaceId>>,
@@ -634,6 +638,7 @@ pub async fn run(
         schedules: Mutex::new(schedules),
         db,
         held: Mutex::default(),
+        held_ask: Mutex::default(),
         held_stale: Mutex::default(),
         ledger: Mutex::default(),
         sealed: sealed.clone(),
@@ -771,6 +776,7 @@ pub async fn run(
         }
     });
     tokio::spawn(d.clone().chrome_rehold_loop());
+    tokio::spawn(d.clone().grants_close_loop());
     // Sign-ins left open across a restart still end on time.
     d.expire_signins();
     tokio::spawn(d.clone().creds_changed_loop());
@@ -2237,11 +2243,15 @@ impl Daemon {
                 };
                 self.cp_approval_ask(from, action, credential)?
             }
-            Request::CpApprovalGet { workspace, id } => {
+            Request::CpApprovalGet {
+                workspace,
+                born,
+                id,
+            } => {
                 let Principal::Machine(k) = p else {
                     anyhow::bail!("not allowed")
                 };
-                self.cp_approval_get(&k.to_string(), &workspace, &id)?
+                self.cp_approval_get(&k.to_string(), &workspace, born.as_deref(), &id)?
             }
             Request::CpAwsSign { request } => {
                 let r: crate::aws_proxy::Relayed = serde_json::from_str(&request.0)?;

@@ -520,7 +520,7 @@ impl Daemon {
                 }
             }
         }
-        let granted: Vec<String> = self.ledger_edit(|l| {
+        let (granted, asks): (Vec<String>, Vec<String>) = self.ledger_edit(|l| {
             opened.retain(|(a, nonce)| {
                 let why = match (nonce, &workspace, &a.workspace) {
                     (Some(n), ..) if !l.use_nonce(n, now) => {
@@ -535,6 +535,7 @@ impl Daemon {
                 tracing::warn!("refused a grant {machine} asked for: {why}");
                 false
             });
+            let mut asks = Vec::new();
             let out: Vec<String> = match &workspace {
                 // A removed sandbox: every grant of it ends. A revoke of
                 // its last credential narrows below, keeping its profiles.
@@ -551,6 +552,7 @@ impl Daemon {
                     l.narrow_asking(machine, w, &asking.ask, now);
                     l.born_as(machine, w, asking.born.as_deref(), now);
                     let row = l.row(machine, w).cloned().unwrap_or_default();
+                    asks = row.ask.iter().cloned().collect();
                     names
                         .iter()
                         .filter(|n| row.credentials.contains(*n))
@@ -585,7 +587,7 @@ impl Daemon {
                     "values sent to the machine",
                 );
             }
-            out
+            (out, asks)
         })?;
         // A sandbox about to boot gets cloud tokens that last.
         if !granted.is_empty() {
@@ -602,7 +604,11 @@ impl Daemon {
                 ..c
             })
             .collect();
-        held(&out)
+        let mut r = held(&out)?;
+        if let Response::HeldCredentials { ask, .. } = &mut r {
+            *ask = asks;
+        }
+        Ok(r)
     }
 
     /// On the control plane: each sandbox on another machine granted
@@ -674,25 +680,79 @@ impl Daemon {
     }
 
     /// On a worker: sandbox `w` is gone; the control plane drops its grants.
+    /// Told again until it hears (`grants_close_loop`), so a removal while
+    /// it is away never leaves a grant (one with approval included) behind.
     pub(super) async fn grants_close(&self, w: &WorkspaceId) {
         if self.is_control_plane() {
             return;
         }
-        let r = self
-            .ask_cp(&Request::CpCredentials {
-                names: Some(vec![]),
-                workspace: Some(w.clone()),
-                proofs: vec![],
-                removed: true,
-                ask: vec![],
-                born: None,
-            })
-            .await;
-        if let Err(e) = r {
-            tracing::info!("{w}: telling the control plane its grants end: {e:#}");
+        if let Err(e) = self.tell_grants_closed(w).await {
+            tracing::info!("{w}: telling the control plane its grants end: {e:#}; trying again");
+            self.edit_to_close(|l| {
+                if !l.contains(w) {
+                    l.push(w.clone());
+                }
+            });
+        }
+    }
+
+    async fn tell_grants_closed(&self, w: &WorkspaceId) -> anyhow::Result<()> {
+        self.ask_cp_ok(&Request::CpCredentials {
+            names: Some(vec![]),
+            workspace: Some(w.clone()),
+            proofs: vec![],
+            removed: true,
+            ask: vec![],
+            born: None,
+        })
+        .await
+        .map(drop)
+    }
+
+    /// The removed sandboxes whose end the control plane has not heard yet,
+    /// changed by `f` and kept (`TO_CLOSE`), across restarts too.
+    fn edit_to_close(&self, f: impl FnOnce(&mut Vec<WorkspaceId>)) -> Vec<WorkspaceId> {
+        let _one = self.ledger.lock().unwrap();
+        let path = self.data_dir.join(TO_CLOSE);
+        let mut l: Vec<WorkspaceId> = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        f(&mut l);
+        let kept = match l.is_empty() {
+            true => match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            },
+            false => crate::fsutil::write_private(&path, &serde_json::to_vec(&l).expect("ids")),
+        };
+        if let Err(e) = kept {
+            tracing::warn!("keeping the sandboxes whose grants end: {e}");
+        }
+        l
+    }
+
+    /// On a worker: tells the control plane again, every 30 s, of every
+    /// removed sandbox it has not heard of yet.
+    pub(super) async fn grants_close_loop(self: Arc<Self>) {
+        if self.is_control_plane() {
+            return;
+        }
+        loop {
+            for w in self.edit_to_close(|_| {}) {
+                if self.tell_grants_closed(&w).await.is_ok() {
+                    self.edit_to_close(|l| l.retain(|x| x != &w));
+                    tracing::info!("{w}: the control plane heard its grants end");
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         }
     }
 }
+
+/// On a worker, the removed sandboxes whose end the control plane has not
+/// heard yet, in the data directory.
+const TO_CLOSE: &str = "grants-to-close.json";
 
 /// What a worker says of a sandbox besides its credentials
 /// (`Request::CpCredentials`): those granted with approval, and how it was made.
@@ -705,5 +765,6 @@ pub(crate) struct Asking {
 fn held(out: &[Credential]) -> anyhow::Result<Response> {
     Ok(Response::HeldCredentials {
         credentials: Secret(serde_json::to_string(out)?),
+        ask: Vec::new(),
     })
 }

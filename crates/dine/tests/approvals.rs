@@ -164,3 +164,46 @@ fn finished_actions_are_forgotten_after_a_week_and_the_list_stays_small() {
     }
     assert_eq!(s.list(&bob, &users()).len(), MAX_LISTED);
 }
+
+#[test]
+fn one_worker_cannot_flood_its_owner_through_many_sandboxes() {
+    use dine::approvals::MAX_WAITING_PER_MACHINE;
+    let s = store();
+    let on_worker = |i: usize| Requester {
+        workspace: format!("w{i:07}").parse().unwrap(),
+        born: None,
+        agent: None,
+        agent_title: "Inbox".into(),
+        owner: Some("bob@example.com".into()),
+        machine: Some("worker-key".into()),
+    };
+    for i in 0..MAX_WAITING_PER_MACHINE {
+        s.ask(
+            &on_worker(i),
+            email(),
+            "google-bob-send",
+            "bob@example.com",
+            NOON,
+        )
+        .unwrap();
+    }
+    assert!(
+        s.ask(
+            &on_worker(999),
+            email(),
+            "google-bob-send",
+            "bob@example.com",
+            NOON
+        )
+        .is_err()
+    );
+    // Another machine's sandboxes still ask.
+    s.ask(
+        &bobs_sandbox(),
+        email(),
+        "google-bob-send",
+        "bob@example.com",
+        NOON,
+    )
+    .unwrap();
+}

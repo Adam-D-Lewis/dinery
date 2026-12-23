@@ -2856,6 +2856,9 @@ pub enum Request {
     /// control plane. Replies `Approval`.
     CpApprovalGet {
         workspace: WorkspaceId,
+        /// The sandbox as it was made: a later one of the same id reads none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        born: Option<String>,
         id: String,
     },
     /// A worker reports its sandboxes' grants once, after the upgrade that
@@ -3279,6 +3282,9 @@ pub enum Response {
     /// Credentials as JSON (`CpCredentials`).
     HeldCredentials {
         credentials: control::Secret,
+        /// The names the ledger gives the sandbox with approval (no value).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ask: Vec<String>,
     },
     /// AWS's answer to `CpAwsSign`, as JSON (`dine::aws_proxy::Answered`).
     AwsSigned {

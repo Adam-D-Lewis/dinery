@@ -174,11 +174,22 @@ async fn a_sandbox_on_a_worker_asks_and_the_control_plane_sends_once_approved() 
     ));
     let peek = Request::CpApprovalGet {
         workspace: "w0000000".parse().unwrap(),
+        born: None,
         id: asked.clone(),
     };
     assert!(matches!(as_worker(&f, &peek).await, Response::Error { .. }));
 
-    // Revoked: the worker's sandbox can no longer ask.
+    // Revoked: the worker's sandbox can no longer ask, and the ledger no
+    // longer gives it the grant, whatever the worker says.
+    let born: String = {
+        let path = f
+            .worker
+            .d
+            .home
+            .join(format!("data/workspaces/{}.json", id.workspace));
+        let w: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        w["born"].as_str().expect("a new sandbox's mark").to_owned()
+    };
     let revoke = Request::UpdatePolicy {
         workspace: id.workspace.clone(),
         change: PolicyChange::Revoke {
@@ -210,4 +221,122 @@ async fn a_sandbox_on_a_worker_asks_and_the_control_plane_sends_once_approved() 
         ],
     );
     assert!(!o.status.success(), "{}", out(&o));
+    let after = Request::CpApprovalAsk {
+        workspace: id.workspace.clone(),
+        born: Some(born),
+        action: Action::MailSend(Mail {
+            to: vec!["bob@example.com".into()],
+            cc: vec![],
+            subject: "x".into(),
+            body: "x".into(),
+        }),
+        credential: Some(SEND.into()),
+        agent: None,
+        agent_title: "x".into(),
+    };
+    assert!(
+        matches!(as_worker(&f, &after).await, Response::Error { .. }),
+        "the ledger kept the revoked grant"
+    );
+}
+
+/// A request of a worker's sandbox that is then removed is never done.
+#[tokio::test]
+async fn a_request_of_a_removed_worker_sandbox_is_never_done() {
+    let (gmail, seen) = fake_gmail().await;
+    let f = fleet_env(
+        vec![
+            ("DINE_GMAIL_API".into(), gmail),
+            (
+                "DINE_TEST_GUEST".into(),
+                common::guest_bin().display().to_string(),
+            ),
+        ],
+        |_| {},
+        |_| {},
+    );
+    connect_send_only_as(&f.cp, "alice@example.com");
+    let device = common::device::add(&f).await;
+    let id = common::device::new_agent(
+        &device,
+        &f.worker.d,
+        f.keys[1],
+        &["--agent", common::SHELL, "--no-creds", "hello"],
+    )
+    .await;
+    running(&f.worker.d, &id).await;
+    let grant = Request::UpdatePolicy {
+        workspace: id.workspace.clone(),
+        change: PolicyChange::GrantAsk {
+            credential: SEND.into(),
+        },
+    };
+    match common::device::send(
+        &device,
+        &f.worker.d,
+        f.keys[1],
+        &common::device::signed(&device, f.keys[1], &grant),
+    )
+    .await
+    {
+        Response::Ok => {}
+        other => panic!("{other:?}\n{}", f.worker.d.log()),
+    }
+    let o = f.worker.inside(
+        &id,
+        &[
+            "mail",
+            "send",
+            "--to",
+            "bob@example.com",
+            "--subject",
+            "Late",
+            "--no-wait",
+            "Hi",
+        ],
+    );
+    let asked = asked_id(&o);
+    let remove = Request::Remove {
+        workspace: id.workspace.clone(),
+        force: true,
+    };
+    let r = common::device::send(
+        &device,
+        &f.worker.d,
+        f.keys[1],
+        &common::device::signed(&device, f.keys[1], &remove),
+    )
+    .await;
+    assert!(!matches!(r, Response::Error { .. }), "{r:?}");
+    // The control plane hears of it, then the owner approves.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let r = f.cp.d.request(Request::GrantLedger).await;
+        if !format!("{r:?}").contains(id.workspace.as_str()) || Instant::now() > deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let _ =
+        f.cp.d
+            .request(Request::ApprovalDecide {
+                id: asked.clone(),
+                approve: true,
+            })
+            .await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let a = loop {
+        let a = listed(&f.cp.d)
+            .await
+            .into_iter()
+            .find(|a| a.id == asked)
+            .unwrap();
+        if a.state.is_final() {
+            break a;
+        }
+        assert!(Instant::now() < deadline, "{a:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_ne!(a.state, State::Done, "{a:?}");
+    assert!(sends(&seen).is_empty(), "sent for a removed sandbox");
 }

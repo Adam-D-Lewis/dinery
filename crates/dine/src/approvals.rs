@@ -15,6 +15,9 @@ use std::sync::Mutex;
 
 /// Actions one sandbox may have waiting for approval at once.
 pub const MAX_WAITING: usize = 5;
+/// Actions the sandboxes of one worker may have waiting at once, all
+/// together: a worker cannot flood its owner through many sandboxes.
+pub const MAX_WAITING_PER_MACHINE: usize = 20;
 
 /// The sandbox that asks, as its own machine knows it.
 pub struct Requester {
@@ -53,11 +56,23 @@ impl Store {
     ) -> Result<Approval, String> {
         let action = action.checked()?;
         let _turn = self.turn.lock().unwrap();
-        let waiting = self
+        let pending: Vec<Approval> = self
             .all()
             .into_iter()
             .map(|a| expired(a, now_ms))
-            .filter(|a| a.workspace == from.workspace && a.state == State::AwaitingApproval)
+            .filter(|a| a.state == State::AwaitingApproval)
+            .collect();
+        if from.machine.is_some()
+            && pending.iter().filter(|a| a.machine == from.machine).count()
+                >= MAX_WAITING_PER_MACHINE
+        {
+            return Err(format!(
+                "this machine's sandboxes already have {MAX_WAITING_PER_MACHINE} actions waiting for approval; wait for your user to answer them"
+            ));
+        }
+        let waiting = pending
+            .iter()
+            .filter(|a| a.workspace == from.workspace && a.machine == from.machine)
             .count();
         if waiting >= MAX_WAITING {
             return Err(format!(

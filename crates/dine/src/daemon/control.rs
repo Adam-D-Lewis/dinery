@@ -1602,8 +1602,8 @@ impl Daemon {
                 .filter(|c| names.contains(&c.name))
                 .collect(),
             (false, false) => {
-                let got = held_from(
-                    self.ask_cp_ok(&Request::CpCredentials {
+                let answer = self
+                    .ask_cp_ok(&Request::CpCredentials {
                         names: Some(names.clone()),
                         workspace: Some(w.id.clone()),
                         proofs: w.proofs.clone(),
@@ -1611,8 +1611,14 @@ impl Daemon {
                         ask: w.policy.ask.clone(),
                         born: w.born.clone(),
                     })
-                    .await?,
-                )?;
+                    .await?;
+                if let Response::HeldCredentials { ask, .. } = &answer {
+                    self.held_ask
+                        .lock()
+                        .unwrap()
+                        .insert(w.id.clone(), ask.clone());
+                }
+                let got = held_from(answer)?;
                 // The control plane recorded them: they are not sent again.
                 if !w.proofs.is_empty() {
                     let sent = w.proofs.clone();
@@ -2411,7 +2417,7 @@ pub(super) fn without_secrets(o: crate::oauth::Refresh) -> crate::oauth::Refresh
 
 pub(super) fn held_from(r: Response) -> anyhow::Result<Vec<Credential>> {
     match r {
-        Response::HeldCredentials { credentials } => Ok(serde_json::from_str(&credentials.0)?),
+        Response::HeldCredentials { credentials, .. } => Ok(serde_json::from_str(&credentials.0)?),
         other => anyhow::bail!("unexpected reply {other:?}"),
     }
 }

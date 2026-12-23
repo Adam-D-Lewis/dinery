@@ -196,6 +196,14 @@ impl Daemon {
         if row.born.is_some() && row.born != from.born {
             anyhow::bail!("that sandbox is not the one granted it");
         }
+        // The agent that asked is one of that sandbox's, as its machine says.
+        if from
+            .agent
+            .as_ref()
+            .is_some_and(|a| a.workspace != from.workspace)
+        {
+            anyhow::bail!("that agent is not of that sandbox");
+        }
         from.owner = row.person.clone();
         let granted: Vec<Credential> = self
             .vault
@@ -252,10 +260,12 @@ impl Daemon {
         caller: &Caller,
         id: &str,
     ) -> anyhow::Result<Response> {
+        let born = self.get(&caller.workspace).and_then(|w| w.born);
         if !self.is_control_plane() {
             return self
                 .ask_cp_ok(&Request::CpApprovalGet {
                     workspace: caller.workspace.clone(),
+                    born,
                     id: id.to_owned(),
                 })
                 .await;
@@ -265,7 +275,7 @@ impl Daemon {
             .approvals
             .of_sandbox(&caller.workspace, id)
             .ok()
-            .filter(|a| a.machine.is_none())
+            .filter(|a| a.machine.is_none() && a.born == born)
             .ok_or_else(|| anyhow::anyhow!("no such action"))?;
         Ok(Response::Approval { approval })
     }
@@ -275,6 +285,7 @@ impl Daemon {
         &self,
         machine: &str,
         workspace: &WorkspaceId,
+        born: Option<&str>,
         id: &str,
     ) -> anyhow::Result<Response> {
         self.approvals.expire(now_ms());
@@ -282,7 +293,7 @@ impl Daemon {
             .approvals
             .of_sandbox(workspace, id)
             .ok()
-            .filter(|a| a.machine.as_deref() == Some(machine))
+            .filter(|a| a.machine.as_deref() == Some(machine) && a.born.as_deref() == born)
             .ok_or_else(|| anyhow::anyhow!("no such action"))?;
         Ok(Response::Approval { approval })
     }
@@ -355,6 +366,10 @@ impl Daemon {
                 (w.policy.ask.contains(&a.credential), w.born)
             }
             Some(m) => {
+                // A machine that left the fleet asks for nothing any more.
+                if !self.other_machines().iter().any(|x| &x.id == m) {
+                    anyhow::bail!("the machine the sandbox ran on left the fleet");
+                }
                 let r = self
                     .grant_row(m, &a.workspace)?
                     .ok_or_else(|| anyhow::anyhow!("the sandbox that asked is gone"))?;
