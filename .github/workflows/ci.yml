@@ -238,8 +238,8 @@ jobs:
 
   # dine builds for arm64 (aarch64) Linux and runs there, on GitHub's hosted arm64 Ubuntu
   # runner. Third-party crates come from the cache (cargo-deps), dine itself is built every
-  # run. No macOS runner here: GitHub cancelled most macos-15 jobs (17 of 24 on 2026-12-23)
-  # after 15 minutes without a runner, which failed main.
+  # run. No macOS runner in ci: GitHub cancelled most macos-15 jobs (17 of 24 on 2026-12-23)
+  # after 15 minutes without a runner, which failed main; macos-cross checks the Mac build.
   arm-linux:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
@@ -266,6 +266,62 @@ jobs:
         uses: ./.github/actions/cargo-deps
         with:
           name: arm-linux
+          save: "true"
+          hit: ${{ steps.deps.outputs.cache-hit }}
+
+  # dine compiles for Apple-silicon Macs, checked here on Linux. Linux-only code once reached
+  # a release unnoticed (v0.2.0's Mac build failed on rustix socket flags macOS lacks). zig
+  # (MIT) is the C compiler for the crates with C code (ring, sqlite), with the macOS libc
+  # headers it ships; no Apple SDK, whose licence allows only Apple hardware. A check, not a
+  # build: linking needs Apple's frameworks (Security, SystemConfiguration), which zig lacks.
+  macos-cross:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    env:
+      ZIG_VERSION: 0.17.1
+      ZIG_SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+      CARGO_ZIGBUILD_VERSION: 0.24.1
+      CARGO_ZIGBUILD_SHA256: 32581c8e13f27a807bb244aaaac870522f5b51263c766cf77b1a99771ce9fa5c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rustup
+      # The two downloads, kept by version; checked against their pinned sha256 every run,
+      # restored or not.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/zig-dl
+          key: zig-dl-${{ env.ZIG_VERSION }}-cargo-zigbuild-${{ env.CARGO_ZIGBUILD_VERSION }}
+      - name: zig and cargo-zigbuild
+        run: |
+          set -euo pipefail
+          d=$HOME/zig-dl
+          mkdir -p "$d"
+          zig=zig-x86_64-linux-$ZIG_VERSION.tar.xz czb=cargo-zigbuild-x86_64-unknown-linux-gnu.tar.xz
+          [ -f "$d/$zig" ] || curl -fsSL --retry 3 -o "$d/$zig" "https://ziglang.org/download/$ZIG_VERSION/$zig"
+          [ -f "$d/$czb" ] || curl -fsSL --retry 3 -o "$d/$czb" "https://github.com/rust-cross/cargo-zigbuild/releases/download/v$CARGO_ZIGBUILD_VERSION/$czb"
+          printf '%s  %s\n' "$ZIG_SHA256" "$d/$zig" "$CARGO_ZIGBUILD_SHA256" "$d/$czb" | sha256sum -c -
+          tar -xJf "$d/$zig" -C "$RUNNER_TEMP"
+          tar -xJf "$d/$czb" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/zig-x86_64-linux-$ZIG_VERSION" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/cargo-zigbuild-x86_64-unknown-linux-gnu" >> "$GITHUB_PATH"
+          rustup target add aarch64-apple-darwin
+      - id: deps
+        uses: ./.github/actions/cargo-deps
+        with:
+          name: macos-cross
+      - name: Check
+        run: |
+          zig version
+          cargo-zigbuild --version
+          cargo-zigbuild check --locked -p dine --target aarch64-apple-darwin
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/cargo-deps
+        with:
+          name: macos-cross
           save: "true"
           hit: ${{ steps.deps.outputs.cache-hit }}
 
@@ -527,7 +583,7 @@ jobs:
           scripts/e2e-fresh/store-unpack.test.sh
 
   rust:
-    needs: [changes, fmt, clippy, arm-linux, test-build, test-build-bins, test-build-it, test-build-it-deps, test, guest, desktop, scripts]
+    needs: [changes, fmt, clippy, arm-linux, macos-cross, test-build, test-build-bins, test-build-it, test-build-it-deps, test, guest, desktop, scripts]
     if: always() && needs.changes.outputs.rust == 'true'
     runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 15
