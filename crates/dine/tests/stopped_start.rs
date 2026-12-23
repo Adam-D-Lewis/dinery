@@ -266,3 +266,53 @@ async fn a_sandbox_whose_vm_keeps_going_down_has_a_failure_log() {
     assert!(log.contains("went down"), "{log}");
     assert!(log.contains("runtime: booted"), "its VM's own logs: {log}");
 }
+
+/// A sandbox being stopped is not taken for one whose VM went down on its
+/// own: msb stops the VM before dined marks the sandbox stopped, and the
+/// watchdog, seeing the VM down meanwhile, started it again ("its VM
+/// stopped on its own"), so a sandbox its owner stopped came back. Here
+/// msb's stop is held with the VM already down, for several watchdog
+/// passes.
+#[tokio::test]
+async fn a_sandbox_being_stopped_is_never_started_again_by_the_watchdog() {
+    let w = World::start_with(vec![("DINE_WATCHDOG_MS".into(), "100".into())]);
+    w.add_credential();
+    let id =
+        w.d.new_agent(&[WIDGET, PROMPT, "--agent", "claude", "--cred", "anthropic"]);
+    w.wait_running(&id).await;
+    w.hold("stop");
+    let stopping = w.d.request(Request::Stop {
+        workspace: id.workspace.clone(),
+    });
+    tokio::pin!(stopping);
+    let passes = async {
+        while !w.msb.join("stop-started").exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        // Its VM is down, the stop not yet done.
+        std::fs::write(vm(&w, &id).join("status"), "stopped").unwrap();
+        let mut c = w.d.client().await;
+        let s = c.raw(&Request::Watch { usage: true }).await.unwrap();
+        let mut first = None;
+        loop {
+            let ev: dine_proto::Event = dine::wire::read_frame(&mut *s).await.unwrap();
+            if let dine_proto::Event::Usage { usage } = ev
+                && let Some(wd) = usage.watchdog
+            {
+                let at = *first.get_or_insert(wd.passes);
+                if wd.passes >= at + 3 {
+                    return;
+                }
+            }
+        }
+    };
+    tokio::select! {
+        r = &mut stopping => panic!("stopped while held: {r:?}"),
+        () = passes => {}
+    }
+    w.release("stop");
+    assert_eq!(stopping.await, Response::Ok);
+    let (ws, _) = w.d.agent(&id).await;
+    assert_eq!(ws.state, SandboxState::Stopped, "{}", w.d.log());
+    assert!(!w.d.log().contains("stopped on its own"), "{}", w.d.log());
+}

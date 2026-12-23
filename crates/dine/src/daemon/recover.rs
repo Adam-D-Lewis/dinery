@@ -379,6 +379,15 @@ impl Daemon {
     /// The VM of a sandbox dined has running went down on its own (see
     /// `poll_ports`): starts it again, a few times, then waits for someone.
     pub(super) async fn on_vm_down(self: &Arc<Self>, id: &WorkspaceId) {
+        // A stop, start, pause or creation under way holds its lock and
+        // owns its VM: a stop has the VM down before the sandbox shows
+        // stopped. Before, a sandbox its owner was stopping was taken for
+        // one that went down on its own, and started again. A VM that
+        // truly went down is seen on the next pass.
+        let lock = self.lock_for(id);
+        let Ok(_held) = lock.try_lock() else {
+            return;
+        };
         // Seen by `poll_ports` and the watchdog alike: once is enough.
         let Some(w) = self.get(id).filter(|w| w.state == SandboxState::Running) else {
             return;
