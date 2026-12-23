@@ -398,11 +398,21 @@ function TokenSharingSection({ dine, machine, p, connections, reload }: { dine: 
 							<ProviderMark p={p} size={16} />
 							Finish signing in
 						</h3>
-						<p class="hint">Sign in on OpenAI's page in the new tab, with the ChatGPT account agents will use, and approve. Your browser then goes to an address starting with http://127.0.0.1:1455/auth/callback, which may show an error page: copy that whole address from the address bar and paste it here.</p>
+						<ol class="conn-steps hint">
+							<li>In the new tab, sign in to OpenAI with the ChatGPT account agents will use, and approve.</li>
+							<li>That tab then shows an error such as “This site can't be reached”. That is expected.</li>
+							<li>Copy the whole address from that tab's address bar (it starts with http://127.0.0.1:1455/auth/callback) and paste it below.</li>
+						</ol>
 						<div class="field">
 							<label for={`callback-${p.id}`}>Paste the address your browser shows</label>
-							<input id={`callback-${p.id}`} class="input mono" type="text" autoComplete="off" autoCapitalize="off" spellcheck={false} autoFocus value={pasted} onInput={(e) => setPasted(e.currentTarget.value)} />
-							<p class="hint">It works once, and only for the sign-in this machine started.</p>
+							<input id={`callback-${p.id}`} class="input mono" type="text" autoComplete="off" autoCapitalize="off" spellcheck={false} autoFocus value={pasted} aria-describedby={pasted.trim() && why ? `callback-why-${p.id}` : undefined} onInput={(e) => setPasted(e.currentTarget.value)} />
+							{pasted.trim() && why ? (
+								<p class="hint" id={`callback-why-${p.id}`} role="status">
+									{why}
+								</p>
+							) : (
+								<p class="hint">Paste it only here, never anywhere else.</p>
+							)}
 						</div>
 						{error && (
 							<p class="error-text" role="alert">
@@ -425,10 +435,10 @@ function TokenSharingSection({ dine, machine, p, connections, reload }: { dine: 
 					</form>
 				) : (
 					<>
-						<p class="hint">Runs Codex on your ChatGPT plan instead of an OpenAI API key, through OpenAI's Sign in with ChatGPT for open-source apps. The machine keeps the sign-in and refreshes it; a sandbox gets only a placeholder, which goes only to api.openai.com.</p>
+						<p class="hint">Runs Codex on your ChatGPT plan instead of an OpenAI API key. The machine keeps the sign-in and refreshes it; a sandbox gets only a placeholder, which works only with api.openai.com.</p>
 						<p class="hint conn-caution">
 							<Icon.alert size={14} />
-							<span>A preview from OpenAI: what it allows (models, tools, limits) may change. Usage counts against your plan's limits, shown in ChatGPT's settings. Grant it only to your own sandboxes.</span>
+							<span>Uses OpenAI's Sign in with ChatGPT for open-source apps, a preview: what it allows (models, tools, limits) may change. Usage counts against your plan's limits, shown in ChatGPT's settings. Grant it only to your own sandboxes.</span>
 						</p>
 						<ButtonGroup>
 							<Button class={connections.length ? "btn-quiet" : "btn-primary"} icon={connections.length ? Icon.plus : Icon.plug} busy={busy} onClick={() => begin()}>
