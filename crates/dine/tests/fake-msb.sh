@@ -35,6 +35,17 @@ end_keeper() {
 	[ -f "$1/fs/run/dine/services.pid" ] && kill "$(cat "$1/fs/run/dine/services.pid")" 2>/dev/null
 	return 0
 }
+# A VM's real session servers (real-sessions) end with it, and what
+# they kept in its /run goes, as a stopped VM's /run does.
+end_real() {
+	for p in "$1/fs/run/dine/"*.server; do
+		[ -f "$p" ] || continue
+		kill "$(cat "$p")" 2>/dev/null
+		s=${p%.server}
+		rm -f "$p" "$s.sock" "$s".took*
+	done
+	return 0
+}
 # One byte, and one terminal frame of a type and a short text payload.
 oct() { printf "\\$(printf '%03o' "$1")"; }
 frame() {
@@ -287,6 +298,7 @@ stop)
 	echo stopped >"$D/vms/$2/status"
 	end_keeper "$D/vms/$2"
 	rm -f "$D/vms/$2/fs/run/sessions/"*
+	end_real "$D/vms/$2"
 	;;
 rm)
 	hold rm
@@ -368,6 +380,36 @@ exec)
 		# $fs/launch-status: what each program launched now first says.
 		[ -f "$fs/launch-status" ] && cp "$fs/launch-status" "$ses/$id.status"
 		event "launch $id $(echo "$*" | tr '\n' ' ')"
+		# $D/real-sessions (with DINE_TEST_GUEST): the program also runs for
+		# real, under a real session server in the VM's /run/dine, with
+		# $D/bin first on its PATH (a test's stand-in agent there). Attaches
+		# reach that server, so its status and hooks are the real ones.
+		if [ -f "$D/real-sessions" ] && [ -n "${DINE_TEST_GUEST:-}" ]; then
+			mkdir -p "$fs/run/dine"
+			printf 'PATH="%s:$PATH"\n' "$D/bin" >"$HOME/.profile"
+			(
+				set -f
+				IFS='
+'
+				# Its home is the VM's, as every program here has it.
+				for kv in $guest_env; do
+					case $kv in HOME=*) continue ;; esac
+					export "$kv"
+				done
+				cd "$fs/workspace" || exit 1
+				DINE_RUN="$fs/run/dine" exec "$DINE_TEST_GUEST" session run "$id" -- "$@"
+			) </dev/null >/dev/null 2>>"$D/sessions.err" &
+			k=$!
+			echo "$k" >"$fs/run/dine/$id.server"
+			# It ends with the stand-in VM's directory, as the keeper does.
+			(while [ -d "$fs" ] && kill -0 "$k" 2>/dev/null; do sleep 1; done; kill "$k" 2>/dev/null) </dev/null >/dev/null 2>&1 &
+			# Back once its server answers: every attach then reaches it.
+			n=0
+			while [ ! -S "$fs/run/dine/$id.sock" ] && [ $n -lt 200 ]; do
+				sleep 0.05
+				n=$((n + 1))
+			done
+		fi
 		;;
 	# The profile and guides for real when a test gives dine-guest, into
 	# the VM's home, so a test can read what the sandbox got.
@@ -491,6 +533,9 @@ exec)
 		# The program ends on SIGTERM, as a harness does.
 		[ -f "$ses/$4" ] || exit 1
 		event "kill $4"
+		if [ -n "${DINE_TEST_GUEST:-}" ] && [ -S "$fs/run/dine/$4.sock" ]; then
+			DINE_RUN="$fs/run/dine" "$DINE_TEST_GUEST" session kill "$4" || exit 1
+		fi
 		echo 143 >"$ses/$4.exit"
 		;;
 	"dine-guest session reap")
@@ -532,6 +577,13 @@ exec)
 		hold health
 		;;
 	"dine-guest session end")
+		# A real server ends for real; its program may have exited by itself.
+		if [ -n "${DINE_TEST_GUEST:-}" ] && [ -S "$fs/run/dine/$4.sock" ]; then
+			DINE_RUN="$fs/run/dine" "$DINE_TEST_GUEST" session end "$4" || exit 1
+			rm -f "$ses/$4" "$ses/$4.exit" "$ses/$4.status" "$fs/run/dine/$4.server"
+			event "end $4"
+			exit 0
+		fi
 		[ -f "$ses/$4.exit" ] || exit 1
 		rm -f "$ses/$4" "$ses/$4.exit" "$ses/$4.status"
 		event "end $4"
@@ -620,7 +672,7 @@ exec)
 		n=$#
 		for a in "$@"; do
 			case $a in
-			/workspace* | /home/dine* | /etc/profile.d/dine-* | /etc/hosts | /usr/local/share/ca-certificates/* | /usr/local/bin/dine-guest*)
+			/workspace* | /home/dine* | /etc/profile.d/dine-* | /etc/claude-code/* | /etc/hosts | /usr/local/share/ca-certificates/* | /usr/local/bin/dine-guest*)
 				a="$fs$a"
 				[ "$1" = sh ] && real=yes
 				;;

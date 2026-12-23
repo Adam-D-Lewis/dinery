@@ -87,7 +87,11 @@ async fn a_message_waits_while_the_agent_works_and_is_typed_once_it_is_ready() {
         messages(&w, &id).await[0].delivered_ms.is_some()
     })
     .await;
-    assert!(typed(&w, &id).contains("merge tree-lines and push"));
+    // Delivered is when its typing began: typed a moment after.
+    until("typed", &w, async || {
+        typed(&w, &id).contains("merge tree-lines and push")
+    })
+    .await;
     assert!(messages(&w, &id).await[0].read_ms.is_none());
 
     // The agent takes it: its turn starts.
@@ -129,6 +133,11 @@ async fn a_queued_message_survives_a_dined_restart() {
             .is_some_and(|m| m.delivered_ms.is_some())
     })
     .await;
+    // Delivered is when its typing began: typed a moment after.
+    until("typed after the restart", &w, async || {
+        typed(&w, &id).contains("push the finished branches")
+    })
+    .await;
     assert_eq!(
         typed(&w, &id).matches("push the finished branches").count(),
         1
@@ -165,7 +174,10 @@ async fn messages_are_delivered_one_at_a_time_in_order() {
         messages(&w, &id).await[1].delivered_ms.is_some()
     })
     .await;
-    assert!(typed(&w, &id).contains("second note"));
+    until("the second typed", &w, async || {
+        typed(&w, &id).contains("second note")
+    })
+    .await;
     let m = messages(&w, &id).await;
     assert!(
         m[0].read_ms.is_some() && m[1].delivered_ms.is_some(),

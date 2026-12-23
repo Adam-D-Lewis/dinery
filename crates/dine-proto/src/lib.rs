@@ -407,6 +407,27 @@ pub struct AgentMessage {
     /// into a permission prompt or question (docs/design/orchestrator.md).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub idle_only: bool,
+    /// Read only once its agent's session tells that the program submitted
+    /// it (`Took`), and typed in again until then: its agent's prompt hook
+    /// reports what it took. Otherwise read once a turn starts after it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub proof: bool,
+    /// Each time it was typed in, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attempts: Vec<Attempt>,
+}
+
+/// One typing of a message into its agent's terminal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attempt {
+    /// Told to the session before the typing (`term::TermFrame::Expect`).
+    pub id: String,
+    /// `prompt_hash` of the text typed in.
+    pub hash: String,
+    pub at_ms: u64,
+    /// What a pause ended, told with it (`pause::told_of_ended`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub told: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

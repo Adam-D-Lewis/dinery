@@ -421,12 +421,13 @@ impl Daemon {
             .await?;
         let mut stdin = child.stdin.take().expect("piped");
         let mut stdout = child.stdout.take().expect("piped");
+        // Proofs too: which prompts the program submitted (`on_took`).
         let hello = AttachHello {
             interactive: false,
             cols: 0,
             rows: 0,
             activity: true,
-            proofs: false,
+            proofs: true,
         };
         stdin.write_all(&TermFrame::Hello(hello).encode()).await?;
         let mut dec = TermDecoder::default();
@@ -459,6 +460,10 @@ impl Daemon {
                         if let Some(line) = feed.offer(&raw, Instant::now()) {
                             self.set_activity(agent, line);
                         }
+                        continue;
+                    }
+                    TermFrame::Took(t) => {
+                        self.on_took(agent, &t);
                         continue;
                     }
                     _ => continue,

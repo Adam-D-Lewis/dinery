@@ -579,7 +579,7 @@ then the client sends a terminal `Hello` frame and both sides exchange terminal 
 ```
 
 
-A message waits until the agent is ready (not working, its sandbox running) and is typed in then. With `"now":true` it is typed in at once, even while the agent works (Claude Code and Codex queue what is typed mid-turn); it is marked delivered when typed and read when the agent's status next changes, as any message is.
+A message waits until the agent is ready (not working, its sandbox running) and is typed in then. With `"now":true` it is typed in at once, even while the agent works (Claude Code and Codex queue what is typed mid-turn); it is marked delivered when its typing begins. It is read once the agent took it: for Claude Code, when its UserPromptSubmit hook reports that it submitted that text (`attempts` lists each typing); for other agents, when a turn starts or ends after the typing.
 
 **messages**
 
