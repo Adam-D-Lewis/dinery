@@ -3,7 +3,7 @@
 // messages, exactly the bytes an iroh bi-stream would. `?machine=<id>` asks
 // that machine to forward the stream to another machine of its fleet.
 
-import { encodeFrame, encodeTermFrame, FrameDecoder, TermDecoder, type TermFrame } from "./codec.ts";
+import { type At, encodeFrame, encodeTermFrame, FrameDecoder, TermDecoder, type TermFrame } from "./codec.ts";
 import type { Event, MachineInfo, Request, Response } from "./types";
 import type { Replies, Term, TermEvent, Transport, Tunnel, Watch } from "./transport";
 
@@ -20,6 +20,8 @@ export interface SocketLike {
 }
 
 const OPEN = 1;
+/** The most of an agent's output held for a terminal that draws slower than it comes. */
+const HELD = 8 << 20;
 
 /** How a plain request to the WebSocket's address was answered. */
 export interface ProbeReply {
@@ -73,9 +75,14 @@ export function websocketUrl(config: unknown, page: URL): string | null {
 /** One WebSocket read as a byte stream. */
 class Stream {
 	private chunks: Uint8Array[] = [];
+	/** The bytes in `chunks`. */
+	private held = 0;
 	private wake: (() => void) | null = null;
 	private ended = false;
 	private ws: SocketLike;
+	/** The most bytes to hold for a reader that is behind. A WebSocket cannot be told to wait, so past this there is
+	 * nothing more to read. What is sent still gets through. */
+	most = Infinity;
 
 	private constructor(ws: SocketLike) {
 		this.ws = ws;
@@ -92,13 +99,23 @@ class Stream {
 				s.end();
 			};
 			ws.onmessage = (e) => {
-				if (e.data instanceof ArrayBuffer) s.chunks.push(new Uint8Array(e.data));
-				else if (ArrayBuffer.isView(e.data)) s.chunks.push(new Uint8Array(e.data.buffer, e.data.byteOffset, e.data.byteLength));
-				s.wake?.();
+				if (e.data instanceof ArrayBuffer) s.hold(new Uint8Array(e.data));
+				else if (ArrayBuffer.isView(e.data)) s.hold(new Uint8Array(e.data.buffer, e.data.byteOffset, e.data.byteLength));
 			};
 			// A close always follows an error.
 			ws.onerror = () => {};
 		});
+	}
+
+	private hold(b: Uint8Array) {
+		if (this.ended) return;
+		this.chunks.push(b);
+		this.held += b.length;
+		if (this.held > this.most) {
+			this.chunks = [];
+			this.end();
+		}
+		this.wake?.();
 	}
 
 	private end() {
@@ -110,7 +127,9 @@ class Stream {
 	async read(): Promise<Uint8Array | undefined> {
 		while (this.chunks.length === 0 && !this.ended) await new Promise<void>((r) => (this.wake = r));
 		this.wake = null;
-		return this.chunks.shift();
+		const b = this.chunks.shift();
+		this.held -= b?.length ?? 0;
+		return b;
 	}
 
 	async send(b: Uint8Array): Promise<void> {
@@ -236,12 +255,13 @@ export class WsTransport implements Transport {
 		};
 	}
 
-	async attach(m: MachineInfo, agent: string, cols: number, rows: number): Promise<Term> {
+	async attach(m: MachineInfo, agent: string, cols: number, rows: number, from: At): Promise<Term> {
 		const { s, dec } = await this.switching(m, { op: "attach", agent });
+		s.most = HELD;
 		const term = new TermDecoder();
 		term.push(dec.remainder());
 		const send = (f: TermFrame) => s.send(encodeTermFrame(f));
-		await send({ kind: "hello", hello: { interactive: true, cols, rows } });
+		await send({ kind: "hello", hello: { interactive: true, cols, rows, from } });
 		return {
 			async next() {
 				for (;;) {
@@ -251,6 +271,7 @@ export class WsTransport implements Transport {
 					if (f.kind === "data") return { ...ev, data: f.data };
 					if (f.kind === "status") return { ...ev, status: JSON.stringify(f.status) };
 					if (f.kind === "exit") return { ...ev, code: f.code };
+					if (f.kind === "at") return { ...ev, run: f.at.run, bytes: f.at.bytes, data: new TextEncoder().encode(f.at.modes) };
 					if (f.kind === "resize") return { ...ev, cols: f.cols, rows: f.rows };
 				}
 			},

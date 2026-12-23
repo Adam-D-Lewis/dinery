@@ -18,6 +18,7 @@ import { BootSteps } from "./boot-steps";
 import { Dock, openPortPage, PortChip, PortSheet, usePorts } from "./ports-view";
 import { ResizeSheet } from "./resize";
 import { oomHint } from "./resize-view";
+import { Place } from "./term-place";
 import type { Term } from "./transport";
 import { deviceStore, themes } from "./theme";
 import { fitSize, fontFaces, fontStack, loadFaces, measureAdvance, resetSize, SIZE, sizeKey, stepSize, terminalTypes, typeApplier } from "./terminal-type";
@@ -94,6 +95,8 @@ const DOCK = "dine.dock";
 const PHONE_COLS = 50;
 /** The width xterm's fit keeps for its scrollbar, beside the grid. */
 const XTERM_SCROLLBAR = 14;
+/** How many bytes xterm may have yet to draw before it is given no more. */
+const UNDRAWN = 4 << 20;
 const COPY_ON_SELECT = "dine.copy-on-select";
 
 /** Whether selecting text copies it at once: a per-device choice, off unless turned on here. */
@@ -525,6 +528,13 @@ export function TerminalView({ dine, row, onBack, onSettings, onBrowser, onChang
 		let exited = false;
 		/** A stream opened on this screen before. */
 		let everOpen = false;
+		const place = new Place();
+		/** The bytes xterm has yet to draw. */
+		let undrawn = 0;
+		const draw = (data: Uint8Array) => {
+			undrawn += data.length;
+			xterm.write(data, () => void (undrawn -= data.length));
+		};
 		let retry: ReturnType<typeof setTimeout> | undefined;
 
 		/** Attaches, and when the stream ends without the agent exiting, tries again with backoff. */
@@ -535,10 +545,13 @@ export function TerminalView({ dine, row, onBack, onSettings, onBrowser, onChang
 			setError(null);
 			try {
 				const at = own() ?? { cols: xterm.cols, rows: xterm.rows };
-				const opening = dine.attach(row.machine, row.agent.id, at.cols, at.rows);
+				const opening = dine.attach(row.machine, row.agent.id, at.cols, at.rows, place.at);
 				// The first open of this screen may take as long as it needs; re-opens are bounded.
 				const t = await (everOpen ? within(opening, tryLimit(link.failures)) : opening);
 				if (!alive || me !== session) return void t.close().catch(() => {});
+				// Until now what was typed went to the stream before it. The last of it may still be on its way.
+				const before = current;
+				setTimeout(() => void before?.close().catch(() => {}), 1000);
 				current = claiming(t, size);
 				term.current = current;
 				// Attaching takes the terminal; a size this box took while the attach was on its way follows it.
@@ -546,29 +559,30 @@ export function TerminalView({ dine, row, onBack, onSettings, onBrowser, onChang
 				size.claim();
 				everOpen = true;
 				exited = false;
-				// The session sends its whole scrollback first: the old screen
-				// stays up until it arrives, so a re-attach never flashes blank.
-				let fresh = true;
+				place.opened();
 				setConn("open");
 				setExit(null);
 				setOpened(true);
 				takeFocus();
 				for (;;) {
 					const ev = await t.next();
-					if (!ev || !alive || me !== session) break;
+					if (!ev) break;
+					// Another stream takes over. What is typed goes to this one until then, and gets through only while it is read.
+					if (!alive || me !== session) continue;
 					if (link.failures > 0 || link.downSince !== null) {
 						link = termLink();
 						setDownSince(null);
 					}
-					if (fresh && (ev.kind === "data" || ev.kind === "resize")) xterm.reset();
-					if (ev.kind === "data" || ev.kind === "resize") fresh = false;
-					if (ev.kind === "data") xterm.write(ev.data);
-					else if (ev.kind === "resize" && ev.cols && ev.rows) {
-						// The output before it was drawn at the old size: let xterm take it in first.
+					// What came before a new size, or a clear, is drawn before it. And xterm throws output away when it is
+					// 50 MB behind, as in a tab out of view, which hardly draws: it gets no more until it has caught up.
+					if (ev.kind === "at" || ev.kind === "resize" || undrawn > UNDRAWN) {
 						await new Promise<void>((r) => xterm.write(new Uint8Array(0), r));
-						if (!alive || me !== session) break;
-						size.heard({ cols: ev.cols, rows: ev.rows });
+						if (!alive || me !== session) continue;
 					}
+					// The old screen stays up until the first of its scrollback is here, so a re-attach never flashes blank.
+					if (place.heard(ev)) xterm.reset();
+					if (ev.kind === "data" || ev.kind === "at") draw(ev.data);
+					else if (ev.kind === "resize" && ev.cols && ev.rows) size.heard({ cols: ev.cols, rows: ev.rows });
 					else if (ev.kind === "exit") {
 						exited = true;
 						setExit(ev.code);
@@ -585,11 +599,10 @@ export function TerminalView({ dine, row, onBack, onSettings, onBrowser, onChang
 			if (termGaveUp(link)) return setGaveUp(true);
 			retry = setTimeout(() => void connect(), retryDelay(link.failures - 1));
 		};
-		/** Drops the stream and attaches again now, with a fresh count of tries. */
+		/** Attaches again now, with a fresh count of tries. */
 		const again = () => {
 			link = termLink();
 			setGaveUp(false);
-			void current?.close().catch(() => {});
 			void connect();
 		};
 		reconnect.current = again;

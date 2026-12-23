@@ -44,6 +44,7 @@ test("every terminal frame decodes back, split at any byte", () => {
 		{ kind: "data", data: new Uint8Array([1, 2, 3]) },
 		{ kind: "resize", cols: 65535, rows: 1 },
 		{ kind: "status", status: { state: "exited", code: 3 } },
+		{ kind: "at", at: { run: 1_798_000_000_000, bytes: 3 * 2 ** 40, modes: "\x1b[?1049h" } },
 		{ kind: "exit", code: -42 },
 	] as const;
 	const bytes = new Uint8Array(frames.flatMap((f) => [...encodeTermFrame(f)]));

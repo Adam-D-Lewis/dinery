@@ -2,6 +2,7 @@
 // to one machine that forwards to the rest of its fleet (ws-transport.ts).
 // Dine picks one at startup; screens only see these shapes.
 
+import type { At } from "./codec";
 import type { Node } from "../pkg/dine_web.js";
 import type { Event, MachineInfo, Request, Response } from "./types";
 import { dialed } from "./fleet-relay";
@@ -20,7 +21,8 @@ export interface Replies {
 }
 
 export interface TermEvent {
-	/** `data`, `status`, `exit` or `resize` (the terminal's size, from here in the output on). */
+	/** `data`, `status`, `exit`, `resize` (the terminal's size, from here in the output on) or `at` (where the output from
+	 * here on starts; its data sets the terminal's modes there). */
 	kind: string;
 	data: Uint8Array;
 	code: number;
@@ -29,6 +31,9 @@ export interface TermEvent {
 	rows?: number;
 	/** The status as JSON, for `status` events. */
 	status: string;
+	/** The place, for `at` events. */
+	run?: number;
+	bytes?: number;
 }
 
 export interface Term {
@@ -55,7 +60,8 @@ export interface Transport {
 	/** A request whose replies come in several frames on its stream. */
 	requestStream(m: MachineInfo, req: Request): Promise<Replies>;
 	watch(m: MachineInfo): Promise<Watch>;
-	attach(m: MachineInfo, agent: string, cols: number, rows: number): Promise<Term>;
+	/** An agent's terminal: its output after `from` when its session still has all of that, else its whole scrollback. */
+	attach(m: MachineInfo, agent: string, cols: number, rows: number, from: At): Promise<Term>;
 	tunnel(m: MachineInfo, workspace: string, port: number): Promise<Tunnel>;
 	/** A voice stream (docs/voice.md) to the machine holding the speech provider's key: voice frames both ways. */
 	/** `dictate`: a stream for dictation, whose words show while the owner speaks. */
@@ -110,8 +116,8 @@ export class IrohTransport implements Transport {
 		};
 	}
 
-	attach(m: MachineInfo, agent: string, cols: number, rows: number): Promise<Term> {
-		return this.node.attach(this.to(m), agent, cols, rows);
+	attach(m: MachineInfo, agent: string, cols: number, rows: number, from: At): Promise<Term> {
+		return this.node.attach(this.to(m), agent, cols, rows, from.run, from.bytes);
 	}
 
 	tunnel(m: MachineInfo, workspace: string, port: number): Promise<Tunnel> {

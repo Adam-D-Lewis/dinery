@@ -60,16 +60,25 @@ export interface AttachHello {
 	interactive: boolean;
 	cols: number;
 	rows: number;
+	/** What this viewer has of the output already: it gets only what is new, when the session still has all of that. */
+	from?: At;
 }
+
+/** A place in a session's output: after its first `bytes`, counted by the session server started at `run`. */
+export type At = { run: number; bytes: number };
 
 export type TermFrame =
 	| { kind: "hello"; hello: AttachHello }
 	| { kind: "data"; data: Uint8Array }
 	| { kind: "resize"; cols: number; rows: number }
 	| { kind: "status"; status: AgentStatus }
-	| { kind: "exit"; code: number };
+	| { kind: "exit"; code: number }
+	/** The output from here on starts there, in these terminal modes (none when that is where the screen ends). */
+	| { kind: "at"; at: At & { modes?: string } };
 
-const KINDS = ["hello", "data", "resize", "status", "exit"] as const;
+/** The byte of each kind in crates/dine-proto/src/term.rs. */
+const KINDS = { hello: 0, data: 1, resize: 2, status: 3, exit: 4, at: 19 } as const;
+const KIND_OF = new Map(Object.entries(KINDS).map(([kind, byte]) => [byte as number, kind as TermFrame["kind"]]));
 
 /** A kind byte, a 4-byte big-endian length, then the payload. */
 export function encodeTermFrame(f: TermFrame): Uint8Array {
@@ -93,9 +102,12 @@ export function encodeTermFrame(f: TermFrame): Uint8Array {
 			payload = new Uint8Array(4);
 			new DataView(payload.buffer).setInt32(0, f.code);
 			break;
+		case "at":
+			payload = enc.encode(JSON.stringify(f.at));
+			break;
 	}
 	const out = new Uint8Array(5 + payload.length);
-	out[0] = KINDS.indexOf(f.kind);
+	out[0] = KINDS[f.kind];
 	new DataView(out.buffer).setUint32(1, payload.length);
 	out.set(payload, 5);
 	return out;
@@ -105,7 +117,7 @@ export class TermDecoder extends Buffer {
 	/** The next complete terminal frame, or undefined until more bytes arrive. */
 	next(): TermFrame | undefined {
 		if (this.buf.length === 0) return undefined;
-		const kind = KINDS[this.buf[0]];
+		const kind = KIND_OF.get(this.buf[0]);
 		if (!kind) throw new Error(`unknown terminal frame type ${this.buf[0]}`);
 		const len = peekLen(this.buf, 1);
 		if (len === undefined || this.buf.length < 5 + len) return undefined;
@@ -123,6 +135,8 @@ export class TermDecoder extends Buffer {
 				return { kind, status: JSON.parse(dec.decode(p)) };
 			case "exit":
 				return { kind, code: view.getInt32(0) };
+			case "at":
+				return { kind, at: JSON.parse(dec.decode(p)) };
 		}
 	}
 }

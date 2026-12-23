@@ -61,6 +61,10 @@ pub enum TermFrame {
     /// each prompt it takes in a file of this kind (`"aider-chat"`), which
     /// the session reads as a prompt hook's report, from then on.
     PromptLog(String),
+    /// To a viewer that asked (`AttachHello::from`): where the output from
+    /// here on starts. First on its stream, and again when it was too far
+    /// behind to be sent all of it.
+    At(crate::Start),
 }
 
 const HELLO: u8 = 0;
@@ -82,6 +86,7 @@ const SUBMITTED: u8 = 15;
 const TOOK: u8 = 16;
 const HOOKS_ONLY: u8 = 17;
 const PROMPT_LOG: u8 = 18;
+const AT: u8 = 19;
 
 /// Set in a session server's environment when dined launches it for an
 /// agent whose hooks say when it works: hooks-only (`HooksOnly`) from its
@@ -117,6 +122,7 @@ impl TermFrame {
             TermFrame::Took(t) => (TOOK, serde_json::to_vec(t).expect("serializes")),
             TermFrame::HooksOnly => (HOOKS_ONLY, Vec::new()),
             TermFrame::PromptLog(kind) => (PROMPT_LOG, kind.as_bytes().to_vec()),
+            TermFrame::At(a) => (AT, serde_json::to_vec(a).expect("serializes")),
         };
         debug_assert!(payload.len() <= MAX_FRAME);
         let mut out = Vec::with_capacity(5 + payload.len());
@@ -156,7 +162,7 @@ impl TermDecoder {
         let Some(&kind) = self.buf.first() else {
             return Ok(None);
         };
-        if !matches!(kind, HELLO..=PROMPT_LOG) {
+        if !matches!(kind, HELLO..=AT) {
             return Err(TermError::UnknownType(kind));
         }
         let Some(len) = peek_len(&self.buf[1..])? else {
@@ -213,6 +219,7 @@ impl TermDecoder {
             PROMPT_LOG => TermFrame::PromptLog(
                 String::from_utf8(p.to_vec()).map_err(|_| TermError::Malformed("prompt log"))?,
             ),
+            AT => TermFrame::At(serde_json::from_slice(p).map_err(FrameError::from)?),
             _ => unreachable!("checked above"),
         };
         self.buf.drain(..5 + len);
