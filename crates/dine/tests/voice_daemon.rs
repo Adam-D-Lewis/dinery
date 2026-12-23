@@ -89,7 +89,11 @@ fn wav_head(rate: u32) -> Vec<u8> {
 }
 
 /// One HTTP server: `/v1/audio/transcriptions` answers "run the tests";
-/// `/tts` streams a WAV of `pieces` pieces of 0.1 s, `gap` apart.
+/// `/tts` streams a WAV of `pieces` pieces of 0.1 s, `gap` apart. Each
+/// connection answers one request and closes, and its answer says so
+/// (`Connection: close`). Before, it said nothing, so dined's client kept
+/// the connection for its next request and sent it onto a socket the
+/// server had closed ("connection closed before message completed").
 async fn fake_servers(heard: Arc<Mutex<Heard>>, pieces: usize, gap: Duration) -> String {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", l.local_addr().unwrap());
@@ -118,7 +122,7 @@ async fn fake_servers(heard: Arc<Mutex<Heard>>, pieces: usize, gap: Duration) ->
                     let _ = tcp
                         .write_all(
                             format!(
-                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{reply}",
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
                                 reply.len()
                             )
                             .as_bytes(),
@@ -132,7 +136,7 @@ async fn fake_servers(heard: Arc<Mutex<Heard>>, pieces: usize, gap: Duration) ->
                     .tts
                     .push((field(&text, "text"), field(&text, "voice_url")));
                 let _ = tcp
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nTransfer-Encoding: chunked\r\n\r\n")
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n")
                     .await;
                 let mut first = wav_head(24_000);
                 for i in 0..pieces {
