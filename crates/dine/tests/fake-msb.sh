@@ -35,7 +35,8 @@ event() { echo "$*" >>"$D/events"; }
 # command run in it is and a test's real Chrome), gone before this
 # returns, so nothing writes into its folder after (an rm of it).
 end_keeper() {
-	[ -f "$1/fs/run/dine/services.pid" ] && kill "$(cat "$1/fs/run/dine/services.pid")" 2>/dev/null
+	# $2: where the folder is now, when it was moved out of vms.
+	[ -f "${2:-$1}/fs/run/dine/services.pid" ] && kill "$(cat "${2:-$1}/fs/run/dine/services.pid")" 2>/dev/null
 	while :; do
 		in=$(grep -lzx "DINE_FAKE_VM=$1" /proc/[0-9]*/environ 2>/dev/null | cut -d/ -f3)
 		[ -n "$in" ] || break
@@ -323,8 +324,14 @@ stop)
 rm)
 	hold rm
 	shift $(($# - 1))
-	end_keeper "$D/vms/$1"
-	rm -rf "${D:?}/vms/$1"
+	# Gone at once, as msb's own rm is: the folder is moved out of vms
+	# first, so a command alongside (a live secret change, a copy) writes
+	# into nothing instead of into a folder rm -rf is emptying, which it
+	# then cannot remove.
+	gone=$D/removed-$1-$$
+	mv "$D/vms/$1" "$gone" 2>/dev/null || exit 0
+	end_keeper "$D/vms/$1" "$gone"
+	rm -rf "$gone" 2>/dev/null || { end_keeper "$D/vms/$1" "$gone"; rm -rf "$gone"; }
 	;;
 cp)
 	# cp -q HOST NAME:GUEST copies into the VM's directory, as msb does.

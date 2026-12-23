@@ -350,6 +350,48 @@ async fn a_connection_goes_with_its_parts_and_not_while_an_agent_holds_one() {
     assert_eq!(revoked(&seen), before + 2, "both tokens");
 }
 
+/// A sandbox is removed while a new token goes into it, as the token loop
+/// does at any moment (`msb modify --secret` writes beside its VM): it is
+/// removed all the same, and does not come back.
+#[tokio::test]
+async fn a_sandbox_removed_while_its_token_changes_is_gone() {
+    let (api, _) = fake_github().await;
+    let w = World::start_with(env(api));
+    let whole = installed(&w.d).await;
+    let (a, _) = start(&w.d, new(&["octo-org/web"], Some(&[&whole]), None)).await;
+    wait_running(&w.d, &a).await;
+    let vm = w.msb.join("vms").join(a.workspace.sandbox_name());
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer = {
+        let (vm, stop) = (vm.clone(), stop.clone());
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let mut n = 0u64;
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                n += 1;
+                // Into what is there; a folder already gone gets nothing.
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .open(vm.join(format!("values.{}", n % 64)))
+                {
+                    let _ = writeln!(f, "S\tGH_TOKEN\t\tapi.github.com");
+                }
+            }
+        })
+    };
+    let r =
+        w.d.request(Request::Remove {
+            workspace: a.workspace.clone(),
+            force: true,
+        })
+        .await;
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    writer.join().unwrap();
+    assert_eq!(r, Response::Ok, "{}", w.d.log());
+    assert!(w.d.workspaces().await.is_empty(), "{}", w.d.log());
+}
+
 /// A part no agent holds is not renewed, and goes after a week. One in
 /// use is, and stays.
 #[tokio::test]
@@ -361,11 +403,13 @@ async fn a_part_no_agent_holds_any_more_goes() {
     let (b, _) = start(&w.d, new(&["octo-org/api"], Some(&[&whole]), None)).await;
     wait_running(&w.d, &a).await;
     wait_running(&w.d, &b).await;
-    w.d.request(Request::Remove {
-        workspace: a.workspace.clone(),
-        force: true,
-    })
-    .await;
+    let r =
+        w.d.request(Request::Remove {
+            workspace: a.workspace.clone(),
+            force: true,
+        })
+        .await;
+    assert_eq!(r, Response::Ok, "{}", w.d.log());
     // Eight days later.
     let vault = vault_of(&w.d.home);
     let old = dine::daemon::now() - 8 * 24 * 3600;
