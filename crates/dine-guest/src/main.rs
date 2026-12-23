@@ -19,6 +19,7 @@ const USAGE: &str = "usage:
   dine-guest hook working|idle|needs_input|claude-notification
   dine-guest hook claude-prompt  (Claude Code's UserPromptSubmit: working, on the prompt it took)
   dine-guest hook prompt /json/pointer  (a prompt-submit hook: the prompt at that pointer in its stdin)
+  dine-guest hook gemini-prompt  (Gemini CLI's BeforeAgent: the prompt as typed, from its logs.json)
   dine-guest hook pi-idle    (Pi's turn ended: done or waiting, from its session file)
   dine-guest hook codex-notify <json>  (Codex's notify program: keeps the turn's last message)
   dine-guest connect <port>
@@ -159,6 +160,11 @@ fn main() -> ExitCode {
             let input = hook_input();
             session::submitted(dine_guest::prompt::at(&input, "/prompt").as_deref())
         }
+        // Gemini CLI's BeforeAgent hook: the prompt as typed (`gemini`).
+        ["hook", "gemini-prompt"] => match dine_guest::gemini::prompt(&hook_input()) {
+            Some(p) => session::prompt_only(&p),
+            None => Ok(()),
+        },
         // Any agent's prompt-submit hook, extension or plugin: the prompt at
         // that JSON pointer in what it hands on stdin, which tells dined it
         // took a message. No status: its other hooks, or its output, say it.

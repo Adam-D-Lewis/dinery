@@ -40,6 +40,7 @@ fn start(run_dir: &Path, id: &str, argv: &[&str]) -> Server {
     let child = Command::new(BIN)
         .env("DINE_RUN", run_dir)
         .env("HOME", run_dir)
+        .current_dir(run_dir)
         .args(["session", "run", id, "--"])
         .args(argv)
         .spawn()
@@ -1142,4 +1143,64 @@ fn a_prompt_hook_tells_the_prompt_at_its_pointer_and_no_status() {
         !frames.contains(&TermFrame::Status(AgentStatus::Working)),
         "{frames:?}"
     );
+}
+
+/// aider has no hook: it records each prompt it takes in its chat history
+/// (`#### ` before each line). Told `PromptLog("aider-chat")`, the session
+/// tells each prompt appended from then on, as a hook's would be; what the
+/// file held before is no prompt of now.
+#[test]
+fn aiders_chat_history_tells_the_prompts_it_takes() {
+    let dir = tempdir();
+    std::fs::create_dir_all(dir.join("repo/.git")).unwrap();
+    std::fs::create_dir_all(dir.join("repo/src")).unwrap();
+    let history = dir.join("repo/.aider.chat.history.md");
+    std::fs::write(
+        &history,
+        "\n# aider chat started at 2026-12-23 15:28:20\n\n#### an old prompt  \n\nDone.\n",
+    )
+    .unwrap();
+    // Started in a folder of the repository: the file is at its top.
+    let child = Command::new(BIN)
+        .env("DINE_RUN", &dir)
+        .env("HOME", &dir)
+        .current_dir(dir.join("repo/src"))
+        .args(["session", "run", "a1", "--", "sh", "-c", "sleep 30"])
+        .spawn()
+        .unwrap();
+    let _s = Server(child);
+    let sock = dir.join("a1.sock");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !sock.exists() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut w = with_proofs(&dir, "a1", false);
+    w.until(|_, f| f.contains(&TermFrame::Proofs));
+    w.send(TermFrame::PromptLog("aider-chat".into()));
+    let mut typist = with_proofs(&dir, "a1", true);
+    typist.until(|_, f| f.iter().any(|f| matches!(f, TermFrame::Status(_))));
+    typist.send(TermFrame::Expect("attempt-9".into()));
+    typist.send(TermFrame::Probe);
+    typist.until(|_, f| f.iter().any(|f| matches!(f, TermFrame::Probed(_))));
+    std::thread::sleep(Duration::from_millis(500));
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&history)
+        .unwrap();
+    f.write_all(b"\n#### rebase on main  \n#### then push  \n")
+        .unwrap();
+    let (_, frames) = w.until(|_, f| !took(f).is_empty());
+    let t = took(&frames);
+    assert_eq!(t.len(), 1, "{t:?}");
+    assert_eq!(
+        t[0].hash,
+        dine_proto::prompt_hash("rebase on main\nthen push")
+    );
+    assert_eq!(t[0].attempts, ["attempt-9"]);
+    // aider's answer, then the same prompt again: told again.
+    f.write_all(b"\nDone.\n\n#### rebase on main  \n#### then push  \n\nDone.\n")
+        .unwrap();
+    let (_, frames) = w.until(|_, f| !took(f).is_empty());
+    assert_eq!(took(&frames).len(), 1, "{frames:?}");
 }
