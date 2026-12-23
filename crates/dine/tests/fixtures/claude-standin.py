@@ -29,8 +29,9 @@ What a test turns on, as files in ~/standin:
 - `hook-delay`: that many seconds between taking a prompt and its hook.
 - `crash-on-paste`: it exits with code 1 as a paste arrives (once: the
   flag goes with it).
-- `paste-delay`: a paste shows in the input box that many seconds late
-  (once: the flag goes with it), as a busy program draws it.
+- `paste-waits`: a paste shows in the input box late, as a busy program
+  draws it: only once ~/standin/show-paste exists (once: the flag goes
+  with it).
 - `paste-shows-with-next`: a paste shows only as the next one arrives,
   just before it (once: the flag goes with it).
 
@@ -208,9 +209,9 @@ def on_text(text, paste):
         os.remove(os.path.join(ST, "paste-shows-with-next"))
         log("paste-held")
         return
-    if paste and flag("paste-delay") is not None:
-        late_paste = (time.time() + flag("paste-delay"), text)
-        os.remove(os.path.join(ST, "paste-delay"))
+    if paste and flag("paste-waits") is not None:
+        late_paste = text
+        os.remove(os.path.join(ST, "paste-waits"))
         log("paste-late")
         return
     if paste and flag("crash-on-paste") is not None:
@@ -285,8 +286,8 @@ try:
     if resumed and turn is not None and mode == "input":
         own_turn(turn)
     while True:
-        if late_paste is not None and time.time() >= late_paste[0]:
-            text, late_paste = late_paste[1], None
+        if late_paste is not None and os.path.exists(os.path.join(ST, "show-paste")):
+            text, late_paste = late_paste, None
             add_text(text, True)
         if mode == "dialog" and os.path.exists(os.path.join(ST, "answer")):
             os.remove(os.path.join(ST, "answer"))

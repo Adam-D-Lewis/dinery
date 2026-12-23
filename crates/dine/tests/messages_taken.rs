@@ -370,9 +370,19 @@ async fn a_redraw_after_a_start_is_no_turn() {
 #[tokio::test(flavor = "multi_thread")]
 async fn text_a_typing_left_in_the_input_box_is_cleared_before_the_next() {
     let (w, id) = up().await;
-    set(&w, &id, "paste-delay", "5");
+    // The paste shows only once dine gave up on it. Before, it showed 5 s
+    // late, and on a busy machine dine's own looks took as long, so the
+    // paste showed while dine still looked, nothing was left to clear, and
+    // the test failed.
+    set(&w, &id, "paste-waits", "");
     let text = long();
     let n = send(&w, &id, &text).await;
+    let gave_up = format!("message {n} did not show in its input box");
+    until("dine gave up on the paste", &w, &id, async || {
+        w.d.log().contains(&gave_up)
+    })
+    .await;
+    set(&w, &id, "show-paste", "");
     taken_once(&w, &id, n, &text).await;
     let e = events(&w, &id);
     assert_eq!(of(&e, "paste-late").len(), 1, "{e:#?}");
