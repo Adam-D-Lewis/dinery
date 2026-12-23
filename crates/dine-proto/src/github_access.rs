@@ -196,15 +196,6 @@ impl Access {
         })
     }
 
-    /// One word for it, as `--github` takes it.
-    pub fn word(&self) -> &'static str {
-        match self {
-            Access::Full => "full",
-            Access::Read => "read",
-            Access::Custom { .. } => "custom",
-        }
-    }
-
     pub fn is_full(&self) -> bool {
         *self == Access::Full
     }
