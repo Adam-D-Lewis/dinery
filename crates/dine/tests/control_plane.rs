@@ -2009,6 +2009,61 @@ async fn a_worker_opening_a_refused_credential_asks_its_provider_nothing() {
     );
 }
 
+/// The control plane takes over a joining machine's old state and reloads
+/// what it holds from its database. A schedule saved while that reload is
+/// under way is still there after it, not undone by what the reload read
+/// before the save.
+#[tokio::test]
+async fn a_schedule_saved_during_the_reload_after_an_import_is_kept() {
+    let hold = common::TempDir::new("reload-hold");
+    std::fs::write(hold.join("hold"), b"").unwrap();
+    let env = vec![(
+        "DINE_TEST_RELOAD_HOLD".to_owned(),
+        hold.display().to_string(),
+    )];
+    let f = fleet_env(env, |_| {}, |_| {});
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !hold.join("held").exists() {
+        assert!(Instant::now() < deadline, "{}", f.cp.d.log());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // Saved while the reload holds what it read.
+    let (done, saved) = std::sync::mpsc::channel();
+    let home = f.cp.d.home.clone();
+    let save = std::thread::spawn(move || {
+        let o = Command::new(common::BIN)
+            .args([
+                "schedule", "add", "check", "--name", "kept", "--agent", "sh",
+            ])
+            .args(["--no-creds", "--cron", "0 9 * * *"])
+            .env("DINE_HOME", &home)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let _ = done.send(());
+        o
+    });
+    // Answered at once while the reload does not stop it, or held until
+    // the reload is done.
+    let _ = saved.recv_timeout(Duration::from_secs(3));
+    std::fs::remove_file(hold.join("hold")).unwrap();
+    let o = save.join().unwrap();
+    assert!(o.status.success(), "{o:?}");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !f.cp.d.log().contains("imported the old state of") {
+        assert!(Instant::now() < deadline, "{}", f.cp.d.log());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let Response::Schedules { schedules, .. } = f.cp.d.request(Request::ScheduleList).await else {
+        panic!()
+    };
+    assert!(
+        schedules.iter().any(|s| s.name == "kept"),
+        "{schedules:?}\n{}",
+        f.cp.d.log()
+    );
+}
+
 /// Whether `r`, as it travels, carries `value`.
 fn carries(r: &Response, value: &str) -> bool {
     serde_json::to_string(r).unwrap().contains(value)

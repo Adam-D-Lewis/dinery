@@ -595,6 +595,22 @@ fn same_credential(a: &Credential, b: &Credential) -> bool {
 /// so it sends the email. Returns a summary.
 /// `chrome`: the Chrome profiles' archives, by SHA-256, kept apart from
 /// `blobs` so they are stored sealed, never as profile files.
+/// Tests only: a reload after an import waits between reading the database
+/// and putting what it read in place while `hold` exists in the folder
+/// `DINE_TEST_RELOAD_HOLD` names, having made `held` there, so a test can
+/// change something in between.
+fn reload_hold() {
+    let Some(dir) = std::env::var_os("DINE_TEST_RELOAD_HOLD").filter(|_| cfg!(debug_assertions))
+    else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    let _ = std::fs::write(dir.join("held"), b"");
+    while dir.join("hold").exists() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn import(
     db: &Db,
     machine: &str,
@@ -2227,7 +2243,9 @@ impl Daemon {
         // database keeps it (a person just added, a schedule just saved).
         {
             let mut g = self.schedules.lock().unwrap();
-            *g = db.schedules_load()?;
+            let loaded = db.schedules_load()?;
+            reload_hold();
+            *g = loaded;
         }
         {
             let _one = self.profile_edits.lock().unwrap();
