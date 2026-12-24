@@ -1777,18 +1777,41 @@ pub(crate) async fn as_worker(f: &Fleet, req: &Request) -> Response {
 
 /// A connection to the control plane made with the key of the machine at `home`.
 async fn as_machine(f: &Fleet, home: &Path, req: &Request) -> Response {
-    let key = common::machine_key(home);
-    let ep = dine::net::client_endpoint(key).await.unwrap();
-    let mut addr = iroh::EndpointAddr::new(f.keys[0]);
-    for p in common::udp_ports(f.cp.d.pid()) {
-        addr = addr.with_ip_addr(([127, 0, 0, 1], p).into());
+    MachineLink::open(f, home).await.ask(req).await
+}
+
+/// One connection to the control plane with a machine's key, kept for
+/// many requests as a machine keeps its own: a test that asks again and
+/// again makes no new endpoint each time.
+pub(crate) struct MachineLink {
+    _ep: iroh::Endpoint,
+    conn: iroh::endpoint::Connection,
+}
+
+impl MachineLink {
+    async fn open(f: &Fleet, home: &Path) -> MachineLink {
+        let key = common::machine_key(home);
+        let ep = dine::net::client_endpoint(key).await.unwrap();
+        let mut addr = iroh::EndpointAddr::new(f.keys[0]);
+        for p in common::udp_ports(f.cp.d.pid()) {
+            addr = addr.with_ip_addr(([127, 0, 0, 1], p).into());
+        }
+        let conn = ep.connect(addr, dine::net::FLEET_ALPN).await.unwrap();
+        MachineLink { _ep: ep, conn }
     }
-    let conn = ep.connect(addr, dine::net::FLEET_ALPN).await.unwrap();
-    let s = dine::net::open_stream(&conn).await.unwrap();
-    dine::client::Client::from_stream(s)
-        .request(req)
-        .await
-        .unwrap()
+
+    /// As the worker, compromised.
+    pub(crate) async fn worker(f: &Fleet) -> MachineLink {
+        MachineLink::open(f, &f.worker.d.home).await
+    }
+
+    pub(crate) async fn ask(&self, req: &Request) -> Response {
+        let s = dine::net::open_stream(&self.conn).await.unwrap();
+        dine::client::Client::from_stream(s)
+            .request(req)
+            .await
+            .unwrap()
+    }
 }
 
 /// A machine hands a Chrome profile back only for a sandbox of its own

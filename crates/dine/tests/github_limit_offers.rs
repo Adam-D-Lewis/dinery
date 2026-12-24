@@ -2,7 +2,7 @@
 //! started with; and what is left of a connection while it is removed.
 
 use crate::common;
-use crate::control_plane::{as_worker, wait_running};
+use crate::control_plane::{MachineLink, wait_running};
 use crate::github_app_daemon::{installed, vault_of};
 use crate::github_limit_attacks::*;
 use crate::github_limit_troubles::{first_sandbox, run_now, schedules};
@@ -202,12 +202,12 @@ async fn a_run_of_a_deleted_custom_agent_offers_a_worker_nothing() {
             .await;
     assert_eq!(r, Response::Ok);
     let run = of().await;
+    let link = MachineLink::worker(&f).await;
     let mut got = String::new();
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline && !got.contains("ghs_") {
-        let r = as_worker(
-            &f,
-            &Request::CpCredentials {
+        let r = link
+            .ask(&Request::CpCredentials {
                 names: Some(vec![whole.clone()]),
                 workspace: None,
                 proofs: vec![GrantProof::Run {
@@ -216,9 +216,8 @@ async fn a_run_of_a_deleted_custom_agent_offers_a_worker_nothing() {
                 removed: false,
                 ask: vec![],
                 born: None,
-            },
-        )
-        .await;
+            })
+            .await;
         got = serde_json::to_string(&r).unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
@@ -383,6 +382,7 @@ async fn a_lent_schedules_run_opens_only_what_is_lent() {
     .await);
     f.worker.d.crash();
     ok(lan(CAROL, Request::ScheduleRunNow { id: id.clone() }).await);
+    let link = MachineLink::worker(&f).await;
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut got = String::new();
     while Instant::now() < deadline && !got.contains("value") {
@@ -391,18 +391,16 @@ async fn a_lent_schedules_run_opens_only_what_is_lent() {
             panic!("{all:?}")
         };
         if let Some(run) = runs.into_iter().find(|r| r.schedule == id) {
-            let r = as_worker(
-                &f,
-                &Request::CpCredentials {
+            let r = link
+                .ask(&Request::CpCredentials {
                     names: Some(names.clone()),
                     workspace: None,
                     proofs: vec![GrantProof::Run { run: run.id }],
                     removed: false,
                     ask: vec![],
                     born: None,
-                },
-            )
-            .await;
+                })
+                .await;
             got = serde_json::to_string(&r).unwrap();
         }
         tokio::time::sleep(Duration::from_millis(300)).await;

@@ -3,7 +3,7 @@
 //! schedule names. On workers too, and with the CLI's flags.
 
 use crate::common::{self, fake::World};
-use crate::control_plane::{as_worker, cli_key_on_worker, wait_running};
+use crate::control_plane::{MachineLink, cli_key_on_worker, wait_running};
 use crate::github_app_daemon::{installed, vault_of};
 use crate::github_limit_attacks::*;
 use dine_proto::control::GrantProof;
@@ -72,6 +72,7 @@ async fn a_custom_agents_scheduled_run_opens_nothing_it_does_not_name() {
     f.worker.d.crash();
     let id = run_now(&f.cp.d, &["--custom", "tidy"]).await;
     let deadline = Instant::now() + Duration::from_secs(20);
+    let link = MachineLink::worker(&f).await;
     let mut last = String::new();
     while Instant::now() < deadline {
         let run = schedules(&f.cp.d)
@@ -80,18 +81,16 @@ async fn a_custom_agents_scheduled_run_opens_nothing_it_does_not_name() {
             .into_iter()
             .find(|r| r.schedule == id);
         if let Some(run) = run {
-            let r = as_worker(
-                &f,
-                &Request::CpCredentials {
+            let r = link
+                .ask(&Request::CpCredentials {
                     names: Some(vec![whole.clone()]),
                     workspace: None,
                     proofs: vec![GrantProof::Run { run: run.id }],
                     removed: false,
                     ask: vec![],
                     born: None,
-                },
-            )
-            .await;
+                })
+                .await;
             last = serde_json::to_string(&r).unwrap();
             if last.contains("ghs_") {
                 break;
