@@ -336,6 +336,9 @@ pub struct Daemon {
     /// Held while the part of a GitHub connection an agent needs is found
     /// or made (`github_part`).
     github_parting: tokio::sync::Mutex<()>,
+    /// On a worker: the agent each run the control plane had it start
+    /// began as, so a start sent again (its answer lost) starts nothing.
+    runs_started: tokio::sync::Mutex<HashMap<String, AgentId>>,
     /// Each running sandbox's working set (`crate::memory`).
     memory: Mutex<crate::memory::Tracker>,
     /// msb's latest reading of each running sandbox (`usage_loop`).
@@ -684,6 +687,7 @@ pub async fn run(
         deliveries: Mutex::default(),
         oauth_refreshing: tokio::sync::Mutex::new(()),
         github_parting: tokio::sync::Mutex::new(()),
+        runs_started: Default::default(),
         memory: Mutex::new(crate::memory::Tracker::from_env()),
         msb_samples: Default::default(),
         memory_pressure: Mutex::default(),

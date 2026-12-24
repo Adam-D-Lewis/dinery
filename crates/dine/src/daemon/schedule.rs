@@ -576,6 +576,9 @@ impl Daemon {
                         github,
                     };
                     match self.ask_peer(w, &req).await {
+                        Ok(Response::Created { .. }) if answer_lost() => {
+                            Err(anyhow::anyhow!("the answer was lost"))
+                        }
                         Ok(Response::Created { agent, notes }) => {
                             return Some(Step::started(agent, m.to_owned(), notes));
                         }
@@ -640,16 +643,33 @@ impl Daemon {
         {
             self.pull_cp_people().await;
         }
+        // The control plane sends a start again when the answer to the last
+        // did not reach it: one this machine began is not begun twice.
+        let mut started = self.runs_started.lock().await;
+        if let Some(agent) = started
+            .get(&run.id)
+            .filter(|a| self.get(&a.workspace).is_some())
+        {
+            return Ok(Response::Created {
+                agent: agent.clone(),
+                notes: Vec::new(),
+            });
+        }
         let step = match (&s.target.agent_def, def) {
             (Some(_), Some(def)) => self.boot_def_here(&run, &s, &def).await,
             (Some(id), None) => anyhow::bail!("the custom agent {id} was deleted"),
             (None, _) => self.boot_here(&run, &s, github).await,
         };
         match (step.agent, step.status) {
-            (Some(agent), RunStatus::Running) => Ok(Response::Created {
-                agent,
-                notes: step.note.into_iter().collect(),
-            }),
+            (Some(agent), RunStatus::Running) => {
+                // Only runs whose sandbox is still here can be sent again.
+                started.retain(|_, a| self.get(&a.workspace).is_some());
+                started.insert(run.id.clone(), agent.clone());
+                Ok(Response::Created {
+                    agent,
+                    notes: step.note.into_iter().collect(),
+                })
+            }
             _ => anyhow::bail!(step.message.unwrap_or_else(|| "it did not start".into())),
         }
     }
@@ -1221,4 +1241,13 @@ impl Daemon {
         let _ = child.kill().await;
         result
     }
+}
+
+/// Tests only: the worker's answer to a run's start counts as lost, once,
+/// while the file `DINE_TEST_LOSE_RUN_START` names exists (it is removed),
+/// as when the link to the worker went quiet after the worker began it.
+fn answer_lost() -> bool {
+    std::env::var_os("DINE_TEST_LOSE_RUN_START")
+        .filter(|_| cfg!(debug_assertions))
+        .is_some_and(|f| std::fs::remove_file(f).is_ok())
 }

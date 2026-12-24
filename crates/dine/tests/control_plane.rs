@@ -2064,6 +2064,71 @@ async fn a_schedule_saved_during_the_reload_after_an_import_is_kept() {
     );
 }
 
+/// The control plane sends a run's start again when the worker's answer did
+/// not reach it (the link went quiet under load, though the worker went on).
+/// The worker starts that run once: the second start answers with the
+/// agent of the first and boots nothing.
+#[tokio::test]
+async fn a_run_started_twice_on_a_worker_starts_once() {
+    let lost = common::TempDir::new("lost-answer");
+    let lose = lost.join("lose");
+    let env = vec![
+        ("DINE_SANDBOX_MEMORY".to_owned(), "256M".to_owned()),
+        (
+            "DINE_TEST_LOSE_RUN_START".to_owned(),
+            lose.display().to_string(),
+        ),
+    ];
+    let f = fleet_env(env, |_| {}, |_| {});
+    let machine = f.keys[1].to_string();
+    let o = run(
+        &f.cp.d,
+        &[
+            "schedule",
+            "add",
+            "check",
+            "--name",
+            "once",
+            "--agent",
+            "sh",
+            "--no-creds",
+            "--at",
+            "2099-12-31 09:00",
+            "--machine",
+            &machine,
+        ],
+        "",
+    );
+    assert!(o.status.success(), "{o:?}");
+    let Response::Schedules { schedules, .. } = f.cp.d.request(Request::ScheduleList).await else {
+        panic!()
+    };
+    let id = schedules.into_iter().find(|s| s.name == "once").unwrap().id;
+    std::fs::write(&lose, b"").unwrap();
+    let r =
+        f.cp.d
+            .request(Request::ScheduleRunNow { id: id.clone() })
+            .await;
+    assert_eq!(r, Response::Ok);
+    // Started again after the answer was lost, and running.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let agent = loop {
+        let Response::Schedules { runs, .. } = f.cp.d.request(Request::ScheduleList).await else {
+            panic!()
+        };
+        let run = runs.into_iter().find(|r| r.schedule == id);
+        if let Some(a) = run.as_ref().and_then(|r| r.agent.clone()) {
+            break a;
+        }
+        assert!(Instant::now() < deadline, "{run:?}\n{}", f.cp.d.log());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert!(!lose.exists(), "the first answer was not lost");
+    let all = f.worker.d.workspaces().await;
+    let ids: Vec<_> = all.iter().map(|w| w.id.clone()).collect();
+    assert_eq!(ids, [agent.workspace], "{}", f.worker.d.log());
+}
+
 /// Whether `r`, as it travels, carries `value`.
 fn carries(r: &Response, value: &str) -> bool {
     serde_json::to_string(r).unwrap().contains(value)
